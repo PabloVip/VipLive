@@ -379,6 +379,20 @@ def _cuts_word(a: Analysis, b: int) -> bool:
 
 
 def plan_short(t: Track, p: LiveParams) -> dict:
+    """Como _plan_short_k, pero si con los estribillos pedidos no hay un salto que no se
+    note, prueba con menos (si no, la «corta» saldría más larga que el original)."""
+    plan = _plan_short_k(t, p)
+    if plan["x"] is None and plan.get("no_jump"):
+        for k in range(int(np.clip(p.choruses, 1, 3)) - 1, 0, -1):
+            alt = _plan_short_k(t, replace(p, choruses=k))
+            if alt["x"] is not None:
+                alt["warn"].append(f"Con {p.choruses} estribillos no hay un salto que no se "
+                                   f"note: he dejado {k}.")
+                return alt
+    return plan
+
+
+def _plan_short_k(t: Track, p: LiveParams) -> dict:
     """Decide la versión corta. Devuelve start (compás donde empieza la canción), x (hasta
     dónde se toca seguido), y (dónde se retoma), end (fin de la parte cantada) y avisos.
     Sin salto, x = y = None.
@@ -453,7 +467,8 @@ def plan_short(t: Track, p: LiveParams) -> dict:
     good = [o for o in opts if o[3] >= 0.45] or [o for o in opts if o[3] >= 0.3]
     if not good:
         warn.append("No encuentro dónde saltar sin que se note: la versión corta se queda "
-                    "con todos los estribillos. Prueba con menos estribillos.")
+                    "con todos los estribillos.")
+        plan["no_jump"] = True
         return plan
     _, x, y, after, before, last = good[-1]
     plan.update(x=x, y=y, end=min(last[1], nb), score=after, before=before)
