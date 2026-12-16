@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import traceback
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields, replace
 
 import numpy as np
 from PySide6.QtCore import QThread, Signal
@@ -38,6 +38,31 @@ class Item:
     custom: bool = False                 # se ha tocado algún ajuste a mano
     saved: dict | None = None            # ajustes guardados de otra sesión (sin abrir aún)
     was_exported: bool = False
+    overrides: dict | None = None        # ajustes aplicados desde otra canción
+    undo: list = field(default_factory=list)     # estados anteriores (⌘Z)
+    redo: list = field(default_factory=list)
+
+
+def params_from(d: dict) -> R.LiveParams | None:
+    known = {f.name for f in fields(R.LiveParams)}
+    try:
+        return R.LiveParams(**{k: v for k, v in d.items() if k in known})
+    except TypeError:
+        return None
+
+
+def resolve_params(it: Item, t: R.Track, default_preset: str, lufs) -> R.LiveParams:
+    """Los ajustes de una canción: los suyos, los guardados de otra sesión o los de su
+    estilo (más lo que se le haya aplicado desde otra canción)."""
+    if it.params is not None:
+        return it.params
+    p = params_from(it.saved) if it.saved else None
+    if p is None:
+        p = R.default_params(t, it.preset or default_preset)
+    if it.overrides:
+        p = replace(p, **it.overrides)
+    p.lufs = lufs
+    return p
 
 
 class TrackCache:
@@ -142,8 +167,7 @@ class ExportWorker(QThread):
                 self.progress.emit(it.path, "Exportando…")
                 t = self.cache.get(it, self.model)
                 if params is None:
-                    params = R.default_params(t, self.preset)
-                    params.lufs = self.lufs
+                    params = resolve_params(it, t, self.preset, self.lufs)
                 out = X.export(t, params, self.opts)
                 self.item_done.emit(it.path, str(out))
                 ok += 1

@@ -32,6 +32,8 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.Open]; onActivated: vl.openFiles() }
     Shortcut { sequence: "Ctrl+E"; onActivated: vl.exportCurrent() }
     Shortcut { sequence: "Ctrl+,"; onActivated: sheet.open = !sheet.open }
+    Shortcut { sequences: [StandardKey.Undo]; onActivated: vl.undo() }
+    Shortcut { sequences: [StandardKey.Redo]; onActivated: vl.redo() }
     Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false } }
 
     Backdrop {
@@ -320,6 +322,15 @@ ApplicationWindow {
                 }
                 MouseArea { id: customMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: vl.setPreset(win.cur.preset) }
                 ToolTipLite { text: "Volver al estilo sin cambios"; show: customMa.containsMouse }
+            }
+            Rectangle {
+                visible: vl.count > 1 && vl.params.intro_bars !== undefined
+                anchors.verticalCenter: parent.verticalCenter
+                height: 22; width: allTxt.implicitWidth + 16; radius: 11
+                color: Qt.rgba(1, 1, 1, allMa.containsMouse ? 0.18 : 0.10)
+                Text { id: allTxt; anchors.centerIn: parent; text: "Aplicar a todas"; color: Qt.rgba(1, 1, 1, 0.85); font.pixelSize: 11; font.weight: Font.DemiBold }
+                MouseArea { id: allMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: vl.applyToAll() }
+                ToolTipLite { text: "Usar este estilo y estos ajustes en todas las canciones de la lista"; show: allMa.containsMouse }
             }
         }
 

@@ -8,7 +8,8 @@ import json
 import os
 import subprocess
 import tempfile
-from dataclasses import asdict, fields, replace
+import time
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -24,7 +25,7 @@ from . import covers
 from . import export as X
 from . import waveitem
 from .workers import (AnalyzeWorker, ExportWorker, Item, RenderWorker, TrackCache, fmt,
-                      snap_to_kick)
+                      resolve_params, snap_to_kick)
 
 AUDIO_EXT = {".mp3", ".wav", ".aiff", ".aif", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
 MODEL = "htdemucs_ft"
@@ -163,6 +164,7 @@ class Controller(QObject):
         self.session_timer = QTimer(singleShot=True, interval=800)
         self.session_timer.timeout.connect(self.save_session)
         self.restoring = False
+        self._last_change, self._last_time = None, 0.0
 
     # ------------------------------------------------------------------ sesión
     # La lista de canciones y lo que se ha tocado en cada una se guarda al momento, para
@@ -180,6 +182,8 @@ class Controller(QObject):
                 d["params"] = asdict(it.params)
             elif it.saved:
                 d["params"] = it.saved          # aún no se ha abierto: se conserva tal cual
+            if it.params is None and it.overrides:
+                d["overrides"] = it.overrides
             items.append(d)
         try:
             SESSION.parent.mkdir(parents=True, exist_ok=True)
@@ -211,18 +215,11 @@ class Controller(QObject):
                 it.custom = bool(e.get("custom"))
                 it.saved = e.get("params") if it.custom else None
                 it.was_exported = bool(e.get("exported"))
+                it.overrides = e.get("overrides") or None
             sel = data.get("selected", 0)
             self.select(sel if 0 <= sel < len(self.items) else 0)
         finally:
             self.restoring = False
-
-    @staticmethod
-    def _params_from(d: dict) -> R.LiveParams | None:
-        known = {f.name for f in fields(R.LiveParams)}
-        try:
-            return R.LiveParams(**{k: v for k, v in d.items() if k in known})
-        except TypeError:
-            return None
 
     def save_settings(self):
         st = self.st
@@ -564,18 +561,10 @@ class Controller(QObject):
             it.status, it.message = "error", str(e)
             self.curChanged.emit()
             return
-        if it.params is None and it.saved:
-            it.params = self._params_from(it.saved)       # ajustes de una sesión anterior
-            it.saved = None
-            if it.params is None:
-                it.custom = False
-            else:
-                it.params.lufs = LUFS[self.lufs_i][0]
         if it.params is None:
-            preset = it.preset or self.default_preset
-            it.preset = preset
-            it.params = R.default_params(self.track, preset)
-            it.params.lufs = LUFS[self.lufs_i][0]
+            it.params = resolve_params(it, self.track, self.default_preset, LUFS[self.lufs_i][0])
+            it.preset = it.preset or self.default_preset
+            it.saved, it.overrides = None, None
         self.curChanged.emit()
         self.paramsChanged.emit()
         self.rhythmChanged.emit()
@@ -588,6 +577,7 @@ class Controller(QObject):
         if not it or not self.track:
             self.curChanged.emit()
             return
+        self._snapshot(it)
         it.preset, it.custom = name, False
         keep = it.params
         it.params = R.default_params(self.track, name)
@@ -598,6 +588,75 @@ class Controller(QObject):
         self.curChanged.emit()
         self.paramsChanged.emit()
         self.render_timer.start()
+
+    # ------------------------------------------------------------------ deshacer
+    def _snapshot(self, it: Item, key: str | None = None):
+        """Guarda el estado antes de un cambio. Los cambios seguidos del mismo ajuste
+        (arrastrar un deslizador) cuentan como uno solo."""
+        now = time.monotonic()
+        if key and self._last_change == (it.path, key) and now - self._last_time < 1.5:
+            self._last_time = now
+            return
+        self._last_change, self._last_time = (it.path, key), now
+        it.undo.append((it.params, it.preset, it.custom, it.analysis))
+        del it.undo[:-60]
+        it.redo.clear()
+
+    def _restore(self, it: Item, state):
+        params, preset, custom, analysis = state
+        it.params, it.preset, it.custom = params, preset, custom
+        if analysis is not it.analysis:
+            it.analysis = analysis
+            if self.track:
+                self.track.analysis = analysis
+            A.save_grid(it.path, MODEL, analysis)
+            self.rhythmChanged.emit()
+            self.model.changed(self.idx)
+        self._last_change = None
+        self._touch()
+        self.curChanged.emit()
+        self.paramsChanged.emit()
+        self.render_timer.start()
+
+    @Slot()
+    def undo(self):
+        it = self._cur_item()
+        if it and it.undo and self.track:
+            it.redo.append((it.params, it.preset, it.custom, it.analysis))
+            self._restore(it, it.undo.pop())
+            self.toast.emit("Deshecho")
+
+    @Slot()
+    def redo(self):
+        it = self._cur_item()
+        if it and it.redo and self.track:
+            it.undo.append((it.params, it.preset, it.custom, it.analysis))
+            self._restore(it, it.redo.pop())
+            self.toast.emit("Rehecho")
+
+    # Lo que es de cada canción (dónde canta, dónde entra la batería) no se copia.
+    SONG_SPECIFIC = ("start_bar", "end_bar", "acapella_bars", "lufs")
+
+    @Slot()
+    def applyToAll(self):
+        """El estilo y los ajustes de esta canción pasan a todas las demás."""
+        cur = self._cur_item()
+        if not cur or not cur.params:
+            return
+        extra = {k: v for k, v in asdict(cur.params).items() if k not in self.SONG_SPECIFIC}
+        n = 0
+        for it in self.items:
+            if it is cur or it.status == "error":
+                continue
+            it.preset, it.custom, it.saved = cur.preset, cur.custom, None
+            if cur.custom and it.params is not None:
+                it.params = replace(it.params, **extra)
+            else:
+                it.params = None
+                it.overrides = extra if cur.custom else None
+            n += 1
+        self._touch()
+        self.toast.emit(f"Aplicado a {n} canción" if n == 1 else f"Aplicado a {n} canciones")
 
     @Slot(str, "QVariant")
     def setParam(self, key: str, value):
@@ -613,6 +672,7 @@ class Controller(QObject):
         elif key in ("intro_filter", "bass_second_half", "outro_melody", "clean_vocals",
                      "impact", "gap", "balance"):
             value = bool(value)
+        self._snapshot(it, key)
         it.params = replace(it.params, **{key: value})
         it.custom = True
         self._touch()
@@ -723,6 +783,7 @@ class Controller(QObject):
     # ------------------------------------------------------------------ ritmo
     def _apply_analysis(self, a: A.Analysis):
         it = self._cur_item()
+        self._snapshot(it)
         it.analysis = a
         self.track.analysis = a
         A.save_grid(it.path, MODEL, a)
