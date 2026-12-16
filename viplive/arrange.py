@@ -559,6 +559,20 @@ def _extract(x: np.ndarray, a: int, b: int) -> np.ndarray:
     return out
 
 
+def _silent_head(x: np.ndarray, floor_db: float = -45.0) -> int:
+    """Muestras de silencio al principio de x (hasta que algo supera floor_db dBFS o queda
+    a menos de 30 dB de lo más fuerte del trozo)."""
+    hop = int(0.005 * SR)
+    m = np.abs(x).max(0)
+    n = len(m) // hop
+    if n == 0:
+        return 0
+    pk = m[:n * hop].reshape(n, hop).max(1)
+    thr = max(10 ** (floor_db / 20), pk.max() * 10 ** (-30 / 20))
+    loud = np.nonzero(pk > thr)[0]
+    return int(loud[0] * hop) if len(loud) else 0
+
+
 def _source(t: Track, stems: tuple[str, ...], clean: bool, a: int, b: int) -> np.ndarray:
     if stems == ("mix",):
         return _extract(t.mix, a, b)
@@ -750,6 +764,32 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
         spans.append((pos, n, a0, s))
         pos += n
     end = pos
+
+    # Hueco al empezar una parte: si en el original arranca con silencio (el compás 1 del
+    # archivo suele traer un respiro antes de la música), la parte anterior sigue sonando
+    # —su continuación en el original— hasta que entra la música, y se funde con ella.
+    for k in range(1, len(spans)):
+        o, n, a0, s = spans[k]
+        prev = spans[k - 1][3]
+        # (desde la línea de compás exacta: los 12 ms de antes son aún del compás anterior)
+        c = int(0.012 * SR)
+        gap = _silent_head(_source(t, s.stems, p.clean_vocals, a0 + c, a0 + min(n, int(bar_len * SR))))
+        if gap < int(0.08 * SR):
+            continue
+        gap += c
+        fo = min(gap // 2, int(0.03 * SR))
+        if prev.kind in (INTRO, BEAT_INTRO) and prev.b1 - prev.b0 >= 1:
+            # la intro va en bucle: sigue el bucle (repite su último compás), que la
+            # continuación en el original puede ser un parón
+            r0 = int(round(a.bar_times[prev.b1 - 1] * SR)) - int(0.012 * SR)
+            fill = _source(t, prev.stems, p.clean_vocals, r0 - f, r0 + gap)
+        else:
+            a1p = int(round(prev.src_end * SR)) - int(0.012 * SR)
+            fill = _source(t, prev.stems, p.clean_vocals, a1p - f, a1p + gap)
+        fill *= np.float32(gains[prev.kind])
+        fill[:, :f] *= np.linspace(0, 1, f, dtype=np.float32)      # empalma con el fundido
+        fill[:, -fo:] *= np.linspace(1, 0, fo, dtype=np.float32)   # y se va al entrar la música
+        out[:, o - f:o - f + fill.shape[1]] += fill
 
     lay = intro_drum_layer(t, secs, p)
     if lay is not None:

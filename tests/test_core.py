@@ -737,3 +737,27 @@ def test_wave_zoom_resolution_and_grid(song):
     img = waveitem.render_rgba(0, dur, 800, 100, 1.0)
     waveitem.set_wave(b, workers.PEAK_RATE, None)
     assert np.array_equal(img, waveitem.render_rgba(0, dur, 800, 100, 1.0))
+
+
+def test_no_silent_gap_after_intro(song):
+    """Si la parte que sigue a la intro empieza con silencio en el original (el compás 1
+    del archivo suele traer un respiro), la intro sigue sonando hasta que entra la música:
+    nada de hueco vacío después de la intro."""
+    t = make_track(song)
+    bt = t.analysis.bar_times
+    beat = t.analysis.grid.beat
+    # el compás 12 del original empieza con dos pulsos en silencio
+    a0, a1 = int(bt[12] * SR), int((bt[12] + 2 * beat) * SR)
+    t.mix = t.mix.copy(); t.mix[:, a0:a1] = 0
+    t.stems = {k: v.copy() for k, v in t.stems.items()}
+    for v in t.stems.values():
+        v[:, a0:a1] = 0
+    for preset in ("Extended", "Live Mashup (como tus ejemplos)"):
+        p = R.replace(R.default_params(t, preset), start_bar=12)
+        r = R.render(t, p, master=False)
+        nxt = next(s for s in r.sections if s.kind in (R.FULL, R.ACAPELLA))
+        o = int(nxt.out_start * SR)
+        for k in range(2):        # los dos pulsos que en el original son silencio
+            seg = r.audio[:, o + int(k * beat * SR) + 400:o + int((k + 1) * beat * SR) - 400]
+            assert _rms_db(seg) > -45, (preset, k, _rms_db(seg))
+        assert R._silent_head(np.zeros((2, SR), np.float32)) == 0
