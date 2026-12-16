@@ -628,7 +628,8 @@ class MainWindow(QMainWindow):
         self.bpm_name_cb.setChecked(st.value("bpm_name", "true") == "true")
         self.key_name_cb.setChecked(st.value("key_name", "false") == "true")
         self.xml_cb.setChecked(st.value("xml", "true") == "true")
-        self.preset_box.setCurrentIndex(int(st.value("preset", 0)))
+        i = self.preset_box.findText(str(st.value("preset_name", "")))
+        self.preset_box.setCurrentIndex(max(i, 0))      # por defecto, la primera: Hype
 
     def closeEvent(self, ev):
         st = self.settings
@@ -639,7 +640,7 @@ class MainWindow(QMainWindow):
         st.setValue("bpm_name", "true" if self.bpm_name_cb.isChecked() else "false")
         st.setValue("key_name", "true" if self.key_name_cb.isChecked() else "false")
         st.setValue("xml", "true" if self.xml_cb.isChecked() else "false")
-        st.setValue("preset", self.preset_box.currentIndex())
+        st.setValue("preset_name", self.preset_box.currentText())
         self.player.stop()
         super().closeEvent(ev)
 

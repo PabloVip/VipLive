@@ -52,6 +52,10 @@ class LiveParams:
 
 
 PRESETS: dict[str, dict] = {
+    "Hype (con efectos)": dict(
+        vocal_start="voice", intro_bars=8, intro_filter=True, acapella_bars=8,
+        bass_second_half=True, drop_fx="roll_impact", outro_bars=8, outro_source="last",
+        outro_melody=False, ending="echo", vocal_space=0.35),
     "Live Mashup (como tus ejemplos)": dict(
         vocal_start="voice", intro_bars=8, intro_filter=False, acapella_bars=8,
         bass_second_half=True, drop_fx="none", outro_bars=8, outro_source="last",
@@ -60,10 +64,6 @@ PRESETS: dict[str, dict] = {
         vocal_start="hook", intro_bars=8, intro_filter=False, acapella_bars=8,
         bass_second_half=True, drop_fx="riser_impact", outro_bars=8, outro_source="hook",
         outro_melody=False, ending="echo", vocal_space=0.2),
-    "Hype (con efectos)": dict(
-        vocal_start="voice", intro_bars=8, intro_filter=True, acapella_bars=8,
-        bass_second_half=True, drop_fx="roll_impact", outro_bars=8, outro_source="last",
-        outro_melody=False, ending="echo", vocal_space=0.35),
     "Solo final a capela": dict(
         vocal_start="voice", intro_bars=0, acapella_bars=0, drop_fx="none", outro_bars=8,
         outro_source="last", outro_melody=False, ending="echo", vocal_space=0.0),
