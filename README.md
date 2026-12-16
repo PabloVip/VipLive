@@ -9,7 +9,7 @@ Convierte canciones en su versión **live mashup** para pinchar:
 
 ## Uso
 
-Doble clic en `VipLive.app` (o `VipLive.command`). Arrastra canciones o carpetas a la ventana:
+Instala la app con `tools/install_mac_app.sh` (queda en Aplicaciones, con icono) y ábrela desde Launchpad o Spotlight; también vale `VipLive.command`. Se pueden soltar canciones sobre el icono del Dock. Arrastra canciones o carpetas a la ventana:
 se analizan en cola y aparecen en la lista de la izquierda. Elige una plantilla, escucha,
 ajusta y pulsa **Exportar esta** o **Exportar todas**.
 

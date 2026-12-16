@@ -1121,13 +1121,43 @@ def snap_to_kick(drums: np.ndarray, t: float, window: float) -> float:
     return (a + (i + 1) * hop) / AU.SR
 
 
+class App(QApplication):
+    """Recibe las canciones soltadas sobre el icono del Dock o «Abrir con»."""
+
+    def __init__(self, argv):
+        super().__init__(argv)
+        self.window: MainWindow | None = None
+        self.early: list[str] = []
+
+    def event(self, ev):
+        from PySide6.QtCore import QEvent
+        if ev.type() == QEvent.FileOpen:
+            f = ev.file()
+            if self.window:
+                self.window.add_paths([f])
+                self.window.raise_()
+                self.window.activateWindow()
+            else:
+                self.early.append(f)
+            return True
+        return super().event(ev)
+
+
 def main():
-    app = QApplication(sys.argv)
+    from PySide6.QtGui import QIcon
+    app = App(sys.argv)
     app.setApplicationName("VipLive")
+    app.setApplicationDisplayName("VipLive")
     app.setOrganizationName("VipLive")
+    icon = Path(__file__).parent / "assets" / "icon.png"
+    if icon.exists():
+        app.setWindowIcon(QIcon(str(icon)))
     app.setStyleSheet(STYLE)
     w = MainWindow()
+    app.window = w
     w.show()
+    if app.early:
+        w.add_paths(app.early)
     if len(sys.argv) > 1:
         w.add_paths(sys.argv[1:])
     sys.exit(app.exec())

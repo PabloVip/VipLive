@@ -6,3 +6,4 @@ __pycache__/
 # ejemplos de audio (solo locales)
 ejemplos/*
 !ejemplos/LEEME.md
+build/
