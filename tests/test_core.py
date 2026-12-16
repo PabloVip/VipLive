@@ -386,3 +386,164 @@ def test_extended_keeps_original_intro_and_also_export(song, tmp_path):
     names = sorted(f.name for f in tmp_path.iterdir())
     assert len(names) == 2 and any("(Extended)" in n for n in names) \
         and any("(Live Mashup)" in n for n in names)
+
+
+# --------------------------------------------------------------------------- lo que dice el archivo
+
+@pytest.mark.parametrize("name, bpm, key", [
+    ("Aaron Sevilla, Les Castizos - Ilusiones (Extended Mix) [123] [2B].mp3", 123, "2B"),
+    ("Chantaje (F3LY Live Mashup) [102 Bpm] [1A].mp3", 102, "1A"),
+    ("Paquito El Chocolatero (F3LY Extended) [116 Bpm].mp3", 116, None),
+    ("Fanatica Sensual (Open Show) (Extende Latino) 82 Bpm.mp3", 82, None),
+    ("Conmigo (Javi Aguilar Extended 110Bpm).mp3", 110, None),
+    ("(12B) UNA HOE (Urban Zone Live Mashup).mp3", None, "12B"),
+    ("(10A) BbY WOW (Urban Zone Live Mashup).mp3", None, "10A"),
+    ("Te Como la Cara (Live Mashup) [81] [10B].mp3", 81, "10B"),
+    ("(9A) El Alfa Remix x Hugel - Panti Colale 2.0 x Tik Tak (Complet Edit 127Bpm).wav.m4a",
+     127, "9A"),
+    ("Aprendiendo el sexo (Ivanmi Hype Intro) (100bpm).mp3", 100, None),
+    ("Caviar x Percocet Remix (Ivanmi Mashup) (125 BPM).mp3", 125, None),
+    ("Killy_Gypsy_X_Mueve_Ese_Culo_Lewis_Menez_Mashup_Edit_147_Bpm (1).mp3", 147, None),
+    ("No Ando Solo x Suave Remix (Arba Mashup) 130bpm.mp3.mp3", 130, None),
+    ("Tito El Bambino, Randy - Siente El Boom (Latin Box Extended) 95.mp3", 95, None),
+    ("Papa Dios Me Dijo ( Intro DannySapy EXCLUSICO) Secreto el Biberon - 120BPM.mp3", 120, None),
+    ("Tu Principe X Camuflaje Remix - 94 Bpm (Nicoguerra Mashup) 2.mp3", 94, None),
+    ("La Chapa Que Vibran (Try it Mashup ) [Dembow] [128] [3B].mp3", 128, "3B"),
+    ("Bad Bunny - Solo De Mi X Eoo (90 102 Arba Mashup) 90 Bpm.mp3", 90, None),
+    ("La Purga (Intro Halloween 2026 Vacio) [100 Bpm].mp3", 100, None),
+    ("8A - 128 - Artista - Tema.mp3", 128, "8A"),
+    ("11A - Artista - Tema.mp3", None, "11A"),
+    ("Tema (Edit) [Ebm].mp3", None, "2A"),
+    ("Tema (Edit) [F#m] [96].mp3", 96, "11A"),
+    # trampas: no son ni BPM ni tonalidad
+    ("127. Open Show Halloween - El Alfa X Bulin 47 - Panti Colale 2.0 X Dame Hombro.m4a",
+     None, None),
+    ("01 REC-2026-05-18.wav", None, None),
+    ("Nyno Vargas, Los Yakis - Saca La Botella 2.0 (Juanmi Sanchez Extended).mp3", None, None),
+    ("Master V4_SEXO Y SUDOR - Caldey & Kito 44khz 16.wav", None, None),
+    ("CLASSY 101 master low riser (encuentra la diferencia) .wav", None, None),
+    ("Hot In This X Niggas In Paris (Dle Mashup) 1.mp3", None, None),
+    ("Boooom Bass Bbmin (3).mp3", None, None),
+    ("Rels B X Charly Black - Tu Vas Sin X Party Animal.mp3", None, None),
+    ("Grandes Exitos Vol 2 (Remastered 2019).mp3", None, None),
+    ("Tema (Remix) (C).mp3", None, None),
+    ("Blink 182 - All The Small Things.mp3", None, None),
+    # rangos y transiciones: el tempo cambia, no hay un BPM único
+    ("Si Te Pillara x LA GRACIOSA (Try It Mashup 100-110Bpm).mp3", None, None),
+    ("Mas Cara X Muevelo (Nicoguerra Mashup 100 - 118 Bpm) 2.mp3", None, None),
+    ("Vamo a Dar una Vuelta (Danny Sapy Remix Transicion) (130-86BPM).mp3", None, None),
+    ("Color Caramelo X CALENTON  (Hector Andreu Mashup) 134-100.mp3", None, None),
+    ("Cuando No Era Cantante Vs Es Un Secreto (Murper 90-95 Transition).mp3", None, None),
+    # dos valores distintos: no fiarse
+    ("Tema [128] [2A] (Edit 100 Bpm) [5B].mp3", None, None),
+])
+def test_file_name_hints(name, bpm, key):
+    from viplive import filehints as FH
+    assert FH.name_bpm(name) == bpm
+    k = FH.name_key(name)
+    assert (A.parse_key_tag(k)[1] if k else None) == key
+
+
+def test_file_tag_hints():
+    from viplive import filehints as FH
+    assert FH.tag_key("11A") == ("F#m", "11A")
+    assert FH.tag_key("Ebm") == ("Ebm", "2A")
+    assert FH.tag_key("D#m") == ("Ebm", "2A")
+    assert FH.tag_key("08A") == ("Am", "8A")
+    assert FH.tag_key("11A/F#m")[1] == "11A"
+    assert FH.tag_key("1m")[1] == "8A" and FH.tag_key("1d")[1] == "8B"   # Open Key
+    assert FH.tag_key("7m")[1] == "2A"
+    assert FH.tag_key("Bbmin")[1] == "3A" and FH.tag_key("A minor")[1] == "8A"
+    assert FH.tag_key("") is None and FH.tag_key("13A") is None and FH.tag_key("11A/5B") is None
+    assert FH.tag_bpm("82.000000") == 82 and FH.tag_bpm("146.09") == 146.09
+    assert FH.tag_bpm(128) == 128 and FH.tag_bpm("0") is None and FH.tag_bpm("abc") is None
+    # la etiqueta manda; el nombre completa el BPM si dice otra cosa
+    h = FH.gather("Tema [128] [2B].mp3", key_tag="Ebm", bpm_tag="64")
+    assert (h.camelot, h.key_source) == ("2A", "etiqueta")
+    assert h.bpms == [(64.0, "etiqueta"), (128.0, "nombre")]
+    h = FH.gather("Tema [128] [2B].mp3")
+    assert (h.key, h.camelot, h.key_source, h.bpms) == ("F#", "2B", "nombre", [(128.0, "nombre")])
+    h = FH.gather("Tema.mp3", key_tag="raro", bpm_tag=None)
+    assert h.camelot is None and h.bpms == []
+
+
+def _plain_analysis(bpm=75.0, t0=0.4, source="auto", dur=200.0):
+    g = A.Grid(bpm, t0, source)
+    a = A.Analysis(version=A.ANALYSIS_VERSION, duration=dur, grid=g, auto_grid=A.Grid(bpm, t0),
+                   rb_grid=None, rb_dynamic=False, key="C", camelot="8B", key_from_tags=False,
+                   tempo_variable=False, tempo_range=(74.5, 75.5), segments=[], hooks=[],
+                   vocal_env=[0.0] * int(dur / A.ENV_STEP))
+    a.rebuild_bars()
+    return a
+
+
+def test_octave_factor():
+    assert A.octave_factor(75.0, 150) == 2 and A.octave_factor(140.0, 70) == 0.5
+    assert A.octave_factor(119.95, 120) == 1 and A.octave_factor(88.0, 81) is None
+    assert A.octave_factor(103.0, 80) is None and A.octave_factor(100.0, 103.5) is None
+    assert A.octave_factor(100.0, None) is None
+
+
+def test_file_hints_fix_half_tempo_and_key():
+    from viplive import filehints as FH
+    a = _plain_analysis(75.0)
+    nbars = len(a.bar_times)
+    h = FH.gather("Tema (Try It Mashup 150Bpm) [3B].mp3")
+    A.apply_file_hints(a, h)
+    assert a.grid.bpm == 150 and a.auto_grid.bpm == 150 and a.grid.t0 == 0.4
+    assert a.grid.source == "auto" and a.bpm_fix == 2 and a.file_bpm == 150
+    assert a.tempo_range == (149.0, 151.0)
+    assert np.allclose(np.diff(a.bar_times), 1.6) and len(a.bar_times) > 1.9 * nbars
+    assert (a.camelot, a.key, a.key_from_tags, a.key_source) == ("3B", "C#", True, "nombre")
+    # idempotente: al volver a cargar no se dobla otra vez
+    A.apply_file_hints(a, h)
+    assert a.grid.bpm == 150
+    # lo transitorio sobrevive a cambiar la rejilla pero no se guarda en la caché
+    b = a.shift_downbeat(1)
+    assert b.bpm_fix == 2 and b.key_source == "nombre"
+    d = __import__("json").loads(a.to_json())
+    assert "bpm_fix" not in d and "key_source" not in d and d["grid"]["bpm"] == 150
+    c = A.Analysis.from_json(a.to_json())
+    assert c.bpm_fix == 1.0 and c.camelot == "3B"
+    # una caché de una versión más nueva con campos que no conocemos sigue cargando
+    d["campo_futuro"] = 1
+    assert A.Analysis.from_json(__import__("json").dumps(d)).grid.bpm == 150
+
+
+def test_file_hints_respect_manual_grid_and_mismatch():
+    from viplive import filehints as FH
+    a = _plain_analysis(140.0, source="manual")
+    A.apply_file_hints(a, FH.gather("Tema [70].mp3"))
+    assert a.auto_grid.bpm == 70 and a.grid.bpm == 140 and a.grid.source == "manual"
+    # el BPM del nombre no cuadra (otra versión del tema): no se toca nada
+    a = _plain_analysis(103.0)
+    A.apply_file_hints(a, FH.gather("AL GOLPITO (Latin Box Extended) [80] [7B].mp3"))
+    assert a.grid.bpm == 103 and a.auto_grid.bpm == 103 and a.bpm_fix == 1
+    assert a.file_bpm == 80 and a.camelot == "7B"
+    # si cuadra a ×1 tampoco se redondea: la rejilla medida va pegada al bombo
+    a = _plain_analysis(115.96)
+    A.apply_file_hints(a, FH.gather("Paquito (F3LY Extended) [116 Bpm].mp3"))
+    assert a.grid.bpm == 115.96 and a.file_bpm == 116
+    # sin nada en el archivo se queda la tonalidad detectada (aproximada)
+    a = _plain_analysis(100.0)
+    A.apply_file_hints(a, FH.gather("Aitana - LAS BABYS.mp3"))
+    assert (a.camelot, a.key_from_tags, a.file_bpm) == ("8B", False, None)
+
+
+def test_cached_analysis_gets_file_hints(tmp_path, monkeypatch):
+    """Las canciones ya analizadas (caché) también usan lo que dice el archivo, sin
+    reanalizar y sin tocar una rejilla puesta a mano."""
+    from viplive import separation as S
+    monkeypatch.setattr(S, "CACHE_DIR", tmp_path / "cache")
+    f = tmp_path / "Tema (Try It Mashup 150Bpm) [3B].mp3"
+    f.write_bytes(b"no es audio")
+    cfile = S.cache_dir(str(f), "m") / "analysis.json"
+    cfile.parent.mkdir(parents=True)
+    cfile.write_text(_plain_analysis(75.0).to_json())
+    boom = lambda *a, **k: pytest.fail("no debería reanalizar")
+    monkeypatch.setattr(A, "analyze", boom)
+    a = A.load_or_analyze(str(f), None, None, "m")
+    assert (a.grid.bpm, a.camelot, a.key_from_tags, a.bpm_fix) == (150, "3B", True, 2)
+    cfile.write_text(_plain_analysis(75.0, source="manual").to_json())
+    a = A.load_or_analyze(str(f), None, None, "m")
+    assert (a.grid.bpm, a.grid.source, a.auto_grid.bpm) == (75, "manual", 150)

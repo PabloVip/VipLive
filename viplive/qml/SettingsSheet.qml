@@ -269,7 +269,8 @@ Glass {
                     Toggle { checked: sheet.out.bpmName; onToggled: (on) => vl.setOutput("bpmName", on) }
                 }
                 SettingRow {
-                    label: "Tonalidad en el nombre"; hint: "La detección es aproximada"
+                    label: "Tonalidad en el nombre"
+                    hint: vl.cur.keyFromFile ? "La que trae el archivo" : "La detección es aproximada"
                     Toggle { checked: sheet.out.keyName; onToggled: (on) => vl.setOutput("keyName", on) }
                 }
                 SettingRow {

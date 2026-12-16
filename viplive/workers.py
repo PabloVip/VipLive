@@ -14,6 +14,7 @@ from . import analysis as A
 from . import arrange as R
 from . import audio as AU
 from . import export as X
+from . import filehints as FH
 from . import separation as S
 
 
@@ -119,7 +120,7 @@ class AnalyzeWorker(QThread):
                 tags = AU.read_tags(p)
                 stems = S.separate(p, mix, self.model,
                                    lambda m, f: cb(m, 0.05 + 0.75 * f))
-                a = A.load_or_analyze(p, mix, stems, self.model, tags.key,
+                a = A.load_or_analyze(p, mix, stems, self.model, FH.from_file(p, tags),
                                       lambda m, f: cb(m, 0.8 + 0.2 * f))
                 if len(a.bar_times) - 1 < MIN_BARS:
                     raise ValueError(f"Es demasiado corta ({fmt(a.duration)}) para hacer una "

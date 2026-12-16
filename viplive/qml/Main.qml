@@ -316,7 +316,7 @@ ApplicationWindow {
                 spacing: 8
                 visible: win.ready
                 Chip { text: (win.cur.bpm || "") + " BPM" }
-                Chip { text: win.cur.key || ""; visible: !!win.cur.key }
+                Chip { text: win.cur.key || ""; tip: win.cur.keyTip || ""; visible: !!win.cur.key }
                 Chip { text: vl.versionDuration > 0 ? (win.cur.kind === "extended" ? "Extended: " : "Live: ") + Math.floor(vl.versionDuration / 60) + ":" + ("0" + Math.floor(vl.versionDuration % 60)).slice(-2) : (win.cur.duration || "") }
             }
             Repeater {
