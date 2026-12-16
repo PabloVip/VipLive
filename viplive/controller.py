@@ -1,0 +1,729 @@
+"""Controlador de la interfaz QML: lista de canciones, canción abierta, escucha,
+ajustes y exportación. La interfaz (qml/) solo lee sus propiedades y llama a sus
+métodos."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from dataclasses import asdict, replace
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import (Property, QAbstractListModel, QByteArray, QModelIndex, QObject,
+                            QSettings, Qt, QTimer, QUrl, Signal, Slot)
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtWidgets import QFileDialog
+
+from . import analysis as A
+from . import arrange as R
+from . import audio as AU
+from . import covers
+from . import export as X
+from . import waveitem
+from .workers import (AnalyzeWorker, ExportWorker, Item, RenderWorker, TrackCache, fmt,
+                      snap_to_kick)
+
+AUDIO_EXT = {".mp3", ".wav", ".aiff", ".aif", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
+MODEL = "htdemucs_ft"
+
+PRESET_UI = [
+    ("Hype (con efectos)", "Hype", "Intro filtrada, redoble y golpe", "bolt"),
+    ("Live Mashup (como tus ejemplos)", "Clásico", "Como tus live mashups", "wave"),
+    ("Live Mashup desde el estribillo", "Estribillo", "Empieza y acaba en el estribillo",
+     "star"),
+    ("Solo final a capela", "Solo final", "El tema y un final a capela", "end"),
+    ("Solo entrada a capela", "Solo entrada", "Entrada a capela y el tema", "start"),
+]
+SECTION_COLORS = {R.INTRO: "#4aa8ff", R.ACAPELLA: "#c084fc", R.FULL: "#e5e7eb",
+                  R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae"}
+CUE_COLORS = {"intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b"}
+FORMATS = [(".mp3", "MP3"), (".wav", "WAV"), (".aiff", "AIFF"), (".flac", "FLAC")]
+LUFS = [(None, "Original"), (-9.0, "−9 LUFS"), (-11.0, "−11"), (-14.0, "−14")]
+
+
+# --------------------------------------------------------------------------- lista
+
+class SongModel(QAbstractListModel):
+    ROLES = ["path", "title", "artist", "subtitle", "status", "progress", "cover"]
+
+    def __init__(self, ctl: "Controller"):
+        super().__init__()
+        self.ctl = ctl
+
+    def roleNames(self):
+        return {Qt.UserRole + i: QByteArray(r.encode()) for i, r in enumerate(self.ROLES)}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.ctl.items)
+
+    def data(self, index, role):
+        if not index.isValid() or index.row() >= len(self.ctl.items):
+            return None
+        it = self.ctl.items[index.row()]
+        r = self.ROLES[role - Qt.UserRole]
+        if r == "path":
+            return it.path
+        if r == "title":
+            return it.title or Path(it.path).stem
+        if r == "artist":
+            return it.artist
+        if r == "status":
+            return it.status
+        if r == "progress":
+            return float(it.progress)
+        if r == "cover":
+            return f"image://cover/{covers.cover_id(it.path)}"
+        if r == "subtitle":
+            if it.status == "analizando":
+                return it.message or "Analizando…"
+            if it.status == "pendiente":
+                return "En cola"
+            if it.status == "error":
+                return "No se pudo procesar"
+            bpm = f"{it.analysis.grid.bpm:.0f} BPM" if it.analysis else ""
+            return bpm + ("  ·  Exportada" if it.status == "exportada" else "")
+        return None
+
+    def changed(self, row: int):
+        i = self.index(row)
+        self.dataChanged.emit(i, i)
+
+    def reset(self):
+        self.beginResetModel()
+        self.endResetModel()
+
+
+# --------------------------------------------------------------------------- controlador
+
+class Controller(QObject):
+    curChanged = Signal()
+    countChanged = Signal()
+    paramsChanged = Signal()
+    resultChanged = Signal()
+    positionChanged = Signal()
+    playingChanged = Signal()
+    levelChanged = Signal()
+    rhythmChanged = Signal()
+    outputChanged = Signal()
+    busyChanged = Signal()
+    toast = Signal(str)
+    askOverwrite = Signal(int)
+
+    def __init__(self):
+        super().__init__()
+        self.items: list[Item] = []
+        self.model = SongModel(self)
+        self.cache = TrackCache()
+        self.idx = -1
+        self.track: R.Track | None = None
+        self.result: R.Result | None = None
+        self.env: np.ndarray | None = None
+        self._level = 0.0
+        self.gen = 0
+        self.renderers: set = set()
+        self.analyzer: AnalyzeWorker | None = None
+        self.exporter: ExportWorker | None = None
+        self.pending_jobs = None
+        self.pending: list[str] = []
+        self.tmp = tempfile.TemporaryDirectory(prefix="viplive-")
+        self.preview_n = 0
+        self.wave_version = 0
+
+        st = QSettings("VipLive", "VipLive")
+        self.st = st
+        self.default_preset = str(st.value("preset_name", PRESET_UI[0][0]))
+        if self.default_preset not in R.PRESETS:
+            self.default_preset = PRESET_UI[0][0]
+        self.out_dir = str(st.value("out_dir", str(Path.home() / "Music" / "VipLive")))
+        self.fmt_i = int(st.value("fmt", 0))
+        self.lufs_i = int(st.value("lufs_i", 0))
+        self.bpm_name = st.value("bpm_name", "true") == "true"
+        self.key_name = st.value("key_name", "false") == "true"
+        self.xml = st.value("xml", "true") == "true"
+
+        self.player = QMediaPlayer()
+        self.audio_out = QAudioOutput()
+        self.player.setAudioOutput(self.audio_out)
+        self.player.positionChanged.connect(lambda _: self.positionChanged.emit())
+        self.player.playbackStateChanged.connect(lambda _: self.playingChanged.emit())
+        self.level_timer = QTimer(interval=33)
+        self.level_timer.timeout.connect(self._tick_level)
+        self.level_timer.start()
+        self.render_timer = QTimer(singleShot=True, interval=120)
+        self.render_timer.timeout.connect(self._start_render)
+
+    def save_settings(self):
+        st = self.st
+        st.setValue("preset_name", self.default_preset)
+        st.setValue("out_dir", self.out_dir)
+        st.setValue("fmt", self.fmt_i)
+        st.setValue("lufs_i", self.lufs_i)
+        st.setValue("bpm_name", "true" if self.bpm_name else "false")
+        st.setValue("key_name", "true" if self.key_name else "false")
+        st.setValue("xml", "true" if self.xml else "false")
+
+    # ------------------------------------------------------------------ propiedades
+    def _cur_item(self) -> Item | None:
+        return self.items[self.idx] if 0 <= self.idx < len(self.items) else None
+
+    @Property(QObject, constant=True)
+    def songs(self):
+        return self.model
+
+    @Property(int, notify=countChanged)
+    def count(self):
+        return len(self.items)
+
+    @Property(int, notify=curChanged)
+    def currentIndex(self):
+        return self.idx
+
+    @Property("QVariantMap", notify=curChanged)
+    def cur(self):
+        it = self._cur_item()
+        if not it:
+            return {"status": "none"}
+        d = {"status": it.status, "title": it.title or Path(it.path).stem,
+             "artist": it.artist, "cover": f"image://cover/{covers.cover_id(it.path)}",
+             "message": it.message, "progress": float(it.progress),
+             "palette": covers.palette(it.path), "warnings": []}
+        a = it.analysis
+        if a:
+            d["bpm"] = f"{a.grid.bpm:.2f}".rstrip("0").rstrip(".")
+            d["key"] = (f"{a.camelot} · {a.key}" + ("" if a.key_from_tags else " (aprox.)")
+                        if a.camelot else "")
+            d["duration"] = fmt(a.duration)
+            if a.tempo_variable:
+                rng = (f" ({a.tempo_range[0]:.0f}–{a.tempo_range[1]:.0f} BPM)"
+                       if a.tempo_range else "")
+                d["warnings"].append(f"El tempo cambia a lo largo de la canción{rng}")
+        if self.result and self.result.warnings:
+            d["warnings"] += self.result.warnings
+        d["preset"] = it.preset or self.default_preset
+        d["custom"] = it.custom
+        return d
+
+    @Property("QVariantList", constant=True)
+    def presets(self):
+        return [{"name": n, "label": l, "desc": d, "icon": i} for n, l, d, i in PRESET_UI]
+
+    @Property("QVariantMap", constant=True)
+    def choices(self):
+        opt = lambda d: [{"key": k, "label": v} for k, v in d.items()]
+        return {"drop_fx": opt(R.DROP_FX), "ending": opt(R.ENDINGS),
+                "vocal_start": opt(R.VOCAL_START), "outro_source": opt(R.OUTRO_SOURCE)}
+
+    @Property("QVariantMap", notify=paramsChanged)
+    def params(self):
+        it = self._cur_item()
+        if not it or not it.params:
+            return {}
+        d = asdict(it.params)
+        d["start_bar"] += 1            # para la interfaz, los compases empiezan en 1
+        d["max_bar"] = len(it.analysis.bar_times) - 1 if it.analysis else 999
+        return d
+
+    @Property("QVariantList", notify=resultChanged)
+    def sections(self):
+        if not self.result:
+            return []
+        out, last = [], None
+        for s in self.result.sections:
+            if last and last["kind"] == s.kind:
+                last["length"] += s.length
+                last["bars"] += s.b1 - s.b0
+                continue
+            last = {"kind": s.kind, "label": R.SECTION_NAMES[s.kind], "start": s.out_start,
+                    "length": s.length, "bars": s.b1 - s.b0, "color": SECTION_COLORS[s.kind]}
+            out.append(last)
+        return out
+
+    @Property("QVariantList", notify=resultChanged)
+    def cues(self):
+        if not self.result:
+            return []
+        return [{"kind": k, "name": n, "t": t, "color": CUE_COLORS.get(k, "#305aff")}
+                for k, n, t in self.result.cues]
+
+    @Property(int, notify=resultChanged)
+    def waveVersion(self):
+        return self.wave_version
+
+    @Property(float, notify=resultChanged)
+    def duration(self):
+        return self.result.audio.shape[1] / AU.SR if self.result else 0.0
+
+    @Property(float, notify=positionChanged)
+    def position(self):
+        return self.player.position() / 1000
+
+    @Property(str, notify=positionChanged)
+    def timeText(self):
+        return f"{fmt(self.player.position() / 1000)} / {fmt(self.duration)}"
+
+    @Property(bool, notify=playingChanged)
+    def playing(self):
+        return self.player.playbackState() == QMediaPlayer.PlayingState
+
+    @Property(float, notify=levelChanged)
+    def level(self):
+        return self._level
+
+    @Property(str, notify=resultChanged)
+    def summary(self):
+        s = self.sections
+        if not s:
+            return ""
+        return "  ·  ".join(f"{x['label']} {x['bars']}" for x in s if x["kind"] != R.TAIL) + \
+            "  compases"
+
+    @Property("QVariantMap", notify=rhythmChanged)
+    def rhythm(self):
+        it = self._cur_item()
+        if not it or not it.analysis:
+            return {}
+        a = it.analysis
+        opts = [{"key": "auto", "label": "VipLive"}]
+        if a.rb_grid:
+            opts.append({"key": "rekordbox", "label": "rekordbox"})
+        if a.grid.source == "manual":
+            opts.append({"key": "manual", "label": "A mano"})
+        info = "Ajustada al golpe del bombo."
+        if a.rb_grid:
+            rb, g = a.rb_grid, a.auto_grid
+            if abs(rb.bpm / g.bpm - 1) < 0.01:
+                d = (rb.t0 - g.t0) / g.beat
+                beats = round(d) % 4
+                ms = abs(d - round(d)) * g.beat * 1000
+                info = ("rekordbox coincide" if beats == 0 else
+                        f"rekordbox pone el «1» {beats} pulso(s) más tarde") + f" (±{ms:.0f} ms)."
+            else:
+                info = f"rekordbox la analizó a {rb.bpm:.2f} BPM."
+        return {"bpm": round(a.grid.bpm, 2), "source": a.grid.source, "options": opts,
+                "info": info}
+
+    @Property("QVariantMap", notify=outputChanged)
+    def output(self):
+        return {"dir": self.out_dir, "dirShort": self.out_dir.replace(str(Path.home()), "~"),
+                "fmt": self.fmt_i, "formats": [f[1] for f in FORMATS],
+                "lufs": self.lufs_i, "lufsOptions": [l[1] for l in LUFS],
+                "bpmName": self.bpm_name, "keyName": self.key_name, "xml": self.xml}
+
+    @Property(bool, notify=busyChanged)
+    def busy(self):
+        return bool(self.exporter and self.exporter.isRunning())
+
+    @Property(int, notify=countChanged)
+    def readyCount(self):
+        return sum(1 for it in self.items if it.status in ("lista", "exportada"))
+
+    # ------------------------------------------------------------------ añadir
+    @Slot("QVariantList")
+    def addUrls(self, urls):
+        paths = []
+        for u in urls:
+            u = u.toLocalFile() if isinstance(u, QUrl) else str(u)
+            if u.startswith("file://"):
+                u = QUrl(u).toLocalFile()
+            paths.append(u)
+        self.add_paths(paths)
+
+    def add_paths(self, paths: list[str]):
+        found = []
+        for p in paths:
+            if os.path.isdir(p):
+                for root, _, files in os.walk(p):
+                    found += [os.path.join(root, f) for f in sorted(files)
+                              if Path(f).suffix.lower() in AUDIO_EXT]
+            elif Path(p).suffix.lower() in AUDIO_EXT:
+                found.append(p)
+        known = {it.path for it in self.items}
+        new = [p for p in dict.fromkeys(found) if p not in known]
+        if not new:
+            return
+        self.model.beginInsertRows(QModelIndex(), len(self.items), len(self.items) + len(new) - 1)
+        for p in new:
+            it = Item(p)
+            it.title = AU.read_tags(p).title
+            self.items.append(it)
+        self.model.endInsertRows()
+        self.countChanged.emit()
+        if self.idx < 0:
+            self.select(len(self.items) - len(new))
+        self.pending += new
+        self._next_analysis()
+
+    @Slot()
+    def openFiles(self):
+        files, _ = QFileDialog.getOpenFileNames(
+            None, "Elige canciones", str(Path.home() / "Downloads"),
+            "Audio (" + " ".join(f"*{e}" for e in sorted(AUDIO_EXT)) + ")")
+        self.add_paths(files)
+
+    @Slot(int)
+    def removeAt(self, i: int):
+        if not (0 <= i < len(self.items)) or self.items[i].status == "analizando":
+            return
+        p = self.items[i].path
+        self.model.beginRemoveRows(QModelIndex(), i, i)
+        self.items.pop(i)
+        self.model.endRemoveRows()
+        if p in self.pending:
+            self.pending.remove(p)
+        self.countChanged.emit()
+        if i == self.idx:
+            self.idx = -1
+            self.track, self.result = None, None
+            self.player.stop()
+            if self.items:
+                self.select(min(i, len(self.items) - 1))
+            else:
+                self.curChanged.emit()
+                self.resultChanged.emit()
+        elif i < self.idx:
+            self.idx -= 1
+            self.curChanged.emit()
+
+    def _row(self, path: str) -> int:
+        return next((i for i, it in enumerate(self.items) if it.path == path), -1)
+
+    def _next_analysis(self):
+        if self.analyzer and self.analyzer.isRunning():
+            return
+        todo = [p for p in self.pending if self._row(p) >= 0]
+        self.pending = []
+        if not todo:
+            return
+        for p in todo:
+            it = self.items[self._row(p)]
+            it.status = "analizando"
+            self.model.changed(self._row(p))
+        self.analyzer = AnalyzeWorker(todo, MODEL)
+        self.analyzer.progress.connect(self._an_progress)
+        self.analyzer.done.connect(self._an_done)
+        self.analyzer.failed.connect(self._an_failed)
+        self.analyzer.finished.connect(self._next_analysis)
+        self.analyzer.start()
+
+    def _an_progress(self, path, msg, frac):
+        r = self._row(path)
+        if r < 0:
+            return
+        it = self.items[r]
+        it.message, it.progress = msg, frac
+        self.model.changed(r)
+        if r == self.idx:
+            self.curChanged.emit()
+
+    def _an_done(self, path, payload):
+        a, tags, mix, stems = payload
+        r = self._row(path)
+        if r < 0:
+            return
+        it = self.items[r]
+        it.analysis, it.title, it.artist, it.status = a, tags.title, tags.artist, "lista"
+        it.progress = 1.0
+        self.cache.put(R.Track(path, mix, stems, a, tags.title, tags.artist))
+        self.model.changed(r)
+        self.countChanged.emit()
+        if r == self.idx:
+            self._open(it)
+
+    def _an_failed(self, path, msg):
+        r = self._row(path)
+        if r < 0:
+            return
+        it = self.items[r]
+        it.status, it.message = "error", msg
+        self.model.changed(r)
+        if r == self.idx:
+            self.curChanged.emit()
+
+    # ------------------------------------------------------------------ canción abierta
+    @Slot(int)
+    def select(self, i: int):
+        if not (0 <= i < len(self.items)) or i == self.idx:
+            return
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.idx = i
+        self.track, self.result, self.env = None, None, None
+        it = self.items[i]
+        self.curChanged.emit()
+        self.resultChanged.emit()
+        if it.status in ("lista", "exportada"):
+            self._open(it)
+
+    def _open(self, it: Item):
+        try:
+            self.track = self.cache.get(it, MODEL)
+        except Exception as e:
+            it.status, it.message = "error", str(e)
+            self.curChanged.emit()
+            return
+        if it.params is None:
+            preset = it.preset or self.default_preset
+            it.preset = preset
+            it.params = R.default_params(self.track, preset)
+            it.params.lufs = LUFS[self.lufs_i][0]
+        self.curChanged.emit()
+        self.paramsChanged.emit()
+        self.rhythmChanged.emit()
+        self._start_render()
+
+    @Slot(str)
+    def setPreset(self, name: str):
+        it = self._cur_item()
+        self.default_preset = name
+        if not it or not self.track:
+            self.curChanged.emit()
+            return
+        it.preset, it.custom = name, False
+        keep = it.params
+        it.params = R.default_params(self.track, name)
+        it.params.lufs = LUFS[self.lufs_i][0]
+        if keep and it.analysis and it.analysis.grid.source == "manual":
+            it.params.start_bar, it.params.end_bar = keep.start_bar, keep.end_bar
+        self.curChanged.emit()
+        self.paramsChanged.emit()
+        self.render_timer.start()
+
+    @Slot(str, "QVariant")
+    def setParam(self, key: str, value):
+        it = self._cur_item()
+        if not it or not it.params:
+            return
+        if key == "start_bar":
+            value = int(value) - 1
+        elif key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars"):
+            value = int(value)
+        elif key == "vocal_space":
+            value = float(value)
+        elif key in ("intro_filter", "bass_second_half", "outro_melody", "clean_vocals"):
+            value = bool(value)
+        it.params = replace(it.params, **{key: value})
+        it.custom = True
+        self.paramsChanged.emit()
+        self.curChanged.emit()
+        self.render_timer.start()
+
+    # ------------------------------------------------------------------ escucha
+    def _start_render(self):
+        it = self._cur_item()
+        if not self.track or not it or not it.params:
+            return
+        self.gen += 1
+        w = RenderWorker(self.gen, self.track, it.params)
+        w.done.connect(self._rendered)
+        self.renderers.add(w)
+        w.finished.connect(lambda w=w: self.renderers.discard(w))
+        w.start()
+
+    def _rendered(self, gen, r: R.Result, bands):
+        if gen != self.gen:
+            return
+        import soundfile as sf
+        self.result = r
+        waveitem.BANDS["data"] = bands
+        self.wave_version += 1
+        hop = int(0.05 * AU.SR)
+        m = r.audio.mean(0)
+        n = len(m) // hop
+        env = np.sqrt((m[:n * hop].reshape(n, hop) ** 2).mean(1))
+        self.env = env / (np.percentile(env, 98) + 1e-9)
+        was = self.playing
+        pos = self.player.position()
+        self.preview_n += 1
+        f = Path(self.tmp.name) / f"preview{self.preview_n % 2}.wav"
+        self.player.stop()
+        self.player.setSource(QUrl())
+        sf.write(f, r.audio.T, AU.SR, subtype="PCM_16")
+        self.player.setSource(QUrl.fromLocalFile(str(f)))
+        self.player.setPosition(min(pos, int(r.audio.shape[1] / AU.SR * 1000)))
+        if was:
+            self.player.play()
+        self.resultChanged.emit()
+        self.curChanged.emit()
+        self.positionChanged.emit()
+
+    def _tick_level(self):
+        target = 0.0
+        if self.playing and self.env is not None:
+            i = int(self.player.position() / 50)
+            if 0 <= i < len(self.env):
+                target = float(min(self.env[i], 1.4))
+        lv = self._level + (target - self._level) * (0.5 if target > self._level else 0.12)
+        if abs(lv - self._level) > 1e-3:
+            self._level = lv
+            self.levelChanged.emit()
+
+    @Slot()
+    def togglePlay(self):
+        if not self.result:
+            return
+        if self.playing:
+            self.player.pause()
+        else:
+            self.player.play()
+
+    @Slot(float)
+    def seek(self, t: float):
+        if not self.result:
+            return
+        self.player.setPosition(int(max(t, 0) * 1000))
+        if not self.playing:
+            self.player.play()
+
+    @Slot(str)
+    def jump(self, kind: str):
+        if not self.result:
+            return
+        s = next((s for s in self.result.sections if s.kind == kind), None)
+        if s:
+            self.seek(max(s.out_start - (4 if kind == R.ACAPELLA else 6), 0))
+
+    # ------------------------------------------------------------------ ritmo
+    def _apply_analysis(self, a: A.Analysis):
+        it = self._cur_item()
+        it.analysis = a
+        self.track.analysis = a
+        A.save_grid(it.path, MODEL, a)
+        p = R.default_params(self.track, None)
+        it.params = replace(it.params, start_bar=p.start_bar, end_bar=p.end_bar)
+        self.model.changed(self.idx)
+        self.curChanged.emit()
+        self.paramsChanged.emit()
+        self.rhythmChanged.emit()
+        self.render_timer.start()
+
+    @Slot(int)
+    def nudge(self, d: int):
+        if self.track:
+            self._apply_analysis(self._cur_item().analysis.shift_downbeat(d))
+
+    @Slot(float)
+    def setBpm(self, v: float):
+        it = self._cur_item()
+        if self.track and v > 30 and abs(v - it.analysis.grid.bpm) > 1e-3:
+            self._apply_analysis(it.analysis.set_bpm(v))
+
+    @Slot(float)
+    def scaleBpm(self, f: float):
+        it = self._cur_item()
+        if self.track:
+            self.setBpm(it.analysis.grid.bpm * f)
+
+    @Slot(str)
+    def setGridSource(self, key: str):
+        it = self._cur_item()
+        if not self.track:
+            return
+        a = it.analysis
+        g = {"auto": a.auto_grid, "rekordbox": a.rb_grid}.get(key)
+        if g:
+            self._apply_analysis(a.with_grid(g))
+
+    @Slot()
+    def markOne(self):
+        """El golpe de bombo más cercano al cursor pasa a ser el «1» del compás."""
+        if not self.track or not self.result:
+            return
+        t_out = self.player.position() / 1000
+        s = next((s for s in self.result.sections
+                  if s.out_start <= t_out < s.out_start + s.length), None)
+        if not s:
+            return
+        t_src = snap_to_kick(self.track.stems["drums"], s.src_start + (t_out - s.out_start), 0.07)
+        a = self._cur_item().analysis
+        self._apply_analysis(a.with_grid(A.Grid(a.grid.bpm, t_src, "manual")))
+        self.toast.emit(f"«1» marcado en {fmt(t_src)} de la canción original")
+
+    # ------------------------------------------------------------------ salida
+    @Slot()
+    def chooseFolder(self):
+        d = QFileDialog.getExistingDirectory(None, "Carpeta de salida", self.out_dir)
+        if d:
+            self.out_dir = d
+            self.outputChanged.emit()
+
+    @Slot(str, "QVariant")
+    def setOutput(self, key: str, value):
+        if key == "fmt":
+            self.fmt_i = int(value)
+        elif key == "lufs":
+            self.lufs_i = int(value)
+            for it in self.items:
+                if it.params:
+                    it.params = replace(it.params, lufs=LUFS[self.lufs_i][0])
+            self.render_timer.start()
+        elif key == "bpmName":
+            self.bpm_name = bool(value)
+        elif key == "keyName":
+            self.key_name = bool(value)
+        elif key == "xml":
+            self.xml = bool(value)
+        self.outputChanged.emit()
+
+    @Slot()
+    def revealOutput(self):
+        os.makedirs(self.out_dir, exist_ok=True)
+        os.system(f'open "{self.out_dir}"')
+
+    def _opts(self) -> X.ExportOptions:
+        return X.ExportOptions(out_dir=self.out_dir, ext=FORMATS[self.fmt_i][0],
+                               bpm_in_name=self.bpm_name, key_in_name=self.key_name,
+                               write_xml=self.xml)
+
+    def _queue_export(self, jobs):
+        if self.busy or not jobs:
+            return
+        o = self._opts()
+        stub = lambda it: R.Track(it.path, np.zeros((2, 1), np.float32), {}, it.analysis)
+        exist = sum(1 for it, _ in jobs if (Path(o.out_dir) / X.out_name(stub(it), o)).exists())
+        self.pending_jobs = jobs
+        if exist:
+            self.askOverwrite.emit(exist)
+        else:
+            self.confirmOverwrite(2)
+
+    @Slot(int)
+    def confirmOverwrite(self, choice: int):
+        """0 = cancelar, 1 = reemplazar, 2 = guardar como copia (o no había conflicto)."""
+        jobs, self.pending_jobs = self.pending_jobs, None
+        if not jobs or choice == 0:
+            return
+        o = self._opts()
+        o.overwrite = choice == 1
+        self.exporter = ExportWorker(jobs, self.cache, MODEL, o, self.default_preset,
+                                     LUFS[self.lufs_i][0])
+        self.exporter.item_done.connect(self._exported)
+        self.exporter.failed.connect(lambda p, m: self.toast.emit(f"Error: {m}"))
+        self.exporter.finished_all.connect(self._export_finished)
+        self.exporter.start()
+        self.busyChanged.emit()
+
+    @Slot()
+    def exportCurrent(self):
+        it = self._cur_item()
+        if it and it.params:
+            self._queue_export([(it, it.params)])
+
+    @Slot()
+    def exportAll(self):
+        self._queue_export([(it, it.params) for it in self.items
+                            if it.status in ("lista", "exportada") and it.analysis])
+
+    def _exported(self, path, out):
+        r = self._row(path)
+        if r >= 0:
+            self.items[r].status = "exportada"
+            self.model.changed(r)
+
+    def _export_finished(self, n):
+        self.busyChanged.emit()
+        self.curChanged.emit()
+        if n:
+            where = self.out_dir.replace(str(Path.home()), "~")
+            self.toast.emit(f"{n} versión guardada en {where}" if n == 1 else
+                            f"{n} versiones guardadas en {where}")

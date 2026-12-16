@@ -1,0 +1,588 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import QtQuick.Effects
+
+ApplicationWindow {
+    id: win
+    width: 1280; height: 820
+    minimumWidth: 1040; minimumHeight: 680
+    visible: true
+    title: "VipLive"
+    color: "#0c0b12"
+    flags: Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
+    // el contenido llega hasta arriba (debajo de los botones de la ventana)
+    topPadding: 0; leftPadding: 0; rightPadding: 0; bottomPadding: 0
+
+    readonly property var cur: vl.cur
+    readonly property bool hasSong: cur.status !== "none"
+    readonly property bool ready: cur.status === "lista" || cur.status === "exportada"
+    readonly property real side: 300
+    readonly property real gap: 28
+
+    function toast(msg) { toastText.text = msg; toastBox.shown = true; toastTimer.restart() }
+    Connections {
+        target: vl
+        function onToast(msg) { win.toast(msg) }
+        function onAskOverwrite(n) { overwrite.count = n; overwrite.shown = true }
+    }
+
+    Shortcut { sequence: "Space"; enabled: !overwrite.shown; onActivated: vl.togglePlay() }
+    Shortcut { sequence: "G"; onActivated: vl.markOne() }
+    Shortcut { sequences: [StandardKey.Open]; onActivated: vl.openFiles() }
+    Shortcut { sequence: "Ctrl+E"; onActivated: vl.exportCurrent() }
+    Shortcut { sequence: "Ctrl+,"; onActivated: sheet.open = !sheet.open }
+    Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false } }
+
+    Backdrop {
+        id: backdrop
+        anchors.fill: parent
+        anchors.margins: -80
+        colors: win.cur.palette || ["#7c3aed", "#2563eb", "#db2777"]
+        cover: win.cur.cover || ""
+        level: vl.level
+    }
+
+    // arrastrar la ventana desde la franja de arriba (no hay barra de título)
+    Item {
+        anchors.left: parent.left; anchors.right: parent.right
+        height: 38; z: 50
+        DragHandler { target: null; onActiveChanged: if (active) win.startSystemMove() }
+    }
+
+    // ------------------------------------------------------------------ barra lateral
+    Glass {
+        id: sidebar
+        backdrop: backdrop
+        x: 10; y: 10
+        width: win.side; height: parent.height - 20
+        radius: 26
+
+        RowLayout {
+            id: sideHead
+            x: 18; y: 46; width: parent.width - 36
+            Text { text: "Canciones"; color: "white"; font.pixelSize: 20; font.weight: Font.Bold; Layout.fillWidth: true }
+            GlassButton { icon: "plus"; size: 30; iconSize: 16; tip: "Añadir canciones (⌘O)"; onClicked: vl.openFiles() }
+        }
+
+        ListView {
+            id: list
+            anchors.top: sideHead.bottom; anchors.topMargin: 12
+            anchors.left: parent.left; anchors.right: parent.right
+            anchors.bottom: exportAll.visible ? exportAll.top : parent.bottom
+            anchors.leftMargin: 10; anchors.rightMargin: 10; anchors.bottomMargin: 10
+            model: vl.songs
+            clip: true
+            spacing: 2
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 7 }
+
+            delegate: Item {
+                id: row
+                required property int index
+                required property string title
+                required property string subtitle
+                required property string status
+                required property real progress
+                required property string cover
+                readonly property bool sel: index === vl.currentIndex
+                width: list.width; height: 60
+
+                Rectangle {
+                    anchors.fill: parent; radius: 14
+                    color: row.sel ? Qt.rgba(1, 1, 1, 0.17) : (rowMa.containsMouse ? Qt.rgba(1, 1, 1, 0.07) : "transparent")
+                    border.color: row.sel ? Qt.rgba(1, 1, 1, 0.18) : "transparent"
+                    Behavior on color { ColorAnimation { duration: 140 } }
+                }
+                RoundImage {
+                    id: thumb
+                    x: 9; anchors.verticalCenter: parent.verticalCenter
+                    width: 42; height: 42; radius: 9
+                    source: row.cover
+                    sourceSize: Qt.size(84, 84)
+                }
+                Column {
+                    anchors.left: thumb.right; anchors.leftMargin: 11
+                    anchors.right: badge.left; anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 3
+                    Text { width: parent.width; text: row.title; elide: Text.ElideRight; color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold }
+                    Text { width: parent.width; text: row.subtitle; elide: Text.ElideRight; color: Qt.rgba(1, 1, 1, 0.58); font.pixelSize: 11 }
+                    Rectangle {
+                        visible: row.status === "analizando"
+                        width: parent.width; height: 3; radius: 1.5
+                        color: Qt.rgba(1, 1, 1, 0.15)
+                        Rectangle { width: parent.width * row.progress; height: 3; radius: 1.5; color: "white"
+                            Behavior on width { NumberAnimation { duration: 300 } } }
+                    }
+                }
+                Item {
+                    id: badge
+                    width: 22; height: 22
+                    anchors.right: parent.right; anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    Spinner { anchors.centerIn: parent; size: 15; visible: row.status === "analizando" && !rowMa.containsMouse }
+                    Icon { anchors.centerIn: parent; name: "check"; size: 16; color: "#7ee2a8"; visible: row.status === "exportada" && !rowMa.containsMouse }
+                    Icon { anchors.centerIn: parent; name: "warn"; size: 16; color: "#ffb340"; visible: row.status === "error" && !rowMa.containsMouse }
+                    GlassButton {
+                        anchors.centerIn: parent
+                        visible: rowMa.containsMouse && row.status !== "analizando"
+                        icon: "close"; size: 22; iconSize: 11
+                        onClicked: vl.removeAt(row.index)
+                    }
+                }
+                MouseArea {
+                    id: rowMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton
+                    z: -1
+                    onClicked: vl.select(row.index)
+                }
+            }
+        }
+
+        Column {
+            visible: vl.count === 0
+            anchors.centerIn: parent
+            spacing: 6
+            width: parent.width - 60
+            Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: "Aún no hay canciones"; color: Qt.rgba(1, 1, 1, 0.75); font.pixelSize: 14; font.weight: Font.DemiBold }
+            Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: "Arrástralas a la ventana"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 12 }
+        }
+
+        GlassButton {
+            id: exportAll
+            visible: vl.readyCount > 1
+            enabled: !vl.busy
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 16
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: parent.width - 32
+            size: 38
+            icon: "share"
+            text: "Exportar todas (" + vl.readyCount + ")"
+            onClicked: vl.exportAll()
+        }
+    }
+
+    // ------------------------------------------------------------------ zona principal
+    Item {
+        id: mainArea
+        anchors.left: sidebar.right; anchors.leftMargin: win.gap
+        anchors.right: parent.right; anchors.rightMargin: win.gap - 10
+        anchors.top: parent.top; anchors.bottom: parent.bottom
+    }
+
+    // vacío: invitación a soltar canciones
+    Glass {
+        id: empty
+        backdrop: backdrop
+        visible: !win.hasSong
+        width: 460; height: 300
+        anchors.centerIn: mainArea
+        radius: 32
+        Column {
+            anchors.centerIn: parent
+            spacing: 14
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 76; height: 76; radius: 38
+                color: Qt.rgba(1, 1, 1, 0.12); border.color: Qt.rgba(1, 1, 1, 0.22)
+                Icon { anchors.centerIn: parent; name: "music"; size: 34 }
+            }
+            Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Suelta aquí tus canciones"; color: "white"; font.pixelSize: 24; font.weight: Font.Bold }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "MP3, WAV, FLAC, AIFF o M4A. También carpetas enteras."
+                color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 13
+            }
+            Item { width: 1; height: 4 }
+            GlassButton {
+                anchors.horizontalCenter: parent.horizontalCenter
+                accent: true; size: 40; fontSize: 14
+                icon: "plus"; text: "Elegir canciones…"
+                onClicked: vl.openFiles()
+            }
+        }
+    }
+
+    // cabecera: carátula, título y datos
+    Item {
+        id: hero
+        visible: win.hasSong
+        anchors.left: mainArea.left; anchors.right: mainArea.right
+        anchors.top: parent.top; anchors.topMargin: 44
+        height: 148
+
+        RectangularShadow {
+            anchors.fill: bigCover
+            radius: 20; blur: 36; offset.y: 14; color: Qt.rgba(0, 0, 0, 0.5)
+        }
+        RoundImage {
+            id: bigCover
+            width: 148; height: 148; radius: 20
+            source: win.cur.cover || ""
+            sourceSize: Qt.size(296, 296)
+        }
+        Column {
+            anchors.left: bigCover.right; anchors.leftMargin: 26
+            anchors.right: settingsBtn.left; anchors.rightMargin: 16
+            anchors.verticalCenter: bigCover.verticalCenter
+            spacing: 6
+            Text {
+                width: parent.width
+                text: win.cur.title || ""
+                color: "white"; font.pixelSize: 32; font.weight: Font.Bold
+                elide: Text.ElideRight
+            }
+            Text {
+                width: parent.width
+                visible: text !== ""
+                text: win.cur.artist || ""
+                color: Qt.rgba(1, 1, 1, 0.72); font.pixelSize: 17; font.weight: Font.Medium
+                elide: Text.ElideRight
+            }
+            Item { width: 1; height: 6 }
+            Row {
+                spacing: 8
+                visible: win.ready
+                Chip { text: (win.cur.bpm || "") + " BPM" }
+                Chip { text: win.cur.key || ""; visible: !!win.cur.key }
+                Chip { text: vl.duration > 0 ? "Live: " + Math.floor(vl.duration / 60) + ":" + ("0" + Math.floor(vl.duration % 60)).slice(-2) : (win.cur.duration || "") }
+            }
+            Repeater {
+                model: win.cur.warnings || []
+                Row {
+                    required property string modelData
+                    spacing: 6
+                    Icon { name: "warn"; size: 14; color: "#ffb340"; anchors.verticalCenter: parent.verticalCenter }
+                    Text { text: modelData; color: "#ffd08a"; font.pixelSize: 12 }
+                }
+            }
+        }
+
+        GlassButton {
+            id: settingsBtn
+            anchors.right: parent.right; anchors.top: parent.top
+            icon: "sliders"; text: "Ajustes"; size: 34
+            tip: "⌘,"
+            onClicked: sheet.open = !sheet.open
+        }
+    }
+
+    // estilo (plantillas)
+    Item {
+        id: styles
+        visible: win.hasSong
+        enabled: win.ready
+        opacity: win.ready ? 1 : 0.45
+        anchors.left: mainArea.left; anchors.right: mainArea.right
+        anchors.top: hero.bottom; anchors.topMargin: 26
+        height: 108
+
+        Row {
+            id: styleHead
+            spacing: 10
+            Text { text: "Estilo"; color: "white"; font.pixelSize: 15; font.weight: Font.Bold; anchors.verticalCenter: parent.verticalCenter }
+            Rectangle {
+                visible: !!win.cur.custom
+                anchors.verticalCenter: parent.verticalCenter
+                height: 22; width: customRow.implicitWidth + 16; radius: 11
+                color: Qt.rgba(1, 1, 1, customMa.containsMouse ? 0.18 : 0.10)
+                Row {
+                    id: customRow; anchors.centerIn: parent; spacing: 5
+                    Text { text: "Personalizado"; color: Qt.rgba(1, 1, 1, 0.85); font.pixelSize: 11; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                    Icon { name: "reset"; size: 11; anchors.verticalCenter: parent.verticalCenter }
+                }
+                MouseArea { id: customMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: vl.setPreset(win.cur.preset) }
+                ToolTipLite { text: "Volver al estilo sin cambios"; show: customMa.containsMouse }
+            }
+        }
+
+        Row {
+            id: cards
+            anchors.top: styleHead.bottom; anchors.topMargin: 12
+            width: parent.width
+            spacing: 10
+            Repeater {
+                model: vl.presets
+                Rectangle {
+                    id: card
+                    required property var modelData
+                    readonly property bool on: win.cur.preset === modelData.name
+                    width: (cards.width - 4 * cards.spacing) / 5
+                    height: 76
+                    radius: 18
+                    color: on ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, cardMa.containsMouse ? 0.12 : 0.07)
+                    border.width: on ? 1.5 : 1
+                    border.color: on ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(1, 1, 1, 0.12)
+                    Behavior on color { ColorAnimation { duration: 160 } }
+                    scale: cardMa.pressed ? 0.97 : 1
+                    Behavior on scale { NumberAnimation { duration: 120 } }
+                    Rectangle {
+                        anchors.fill: parent; radius: parent.radius
+                        gradient: Gradient {
+                            GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, 0.10) }
+                            GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, 0.0) }
+                        }
+                    }
+                    Icon { x: 14; y: 13; name: card.modelData.icon; size: 18; color: card.on ? "white" : Qt.rgba(1, 1, 1, 0.8) }
+                    Column {
+                        x: 14; y: 36; width: parent.width - 28
+                        spacing: 1
+                        Text { width: parent.width; text: card.modelData.label; color: "white"; font.pixelSize: 14; font.weight: Font.Bold; elide: Text.ElideRight }
+                        Text { width: parent.width; text: card.modelData.desc; color: Qt.rgba(1, 1, 1, 0.58); font.pixelSize: 11; elide: Text.ElideRight }
+                    }
+                    MouseArea { id: cardMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: vl.setPreset(card.modelData.name) }
+                }
+            }
+        }
+    }
+
+    // onda + reproducción
+    Glass {
+        id: waveCard
+        backdrop: backdrop
+        visible: win.hasSong
+        anchors.left: mainArea.left; anchors.right: mainArea.right
+        anchors.top: styles.bottom; anchors.topMargin: 16
+        anchors.bottom: exportBar.top; anchors.bottomMargin: 16
+        radius: 28
+
+        WaveView {
+            id: wave
+            visible: win.ready && vl.duration > 0
+            anchors.left: parent.left; anchors.right: parent.right
+            anchors.top: parent.top; anchors.bottom: transport.top
+            anchors.margins: 20; anchors.bottomMargin: 10
+            sections: vl.sections
+            cues: vl.cues
+            duration: Math.max(vl.duration, 0.001)
+            position: vl.position
+            version: vl.waveVersion
+            onSeek: (t) => vl.seek(t)
+        }
+
+        // preparando la canción / montando la versión
+        Column {
+            visible: !wave.visible
+            anchors.centerIn: parent
+            spacing: 14
+            width: Math.min(parent.width - 80, 420)
+            Spinner { anchors.horizontalCenter: parent.horizontalCenter; size: 28; visible: win.cur.status !== "error" }
+            Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "warn"; size: 30; color: "#ffb340"; visible: win.cur.status === "error" }
+            Text {
+                width: parent.width; horizontalAlignment: Text.AlignHCenter
+                text: win.cur.status === "error" ? "No se pudo procesar esta canción"
+                    : win.cur.status === "pendiente" ? "En cola…"
+                    : win.ready ? "Montando la versión live…"
+                    : (win.cur.message || "Preparando…")
+                color: "white"; font.pixelSize: 16; font.weight: Font.DemiBold
+            }
+            Text {
+                width: parent.width; horizontalAlignment: Text.AlignHCenter
+                visible: win.cur.status === "error" || win.cur.status === "analizando"
+                text: win.cur.status === "error" ? (win.cur.message || "")
+                    : "La primera vez tarda un poco: separo la voz, la batería, el bajo y la melodía."
+                wrapMode: Text.WordWrap
+                color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
+            }
+            Rectangle {
+                visible: win.cur.status === "analizando"
+                width: parent.width; height: 6; radius: 3
+                color: Qt.rgba(1, 1, 1, 0.14)
+                Rectangle {
+                    width: parent.width * (win.cur.progress || 0); height: parent.height; radius: 3; color: "white"
+                    Behavior on width { NumberAnimation { duration: 300 } }
+                }
+            }
+        }
+
+        RowLayout {
+            id: transport
+            visible: wave.visible
+            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+            anchors.margins: 18
+            height: 52
+            spacing: 14
+            GlassButton {
+                primary: true
+                size: 52; iconSize: 22
+                icon: vl.playing ? "pause" : "play"
+                tip: "Espacio"
+                onClicked: vl.togglePlay()
+            }
+            Text {
+                text: vl.timeText
+                color: "white"; font.pixelSize: 14; font.weight: Font.DemiBold
+                font.features: { "tnum": 1 }
+            }
+            Item { Layout.fillWidth: true }
+            Text {
+                text: "Pulsa una parte o la onda para escucharla"
+                color: Qt.rgba(1, 1, 1, 0.45); font.pixelSize: 12
+            }
+        }
+    }
+
+    // barra de exportar
+    Glass {
+        id: exportBar
+        backdrop: backdrop
+        visible: win.hasSong
+        anchors.left: mainArea.left; anchors.right: mainArea.right
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 10
+        height: 66
+        radius: 33
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12; anchors.rightMargin: 10
+            spacing: 12
+            Rectangle {
+                Layout.preferredHeight: 42
+                Layout.preferredWidth: 230
+                radius: 21
+                color: Qt.rgba(1, 1, 1, folderMa.containsMouse ? 0.14 : 0.07)
+                Row {
+                    id: folderRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: 14; spacing: 9
+                    width: parent.width - 28
+                    Icon { name: "folder"; size: 18; anchors.verticalCenter: parent.verticalCenter }
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - 27
+                        Text { text: "Guardar en"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 10 }
+                        Text { width: parent.width; text: vl.output.dirShort; color: "white"; font.pixelSize: 12; font.weight: Font.DemiBold; elide: Text.ElideMiddle }
+                    }
+                }
+                MouseArea { id: folderMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: vl.chooseFolder() }
+            }
+            Segmented {
+                model: vl.output.formats
+                currentIndex: vl.output.fmt
+                itemHeight: 34
+                onActivated: (i) => vl.setOutput("fmt", i)
+            }
+            Item { Layout.fillWidth: true }
+            Row {
+                visible: vl.busy
+                spacing: 8
+                Spinner { size: 16; anchors.verticalCenter: parent.verticalCenter }
+                Text { text: "Exportando…"; color: "white"; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
+            }
+            GlassButton {
+                accent: true
+                enabled: win.ready && !vl.busy
+                size: 46; fontSize: 15; iconSize: 18
+                icon: "share"; text: "Exportar"
+                tip: "⌘E"
+                onClicked: vl.exportCurrent()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ ajustes
+    MouseArea {
+        anchors.fill: parent
+        visible: sheet.open
+        z: 60
+        onClicked: sheet.open = false
+    }
+    SettingsSheet {
+        id: sheet
+        objectName: "sheet"
+        backdrop: backdrop
+        z: 61
+        width: 390
+        height: parent.height - 20
+        y: 10
+        x: open ? parent.width - width - 10 : parent.width + 40
+        Behavior on x { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
+    }
+
+    // ------------------------------------------------------------------ aviso
+    Glass {
+        id: toastBox
+        property bool shown: false
+        backdrop: backdrop
+        z: 80
+        anchors.horizontalCenter: mainArea.horizontalCenter
+        y: shown ? parent.height - 150 : parent.height + 20
+        Behavior on y { NumberAnimation { duration: 380; easing.type: Easing.OutBack } }
+        width: toastText.implicitWidth + 44
+        height: 44
+        radius: 22
+        tint: 0.14
+        Text { id: toastText; anchors.centerIn: parent; color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold }
+        Timer { id: toastTimer; interval: 3800; onTriggered: toastBox.shown = false }
+    }
+
+    // ------------------------------------------------------------------ ¿reemplazar?
+    Item {
+        id: overwrite
+        property bool shown: false
+        property int count: 0
+        anchors.fill: parent
+        z: 90
+        visible: opacity > 0
+        opacity: shown ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.35) }
+        MouseArea { anchors.fill: parent }
+        Glass {
+            backdrop: backdrop
+            anchors.centerIn: parent
+            width: 440; height: 196
+            radius: 28; tint: 0.12
+            scale: overwrite.shown ? 1 : 0.94
+            Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+            Column {
+                x: 26; y: 24; width: parent.width - 52
+                spacing: 8
+                Text { text: overwrite.count === 1 ? "Ya existe ese archivo" : "Ya existen " + overwrite.count + " archivos"; color: "white"; font.pixelSize: 18; font.weight: Font.Bold }
+                Text { width: parent.width; wrapMode: Text.WordWrap; text: "En la carpeta de salida ya hay una versión con el mismo nombre. ¿Qué hago?"; color: Qt.rgba(1, 1, 1, 0.7); font.pixelSize: 13 }
+            }
+            Row {
+                anchors.right: parent.right; anchors.rightMargin: 22
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 22
+                spacing: 10
+                GlassButton { text: "Cancelar"; size: 36; onClicked: { overwrite.shown = false; vl.confirmOverwrite(0) } }
+                GlassButton { text: "Guardar copia"; size: 36; onClicked: { overwrite.shown = false; vl.confirmOverwrite(2) } }
+                GlassButton { text: "Reemplazar"; accent: true; size: 36; onClicked: { overwrite.shown = false; vl.confirmOverwrite(1) } }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ soltar archivos
+    DropArea {
+        id: drop
+        anchors.fill: parent
+        z: 95
+        onDropped: (d) => { if (d.hasUrls) vl.addUrls(d.urls) }
+    }
+    Item {
+        anchors.fill: parent
+        z: 96
+        visible: opacity > 0
+        opacity: drop.containsDrag ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 160 } }
+        Rectangle { anchors.fill: parent; color: Qt.rgba(0.05, 0.03, 0.12, 0.45) }
+        Rectangle {
+            anchors.fill: parent; anchors.margins: 16; radius: 28
+            color: "transparent"
+            border.width: 2; border.color: Qt.rgba(1, 1, 1, 0.6)
+        }
+        Glass {
+            backdrop: backdrop
+            anchors.centerIn: parent
+            width: 340; height: 120; radius: 30; tint: 0.14
+            Column {
+                anchors.centerIn: parent; spacing: 8
+                Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "plus"; size: 28 }
+                Text { text: "Suelta para añadir"; color: "white"; font.pixelSize: 18; font.weight: Font.Bold }
+            }
+        }
+    }
+}

@@ -1,0 +1,221 @@
+// Panel de ajustes (se abre desde la derecha). Todo lo que no hace falta tocar a diario.
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+Glass {
+    id: sheet
+    property bool open: false
+    readonly property var p: vl.params
+    readonly property bool has: p.intro_bars !== undefined
+    readonly property var rh: vl.rhythm
+    readonly property var out: vl.output
+    radius: 28
+    tint: 0.10
+
+    component Group: Text {
+        Layout.topMargin: 14
+        color: Qt.rgba(1, 1, 1, 0.55)
+        font.pixelSize: 11; font.weight: Font.Bold; font.letterSpacing: 1.0
+        font.capitalization: Font.AllUppercase
+    }
+    component Card: Rectangle {
+        default property alias body: col.data
+        Layout.fillWidth: true
+        implicitHeight: col.implicitHeight + 24
+        radius: 16
+        color: Qt.rgba(1, 1, 1, 0.06)
+        border.color: Qt.rgba(1, 1, 1, 0.09)
+        ColumnLayout { id: col; x: 14; y: 12; width: parent.width - 28; spacing: 12 }
+    }
+
+    RowLayout {
+        id: head
+        x: 20; y: 16; width: parent.width - 40
+        Text { text: "Ajustes"; color: "white"; font.pixelSize: 20; font.weight: Font.Bold; Layout.fillWidth: true }
+        GlassButton { icon: "close"; size: 30; iconSize: 14; onClicked: sheet.open = false }
+    }
+
+    Flickable {
+        id: fl
+        anchors.top: head.bottom; anchors.topMargin: 6
+        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+        anchors.margins: 6
+        contentHeight: body.implicitHeight + 30
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 8 }
+
+        ColumnLayout {
+            id: body
+            x: 14; width: fl.width - 28
+            spacing: 8
+
+            Text {
+                visible: !sheet.has
+                Layout.fillWidth: true; Layout.topMargin: 20
+                text: "Elige una canción ya analizada para ajustarla."
+                color: Qt.rgba(1, 1, 1, 0.6); wrapMode: Text.WordWrap; font.pixelSize: 13
+            }
+
+            Group { text: "Estructura"; visible: sheet.has }
+            Card {
+                visible: sheet.has
+                SettingRow {
+                    label: "La voz entra"
+                    Segmented {
+                        model: ["Al cantar", "Estribillo"]
+                        currentIndex: sheet.p.vocal_start === "hook" ? 1 : 0
+                        onActivated: (i) => vl.setParam("vocal_start", i === 1 ? "hook" : "voice")
+                    }
+                }
+                SettingRow {
+                    visible: sheet.p.vocal_start !== "hook"
+                    label: "Empieza a cantar"; hint: "Compás de la canción original"
+                    Stepper { value: sheet.p.start_bar || 1; from: 1; to: sheet.p.max_bar || 999; onMoved: (v) => vl.setParam("start_bar", v) }
+                }
+                SettingRow {
+                    label: "Intro melódica"
+                    Stepper { value: sheet.p.intro_bars || 0; step: 4; to: 32; suffix: "comp."; onMoved: (v) => vl.setParam("intro_bars", v) }
+                }
+                SettingRow {
+                    label: "Voz + melodía"
+                    Stepper { value: sheet.p.acapella_bars || 0; step: 4; to: 32; suffix: "comp."; onMoved: (v) => vl.setParam("acapella_bars", v) }
+                }
+                SettingRow {
+                    label: "Bajo en la 2.ª mitad"
+                    Toggle { checked: !!sheet.p.bass_second_half; onToggled: (on) => vl.setParam("bass_second_half", on) }
+                }
+                SettingRow {
+                    label: "Final a capela"
+                    Stepper { value: sheet.p.outro_bars || 0; step: 4; to: 32; suffix: "comp."; onMoved: (v) => vl.setParam("outro_bars", v) }
+                }
+                SettingRow {
+                    visible: (sheet.p.outro_bars || 0) > 0
+                    label: "El final sale de"
+                    Picker { options: vl.choices.outro_source; current: sheet.p.outro_source || ""; onPicked: (k) => vl.setParam("outro_source", k) }
+                }
+                SettingRow {
+                    visible: (sheet.p.outro_bars || 0) > 0 && sheet.p.outro_source !== "hook"
+                    label: "Termina de cantar"; hint: "Compás de la canción original"
+                    Stepper { value: sheet.p.end_bar || 0; from: 1; to: sheet.p.max_bar || 999; onMoved: (v) => vl.setParam("end_bar", v) }
+                }
+                SettingRow {
+                    visible: (sheet.p.outro_bars || 0) > 0
+                    label: "Melodía bajo el final"
+                    Toggle { checked: !!sheet.p.outro_melody; onToggled: (on) => vl.setParam("outro_melody", on) }
+                }
+            }
+
+            Group { text: "Efectos"; visible: sheet.has }
+            Card {
+                visible: sheet.has
+                SettingRow {
+                    label: "Intro filtrada que se abre"
+                    Toggle { checked: !!sheet.p.intro_filter; onToggled: (on) => vl.setParam("intro_filter", on) }
+                }
+                SettingRow {
+                    label: "Entrada del tema"
+                    Picker { options: vl.choices.drop_fx; current: sheet.p.drop_fx || ""; onPicked: (k) => vl.setParam("drop_fx", k) }
+                }
+                SettingRow {
+                    label: "Cómo acaba"
+                    Picker { options: vl.choices.ending; current: sheet.p.ending || ""; onPicked: (k) => vl.setParam("ending", k) }
+                }
+                SettingRow {
+                    label: "Ambiente en la voz"; hint: "Reverb y eco en las partes a capela"
+                    GlassSlider { width: 130; value: sheet.p.vocal_space || 0; onMoved: (v) => vl.setParam("vocal_space", v) }
+                }
+                SettingRow {
+                    label: "Limpiar la voz"; hint: "Quita graves y restos entre frases"
+                    Toggle { checked: !!sheet.p.clean_vocals; onToggled: (on) => vl.setParam("clean_vocals", on) }
+                }
+            }
+
+            Group { text: "Ritmo y compás"; visible: sheet.has }
+            Card {
+                visible: sheet.has
+                SettingRow {
+                    label: "BPM"
+                    Row {
+                        spacing: 6
+                        Rectangle {
+                            width: 72; height: 30; radius: 15
+                            color: Qt.rgba(0, 0, 0, 0.2); border.color: Qt.rgba(1, 1, 1, 0.16)
+                            TextInput {
+                                id: bpmIn
+                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                                verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignHCenter
+                                text: sheet.rh.bpm !== undefined ? sheet.rh.bpm : ""
+                                color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold
+                                selectByMouse: true
+                                validator: DoubleValidator { bottom: 40; top: 250; decimals: 2 }
+                                onEditingFinished: vl.setBpm(parseFloat(text.replace(",", ".")))
+                            }
+                        }
+                        GlassButton { text: "÷2"; size: 30; onClicked: vl.scaleBpm(0.5) }
+                        GlassButton { text: "×2"; size: 30; onClicked: vl.scaleBpm(2.0) }
+                    }
+                }
+                SettingRow {
+                    label: "El «1» del compás"; hint: "Mueve el inicio del compás un pulso"
+                    Row {
+                        spacing: 6
+                        GlassButton { icon: "chevL"; size: 30; iconSize: 15; tip: "Un pulso antes"; onClicked: vl.nudge(-1) }
+                        GlassButton { icon: "chevR"; size: 30; iconSize: 15; tip: "Un pulso después"; onClicked: vl.nudge(1) }
+                    }
+                }
+                GlassButton {
+                    Layout.fillWidth: true
+                    icon: "target"; text: "Marcar el «1» donde suena ahora (G)"
+                    size: 32; fontSize: 12
+                    onClicked: vl.markOne()
+                }
+                SettingRow {
+                    visible: (sheet.rh.options || []).length > 1
+                    label: "Rejilla"
+                    Segmented {
+                        model: (sheet.rh.options || []).map(o => o.label)
+                        currentIndex: Math.max(0, (sheet.rh.options || []).findIndex(o => o.key === sheet.rh.source))
+                        onActivated: (i) => vl.setGridSource(sheet.rh.options[i].key)
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: sheet.rh.info || ""
+                    color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 11; wrapMode: Text.WordWrap
+                }
+            }
+
+            Group { text: "Al exportar" }
+            Card {
+                SettingRow {
+                    label: "Volumen"
+                    Segmented {
+                        model: sheet.out.lufsOptions
+                        currentIndex: sheet.out.lufs
+                        onActivated: (i) => vl.setOutput("lufs", i)
+                    }
+                }
+                SettingRow {
+                    label: "BPM en el nombre"
+                    Toggle { checked: sheet.out.bpmName; onToggled: (on) => vl.setOutput("bpmName", on) }
+                }
+                SettingRow {
+                    label: "Tonalidad en el nombre"; hint: "La detección es aproximada"
+                    Toggle { checked: sheet.out.keyName; onToggled: (on) => vl.setOutput("keyName", on) }
+                }
+                SettingRow {
+                    label: "Archivo para rekordbox"; hint: "Con los cues y la rejilla (XML)"
+                    Toggle { checked: sheet.out.xml; onToggled: (on) => vl.setOutput("xml", on) }
+                }
+                GlassButton {
+                    Layout.fillWidth: true
+                    icon: "folder"; text: "Abrir la carpeta de salida"
+                    size: 32; fontSize: 12
+                    onClicked: vl.revealOutput()
+                }
+            }
+        }
+    }
+}

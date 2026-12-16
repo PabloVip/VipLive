@@ -1,0 +1,27 @@
+import QtQuick
+
+Item {
+    id: t
+    property bool checked: false
+    signal toggled(bool on)
+    implicitWidth: 44; implicitHeight: 26
+    Rectangle {
+        anchors.fill: parent
+        radius: height / 2
+        color: t.checked ? "#8b5cf6" : Qt.rgba(1, 1, 1, 0.16)
+        border.color: Qt.rgba(1, 1, 1, t.checked ? 0.25 : 0.15)
+        Behavior on color { ColorAnimation { duration: 180 } }
+    }
+    Rectangle {
+        width: 22; height: 22; radius: 11
+        y: 2
+        x: t.checked ? t.width - width - 2 : 2
+        color: "white"
+        Behavior on x { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+    }
+    MouseArea {
+        anchors.fill: parent
+        cursorShape: Qt.PointingHandCursor
+        onClicked: { t.checked = !t.checked; t.toggled(t.checked) }
+    }
+}

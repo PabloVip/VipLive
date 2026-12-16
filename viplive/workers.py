@@ -1,0 +1,182 @@
+"""Trabajo en segundo plano compartido por la interfaz: canciones en cola,
+caché de pistas en memoria, análisis, montaje para la escucha y exportación."""
+
+from __future__ import annotations
+
+import traceback
+from collections import OrderedDict
+from dataclasses import dataclass
+
+import numpy as np
+from PySide6.QtCore import QThread, Signal
+
+from . import analysis as A
+from . import arrange as R
+from . import audio as AU
+from . import export as X
+from . import separation as S
+
+
+def fmt(t: float) -> str:
+    t = max(t, 0)
+    return f"{int(t // 60)}:{int(t % 60):02d}"
+
+
+# --------------------------------------------------------------------------- canciones
+
+@dataclass
+class Item:
+    path: str
+    status: str = "pendiente"         # pendiente | analizando | lista | error | exportada
+    message: str = ""
+    analysis: A.Analysis | None = None
+    params: R.LiveParams | None = None   # None = la plantilla actual
+    title: str = ""
+    artist: str = ""
+    progress: float = 0.0
+    preset: str | None = None            # plantilla elegida para esta canción
+    custom: bool = False                 # se ha tocado algún ajuste a mano
+
+
+class TrackCache:
+    """Pistas en memoria: solo las 3 últimas (cada canción ocupa ~400 MB)."""
+
+    def __init__(self, n: int = 3):
+        import threading
+        self.n = n
+        self.d: OrderedDict[str, R.Track] = OrderedDict()
+        self.lock = threading.RLock()
+
+    def put(self, t: R.Track):
+        with self.lock:
+            self.d.pop(t.path, None)
+            self.d[t.path] = t
+            while len(self.d) > self.n:
+                self.d.popitem(last=False)
+
+    def get(self, it: Item, model: str) -> R.Track:
+        with self.lock:
+            if it.path in self.d:
+                t = self.d.pop(it.path)
+                t.analysis = it.analysis
+                self.d[it.path] = t
+                return t
+        mix = AU.decode(it.path)
+        stems = S.separate(it.path, mix, model)
+        t = R.Track(it.path, mix, stems, it.analysis, it.title, it.artist)
+        self.put(t)
+        return t
+
+
+# --------------------------------------------------------------------------- hilos
+
+class AnalyzeWorker(QThread):
+    progress = Signal(str, str, float)       # ruta, mensaje, fracción
+    done = Signal(str, object)               # ruta, análisis
+    failed = Signal(str, str)
+
+    def __init__(self, paths: list[str], model: str):
+        super().__init__()
+        self.paths, self.model = paths, model
+
+    def run(self):
+        for p in self.paths:
+            try:
+                cb = lambda m, f, p=p: self.progress.emit(p, m, f)
+                cb("Leyendo el audio…", 0.0)
+                mix = AU.decode(p)
+                tags = AU.read_tags(p)
+                stems = S.separate(p, mix, self.model,
+                                   lambda m, f: cb(m, 0.05 + 0.75 * f))
+                a = A.load_or_analyze(p, mix, stems, self.model, tags.key,
+                                      lambda m, f: cb(m, 0.8 + 0.2 * f))
+                self.done.emit(p, (a, tags, mix, stems))
+            except Exception as e:
+                traceback.print_exc()
+                self.failed.emit(p, f"{type(e).__name__}: {e}")
+
+
+class RenderWorker(QThread):
+    done = Signal(int, object, object)       # generación, resultado, bandas
+
+    def __init__(self, gen: int, track: R.Track, params: R.LiveParams):
+        super().__init__()
+        self.gen, self.track, self.params = gen, track, params
+
+    def run(self):
+        try:
+            r = R.render(self.track, self.params)
+            self.done.emit(self.gen, r, band_peaks(r.audio))
+        except Exception:
+            traceback.print_exc()
+
+
+class ExportWorker(QThread):
+    progress = Signal(str, str)               # ruta, mensaje
+    item_done = Signal(str, str)              # ruta, archivo exportado
+    failed = Signal(str, str)
+    finished_all = Signal(int)
+
+    def __init__(self, jobs, cache: TrackCache, model: str, opts: X.ExportOptions,
+                 preset: str, lufs):
+        super().__init__()
+        self.jobs, self.cache, self.model, self.opts = jobs, cache, model, opts
+        self.preset, self.lufs = preset, lufs
+
+    def run(self):
+        ok = 0
+        for it, params in self.jobs:
+            try:
+                self.progress.emit(it.path, "Exportando…")
+                t = self.cache.get(it, self.model)
+                if params is None:
+                    params = R.default_params(t, self.preset)
+                    params.lufs = self.lufs
+                out = X.export(t, params, self.opts)
+                self.item_done.emit(it.path, str(out))
+                ok += 1
+            except Exception as e:
+                traceback.print_exc()
+                self.failed.emit(it.path, str(e))
+        self.finished_all.emit(ok)
+
+
+def band_peaks(audio: np.ndarray, n: int = 2400) -> np.ndarray:
+    """Picos por banda (graves, medios, agudos) para pintar la onda como rekordbox."""
+    from scipy.signal import butter, resample_poly, sosfilt
+    y = resample_poly(audio.mean(0), 1, 4)          # 11 025 Hz basta para pintar
+    sr = AU.SR / 4
+    lo = sosfilt(butter(2, 180, "lowpass", fs=sr, output="sos"), y)
+    mid = sosfilt(butter(2, [180, 2500], "bandpass", fs=sr, output="sos"), y)
+    hi = sosfilt(butter(2, 2500, "highpass", fs=sr, output="sos"), y)
+    L = len(y) // n * n
+    if L == 0:
+        return np.zeros((3, n))
+    out = np.stack([np.abs(b[:L]).reshape(n, -1).max(1) for b in (lo, mid, hi)])
+    # escala común (como rekordbox): los graves llenan, los agudos quedan dentro
+    ref = np.percentile(out.max(0), 99.5) + 1e-9
+    for i, w in enumerate((1.0, 0.85, 0.6)):
+        out[i] = np.clip(out[i] / ref * w, 0, 1)
+    return out
+
+
+
+def snap_to_kick(drums: np.ndarray, t: float, window: float) -> float:
+    """El ataque de bombo más cercano a t (±window s), para marcar el «1» con precisión."""
+    from scipy.signal import butter, sosfiltfilt
+    c = int(t * AU.SR)
+    w = int(window * AU.SR)
+    a, b = max(c - w, 0), min(c + w, drums.shape[1])
+    if b - a < 64:
+        return t
+    x = np.abs(sosfiltfilt(butter(4, 200, "lowpass", fs=AU.SR, output="sos"),
+                           drums[:, max(a - 2048, 0):b + 2048].mean(0)))
+    off = a - max(a - 2048, 0)
+    seg = x[off:off + (b - a)]
+    if seg.max() < 1e-4:
+        return t
+    hop = 16
+    n = len(seg) // hop
+    env = np.convolve(seg[:n * hop].reshape(n, hop).max(1), np.ones(3) / 3, mode="same")
+    i = int(np.argmax(np.diff(env)))
+    return (a + (i + 1) * hop) / AU.SR

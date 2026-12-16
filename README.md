@@ -9,16 +9,26 @@ Convierte canciones en su versión **live mashup** para pinchar:
 
 ## Uso
 
-Instala la app con `tools/install_mac_app.sh` (queda en Aplicaciones, con icono) y ábrela desde Launchpad o Spotlight; también vale `VipLive.command`. Se pueden soltar canciones sobre el icono del Dock. Arrastra canciones o carpetas a la ventana:
-se analizan en cola y aparecen en la lista de la izquierda. Elige una plantilla, escucha,
-ajusta y pulsa **Exportar esta** o **Exportar todas**.
+Instala la app con `tools/install_mac_app.sh` (queda en Aplicaciones, con icono) y ábrela
+desde Launchpad o Spotlight; también vale `VipLive.command`.
 
-- **Espacio**: escuchar / pausa. Clic en la onda: saltar ahí.
-- **G**: hace «1» del compás el golpe de bombo más cercano al cursor.
-- **Plantillas**: como tus ejemplos, desde el estribillo, Hype (filtro, redoble e impacto),
-  solo final a capela, solo entrada a capela. Todo se puede retocar por canción.
+1. **Suelta canciones** (o carpetas) en la ventana o sobre el icono del Dock. Se preparan
+   en cola y aparecen en la lista de la izquierda.
+2. **Elige un estilo**: Hype (por defecto), Clásico (como tus ejemplos), Estribillo,
+   Solo final o Solo entrada.
+3. **Escucha**: pulsa una parte o la onda para ir a ella.
+4. **Exporta**: elige carpeta y formato abajo y pulsa **Exportar** (o **Exportar todas**).
+
+Lo demás está en **Ajustes** (⌘,): compases de cada parte, efectos, ambiente en la voz,
+BPM y el «1» del compás, volumen y qué poner en el nombre del archivo.
+
+- **Espacio**: escuchar / pausa. **G**: hace «1» del compás el golpe de bombo más cercano
+  al cursor. **⌘O**: añadir canciones. **⌘E**: exportar.
 - **Rejilla**: la de VipLive (ajustada al bombo) o la de rekordbox, si la canción ya está
-  analizada allí. «◀ 1 pulso / 1 pulso ▶» y ×2 / ÷2 para corregir a mano.
+  analizada allí. Se corrige a mano con los botones de pulso y ×2 / ÷2.
+
+La interfaz está hecha con Qt Quick (`viplive/qml/`) con estilo cristal: el fondo toma los
+colores de la carátula de la canción.
 
 ### Exportar
 
