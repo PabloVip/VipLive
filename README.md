@@ -107,6 +107,9 @@ VipLive es propio.
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m pytest tests   # pruebas con audio sintético
 ```
+Las mismas pruebas corren solas en GitHub Actions (`.github/workflows/tests.yml`, en Linux y
+sin modelos) con cada push y cada PR.
+
 Necesita `ffmpeg` (`brew install ffmpeg`). La primera vez se descargan los modelos (~500 MB).
 Las pistas separadas se guardan en `~/Library/Caches/VipLive` (máximo 8 GB; se borran
 solas las menos usadas).
