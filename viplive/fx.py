@@ -125,7 +125,7 @@ def echo_out(src: np.ndarray, beat: float, repeats: int = 8, feedback: float = 0
     b = int(round(beat * SR))
     last = src[:, -b:] if src.shape[1] >= b else src
     tail = np.zeros((2, tail_beats * b + last.shape[1]), dtype=np.float32)
-    cur = last.astype(np.float32)
+    cur = _fade_edges(last.astype(np.float32), int(0.006 * SR))   # sin clics en cada repetición
     g = 1.0
     for i in range(1, repeats + 1):
         g *= feedback
@@ -196,14 +196,21 @@ def riser(n: int, seed: int = 3) -> np.ndarray:
 
 
 def impact(n: int, seed: int = 5) -> np.ndarray:
-    """Golpe grave con chasquido de ruido, para el «1» donde entra el tema."""
+    """Golpe para el «1» donde entra el tema: un platillo de ruido brillante que se va
+    oscureciendo. Sin graves, para no chocar con el bombo del tema (si no, solo suben
+    los picos y el limitador aplasta la entrada)."""
     rng = np.random.default_rng(seed)
     t = np.arange(n) / SR
-    f = np.maximum(35, 120 * np.exp(-8 * t))
-    boom = np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-2.5 * t) * 0.9
-    noise = rng.standard_normal((2, n)).astype(np.float32) * np.exp(-6 * t)
-    noise = sweep(noise, "lp", 8000, 800, curve=np.linspace(0, 1, n)) * 0.6
-    return (boom[None, :] + noise).astype(np.float32)
+    crash = rng.standard_normal((2, n)).astype(np.float32) * np.exp(-1.8 * t)
+    crash = sweep(highpass(crash, 1200, order=4), "lp", 14000, 3000,
+                  curve=np.minimum(1, t / 1.8))
+    # ruido con picos limados (tanh): suena igual de fuerte pero sube menos los picos
+    env = np.exp(-1.8 * t)[None, :]
+    k = np.sqrt(np.mean((crash[:, :SR // 4] / env[:, :SR // 4]) ** 2)) + 1e-9
+    crash = np.tanh(crash / env / k * 0.8) * env
+    # entra en 25 ms: así no coincide con el ataque del bombo, que es donde están los picos
+    att = np.minimum(1, np.arange(n) / (0.025 * SR)) ** 2
+    return (crash * att).astype(np.float32)
 
 
 def downlifter(n: int, seed: int = 9) -> np.ndarray:
@@ -213,27 +220,129 @@ def downlifter(n: int, seed: int = 9) -> np.ndarray:
     return (sweep(noise, "lp", 12000, 300, curve=t) * ((1 - t) ** 2 * 1.4)).astype(np.float32)
 
 
-def drum_roll(drums: np.ndarray, beat: float) -> np.ndarray:
-    """Redoble que se acelera: repite el principio del tramo a negras, corcheas,
-    semicorcheas y fusas, subiendo de volumen y abriendo un paso alto."""
-    n = drums.shape[1]
+def speed(x: np.ndarray, ratio: float) -> np.ndarray:
+    """Reproduce más rápido (ratio > 1, sube el tono) o más lento."""
+    n = max(1, int(x.shape[1] / ratio))
+    pos = np.arange(n) * ratio
+    idx = np.arange(x.shape[1])
+    return np.stack([np.interp(pos, idx, c) for c in x]).astype(np.float32)
+
+
+def _fade_edges(x: np.ndarray, f: int = 64) -> np.ndarray:
+    x = x.copy()
+    f = min(f, x.shape[1] // 2)
+    if f:
+        x[:, :f] *= np.linspace(0, 1, f)
+        x[:, -f:] *= np.linspace(1, 0, f)
+    return x
+
+
+def snare_hit(drums: np.ndarray, beat: float) -> np.ndarray:
+    """Un golpe de caja sacado de la propia canción: de los pulsos 2 y 4 (y si no hay,
+    de cualquiera), el de más energía en 1,5–6 kHz respecto a sus graves. Empieza unos
+    milisegundos antes del ataque para no perder la pegada."""
+    b = int(round(beat * SR))
+    nb = drums.shape[1] // b
+    if nb == 0 or np.abs(drums).max() < 1e-3:
+        return synth_snare(b)
+    band = sosfilt(butter(2, [1500, 6000], "bandpass", fs=SR, output="sos"),
+                   drums.mean(0))
+    low = sosfilt(butter(2, 150, "lowpass", fs=SR, output="sos"), drums.mean(0))
+    best, score = 0, -1e9
+    for k in range(nb):
+        w0, w1 = k * b, k * b + b // 4
+        sc = np.sqrt(np.mean(band[w0:w1] ** 2)) - 0.3 * np.sqrt(np.mean(low[w0:w1] ** 2))
+        if k % 2 == 1:
+            sc *= 1.5                                # pulsos 2 y 4: donde suele ir la caja
+        if sc > score:
+            best, score = k, sc
+    pre = int(0.004 * SR)
+    a = max(best * b - pre, 0)
+    hit = drums[:, a:a + b].copy()
+    q = hit[:, :b // 8]
+    if np.sqrt(np.mean(q ** 2)) < 0.01:            # no hay caja clara: una sintética
+        return synth_snare(b)
+    return hit
+
+
+def synth_snare(n: int, seed: int = 11) -> np.ndarray:
+    """Caja sintética (tono corto + ruido brillante) por si la canción no tiene una clara."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(n) / SR
+    body = np.sin(2 * np.pi * 190 * t) * np.exp(-28 * t) * 0.5
+    noise = highpass(rng.standard_normal(n).astype(np.float32), 1800) * np.exp(-18 * t) * 0.5
+    x = (body + noise).astype(np.float32)
+    return np.stack([x, x]) * 0.5
+
+
+def drum_roll(drums: np.ndarray, beat: float, n: int) -> np.ndarray:
+    """Redoble de caja que se acelera hasta el «1»: negras, corcheas, semicorcheas y
+    fusas, subiendo de volumen, de tono (hasta +3 semitonos) y abriendo un paso alto.
+    `drums`: los primeros compases de batería del tema; `n`: muestras que dura."""
+    hit = snare_hit(drums, beat)
     b = beat * SR
-    out = np.zeros_like(drums)
-    plan = [(0.0, 0.5, 1.0), (0.5, 0.75, 0.5), (0.75, 0.875, 0.25), (0.875, 1.0, 0.125)]
-    # golpe fuente: el pulso con más pegada del tramo
-    nb = max(1, int(n // b))
-    energies = [np.abs(drums[:, int(i * b):int(i * b + b / 8)]).max() for i in range(nb)]
-    k = int(np.argmax(energies))
-    for f0, f1, div in plan:
-        s0, s1 = int(f0 * n), int(f1 * n)
-        step = max(int(b * div), 64)
-        hit = drums[:, int(k * b):int(k * b) + step].copy()
-        f = min(64, hit.shape[1] // 2)
-        if f:
-            hit[:, :f] *= np.linspace(0, 1, f)
-            hit[:, -f:] *= np.linspace(1, 0, f)
-        for s in range(s0, s1, step):
-            m = min(hit.shape[1], s1 - s)
-            out[:, s:s + m] += hit[:, :m]
-    gain = np.linspace(0.6, 1.0, n)[None, :]
-    return sweep(out * gain, "hp", 20, 600).astype(np.float32)
+    out = np.zeros((2, n), np.float32)
+    stages = [(0.0, 0.5, 1.0), (0.5, 0.75, 0.5), (0.75, 0.875, 0.25), (0.875, 1.0, 0.125)]
+    for j, (f0, f1, div) in enumerate(stages):
+        # cada tramo empieza en un pulso para que el redoble vaya a tempo
+        s0 = int(round(round(f0 * n / b) * b)) if j else 0
+        s1 = n if j == len(stages) - 1 else int(round(round(f1 * n / b * 4) * b / 4))
+        step = max(int(round(b * div)), 64)
+        h = speed(hit, 2 ** (j / 12))[:, :step]         # un semitono más en cada tramo
+        h = _fade_edges(h, min(96, step // 4))
+        for pos in range(s0, s1, step):
+            m = min(h.shape[1], s1 - pos, n - pos)
+            if m > 0:
+                out[:, pos:pos + m] += h[:, :m]
+    t = np.linspace(0, 1, n)
+    gain = (0.30 + 0.70 * t ** 1.3)[None, :]
+    return sweep(out * gain, "hp", 80, 500, curve=t ** 2).astype(np.float32)
+
+
+def stutter(chunk: np.ndarray, beat: float, n: int) -> np.ndarray:
+    """Repetición de la voz (como un «loop roll»): el trozo se repite a negras, luego a
+    corcheas, semicorcheas y fusas durante `n` muestras."""
+    b = beat * SR
+    out = np.zeros((2, n), np.float32)
+    stages = [(0.0, 0.5, 1.0), (0.5, 0.75, 0.5), (0.75, 0.875, 0.25), (0.875, 1.0, 0.125)]
+    for j, (f0, f1, div) in enumerate(stages):
+        s0, s1 = int(f0 * n), (n if j == len(stages) - 1 else int(f1 * n))
+        step = max(int(round(b * div)), 64)
+        h = _fade_edges(chunk[:, :step], min(128, step // 4))
+        for pos in range(s0, s1, step):
+            m = min(h.shape[1], s1 - pos)
+            out[:, pos:pos + m] += h[:, :m]
+    return out
+
+
+def tape_stop(x: np.ndarray, dur: int) -> np.ndarray:
+    """Frenazo de vinilo: el audio se ralentiza hasta pararse en `dur` muestras.
+    Consume menos audio del que dura (más o menos 0,4 × dur)."""
+    t = np.arange(dur) / dur
+    v = (1 - t) ** 1.6                              # velocidad: de 1 a 0
+    pos = np.cumsum(v)
+    pos = np.minimum(pos, x.shape[1] - 1)
+    idx = np.arange(x.shape[1])
+    y = np.stack([np.interp(pos, idx, c) for c in x])
+    y = _onepole_lp(y, 9000) * np.minimum(1, (1 - t) * 8)[None, :]   # sin clic al final
+    return y.astype(np.float32)
+
+
+def stop_consumed(dur: int) -> int:
+    """Muestras de audio original que se «comen» en un frenazo de `dur` muestras."""
+    t = np.arange(dur) / dur
+    return int(np.sum((1 - t) ** 1.6))
+
+
+def echo_source(x: np.ndarray, beat: float, max_beats: int = 8) -> int:
+    """Cuántos pulsos hacia atrás desde el final está el último pulso con voz: así el
+    eco repite la última palabra aunque la voz acabe antes de que termine el compás."""
+    b = int(round(beat * SR))
+    if x.shape[1] < b:
+        return 1
+    ref = np.sqrt(np.mean(x ** 2)) + 1e-9          # nivel medio de la voz en ese tramo
+    for k in range(1, max_beats + 1):
+        w = x[:, max(x.shape[1] - k * b, 0):x.shape[1] - (k - 1) * b]
+        if w.size and np.sqrt(np.mean(w ** 2)) > ref * 0.3:
+            return k
+    return 1

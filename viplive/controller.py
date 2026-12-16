@@ -217,7 +217,7 @@ class Controller(QObject):
     @Property("QVariantMap", constant=True)
     def choices(self):
         opt = lambda d: [{"key": k, "label": v} for k, v in d.items()]
-        return {"drop_fx": opt(R.DROP_FX), "ending": opt(R.ENDINGS),
+        return {"build": opt(R.BUILDS), "ending": opt(R.ENDINGS),
                 "vocal_start": opt(R.VOCAL_START), "outro_source": opt(R.OUTRO_SOURCE)}
 
     @Property("QVariantMap", notify=paramsChanged)
@@ -502,11 +502,12 @@ class Controller(QObject):
             return
         if key == "start_bar":
             value = int(value) - 1
-        elif key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars"):
+        elif key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars", "build_bars"):
             value = int(value)
-        elif key == "vocal_space":
+        elif key in ("vocal_space", "fx_level"):
             value = float(value)
-        elif key in ("intro_filter", "bass_second_half", "outro_melody", "clean_vocals"):
+        elif key in ("intro_filter", "bass_second_half", "outro_melody", "clean_vocals",
+                     "impact", "gap"):
             value = bool(value)
         it.params = replace(it.params, **{key: value})
         it.custom = True
@@ -588,6 +589,26 @@ class Controller(QObject):
         s = next((s for s in self.result.sections if s.kind == kind), None)
         if s:
             self.seek(max(s.out_start - (4 if kind == R.ACAPELLA else 6), 0))
+
+    @Slot(str)
+    def preview(self, where: str):
+        """Escuchar un efecto: «drop» (la preparación y la entrada del tema) o «end»."""
+        it = self._cur_item()
+        if not self.result or not it or not it.params:
+            return
+        secs = self.result.sections
+        bar = self.result.bar_len
+        if where == "drop":
+            full = next((s for s in secs if s.kind == R.FULL), None)
+            if full:
+                back = (max(it.params.build_bars, 1) if it.params.build != "none" else 0) + 2
+                self.seek(max(full.out_start - back * bar, 0))
+        elif where == "intro":
+            self.seek(0)
+        else:
+            out = next((s for s in secs if s.kind == R.OUTRO), None)
+            if out:
+                self.seek(max(out.out_start + out.length - 3 * bar, 0))
 
     # ------------------------------------------------------------------ ritmo
     def _apply_analysis(self, a: A.Analysis):

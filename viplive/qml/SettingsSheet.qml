@@ -19,6 +19,13 @@ Glass {
         font.pixelSize: 11; font.weight: Font.Bold; font.letterSpacing: 1.0
         font.capitalization: Font.AllUppercase
     }
+    component SubTitle: Text {
+        color: "white"; font.pixelSize: 14; font.weight: Font.Bold
+    }
+    component ListenButton: GlassButton {
+        Layout.alignment: Qt.AlignLeft
+        icon: "play"; size: 30; fontSize: 12; iconSize: 12
+    }
     component Card: Rectangle {
         default property alias body: col.data
         Layout.fillWidth: true
@@ -110,24 +117,61 @@ Glass {
             Group { text: "Efectos"; visible: sheet.has }
             Card {
                 visible: sheet.has
+                SubTitle { text: "Intro" }
                 SettingRow {
-                    label: "Intro filtrada que se abre"
+                    label: "Melodía filtrada que se abre"; hint: "Empieza apagada y se abre hasta que entra la voz"
                     Toggle { checked: !!sheet.p.intro_filter; onToggled: (on) => vl.setParam("intro_filter", on) }
                 }
+                ListenButton { text: "Escuchar la intro"; onClicked: vl.preview("intro") }
+            }
+            Card {
+                visible: sheet.has
+                SubTitle { text: "Cuando entra el tema" }
                 SettingRow {
-                    label: "Entrada del tema"
-                    Picker { options: vl.choices.drop_fx; current: sheet.p.drop_fx || ""; onPicked: (k) => vl.setParam("drop_fx", k) }
+                    label: "Preparación"
+                    Picker { options: vl.choices.build; current: sheet.p.build || "none"; onPicked: (k) => vl.setParam("build", k) }
                 }
+                SettingRow {
+                    visible: !!sheet.p.build && sheet.p.build !== "none"
+                    label: "Dura"
+                    Segmented {
+                        model: ["1 comp.", "2 comp.", "4 comp."]
+                        currentIndex: [1, 2, 4].indexOf(sheet.p.build_bars || 2)
+                        onActivated: (i) => vl.setParam("build_bars", [1, 2, 4][i])
+                    }
+                }
+                SettingRow {
+                    label: "Silencio justo antes"; hint: "El último pulso, para que el tema entre con más fuerza"
+                    Toggle { checked: !!sheet.p.gap; onToggled: (on) => vl.setParam("gap", on) }
+                }
+                SettingRow {
+                    label: "Golpe al entrar"; hint: "Un impacto grave con platillo en el «1»"
+                    Toggle { checked: !!sheet.p.impact; onToggled: (on) => vl.setParam("impact", on) }
+                }
+                SettingRow {
+                    visible: (!!sheet.p.build && sheet.p.build !== "none" && sheet.p.build !== "filter") || !!sheet.p.impact
+                    label: "Volumen de los efectos"
+                    GlassSlider { width: 130; value: sheet.p.fx_level !== undefined ? sheet.p.fx_level : 0.7; onMoved: (v) => vl.setParam("fx_level", v) }
+                }
+                ListenButton { text: "Escuchar la entrada del tema"; onClicked: vl.preview("drop") }
+            }
+            Card {
+                visible: sheet.has && (sheet.p.outro_bars || 0) > 0
+                SubTitle { text: "Final" }
                 SettingRow {
                     label: "Cómo acaba"
                     Picker { options: vl.choices.ending; current: sheet.p.ending || ""; onPicked: (k) => vl.setParam("ending", k) }
                 }
                 SettingRow {
-                    label: "Ambiente en el final"; hint: "Reverb y eco en la voz del final a capela"
+                    label: "Ambiente en la voz"; hint: "Reverb y eco en el final a capela"
                     GlassSlider { width: 130; value: sheet.p.vocal_space || 0; onMoved: (v) => vl.setParam("vocal_space", v) }
                 }
+                ListenButton { text: "Escuchar el final"; onClicked: vl.preview("end") }
+            }
+            Card {
+                visible: sheet.has
                 SettingRow {
-                    label: "Limpiar la voz"; hint: "Quita graves y restos entre frases"
+                    label: "Limpiar la voz"; hint: "Quita graves y restos de instrumentos entre frases"
                     Toggle { checked: !!sheet.p.clean_vocals; onToggled: (on) => vl.setParam("clean_vocals", on) }
                 }
             }

@@ -55,7 +55,7 @@ class Analysis:
     tempo_range: tuple[float, float] | None
     segments: list[tuple[str, float, float]]      # (etiqueta, inicio s, fin s)
     hooks: list[float]           # inicios de estribillo con voz (segundos)
-    vocal_env: list[float]       # actividad vocal por cada 0,25 s (0..1)
+    vocal_env: list[float]       # actividad vocal por ventana de ENV_STEP s (0..1)
     refine_hits: int = 0
     bar_times: list[float] = field(default_factory=list)
     vocal_frac: list[float] = field(default_factory=list)
@@ -95,7 +95,7 @@ class Analysis:
         env = np.array(self.vocal_env)
         frac = []
         for i in range(len(bars) - 1):
-            a, b = max(bars[i], 0) / 0.25, min(bars[i + 1], self.duration) / 0.25
+            a, b = max(bars[i], 0) / ENV_STEP, min(bars[i + 1], self.duration) / ENV_STEP
             seg = env[int(a):max(int(b), int(a) + 1)]
             frac.append(float(seg.mean()) if len(seg) else 0.0)
         self.vocal_frac = frac
@@ -496,16 +496,20 @@ def _vocal_at(t: float, bars: np.ndarray, vf: list[float], n: int = 4) -> float:
     return float(np.mean(seg)) if seg else 0.0
 
 
+ENV_HOP, ENV_PER = 1024, 10
+ENV_STEP = ENV_HOP * ENV_PER / SR      # 0,232 s: duración real de cada ventana de vocal_env
+
+
 def vocal_envelope(vocals: np.ndarray) -> list[float]:
-    """Fracción de tiempo con voz en cada ventana de 0,25 s."""
-    hop = 1024
+    """Fracción de tiempo con voz en cada ventana de ENV_STEP s (unos 0,23 s)."""
+    hop = ENV_HOP
     v = vocals.mean(0)
     nfr = len(v) // hop
     rms = np.sqrt((v[:nfr * hop].reshape(nfr, hop) ** 2).mean(1) + 1e-12)
     db = 20 * np.log10(rms)
     ref = np.percentile(db, 95)
     active = (db > max(ref - 24, -55)).astype(float)
-    per = int(0.25 * SR / hop)
+    per = ENV_PER
     n = len(active) // per
     return [round(float(x), 3) for x in active[:n * per].reshape(n, per).mean(1)]
 
