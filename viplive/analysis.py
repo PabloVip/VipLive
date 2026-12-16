@@ -19,7 +19,7 @@ from .audio import SR
 from .separation import STEMS, cache_dir
 
 ANALYSIS_VERSION = 3
-BPM_MIN, BPM_MAX = 75.0, 150.0   # rango al que se pliega el tempo (88 y no 176, etc.)
+BPM_MIN, BPM_MAX = 76.0, 152.0   # rango al que se pliega el tempo (88 y no 176; 150 y no 75)
 Progress = Callable[[str, float], None]
 
 

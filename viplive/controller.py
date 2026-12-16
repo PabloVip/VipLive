@@ -73,8 +73,8 @@ class SongModel(QAbstractListModel):
         r = self.ROLES[role - Qt.UserRole]
         if r == "path":
             return it.path
-        if r == "title":
-            return it.title or Path(it.path).stem
+        if r == "title":   # sin «[102 Bpm] [1A]» y similares del nombre del archivo
+            return X.clean_stem(it.title or Path(it.path).stem)
         if r == "artist":
             return it.artist
         if r == "status":
@@ -284,7 +284,7 @@ class Controller(QObject):
         it = self._cur_item()
         if not it:
             return {"status": "none"}
-        d = {"status": it.status, "title": it.title or Path(it.path).stem,
+        d = {"status": it.status, "title": X.clean_stem(it.title or Path(it.path).stem),
              "artist": it.artist, "cover": f"image://cover/{covers.cover_id(it.path)}",
              "message": it.message, "progress": float(it.progress),
              "downloading": it.status == "analizando" and it.message.startswith(DOWNLOAD_PREFIX),

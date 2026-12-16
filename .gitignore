@@ -8,3 +8,6 @@ ejemplos/*
 !ejemplos/LEEME.md
 build/
 dist/
+
+# copias de trabajo de los agentes de Claude Code
+.claude/
