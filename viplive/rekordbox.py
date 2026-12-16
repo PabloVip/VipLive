@@ -1,0 +1,224 @@
+"""rekordbox: leer la rejilla que ya analizó rekordbox y exportar un XML importable
+con rejilla y hot cues de las versiones generadas.
+
+El formato de los archivos de análisis (ANLZ0000.DAT) está documentado por el
+proyecto crate-digger de Deep Symmetry; esto es una implementación propia."""
+
+from __future__ import annotations
+
+import os
+import struct
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import quote
+
+import numpy as np
+
+ANLZ_DIR = Path.home() / "Library" / "Pioneer" / "rekordbox" / "share" / "PIONEER" / "USBANLZ"
+
+
+# --------------------------------------------------------------------------- lectura de ANLZ
+
+@dataclass
+class RbGrid:
+    bpm: float
+    first_downbeat: float       # segundos (ya corregido al tiempo que decodifica ffmpeg)
+    beat_times: np.ndarray
+    dynamic: bool               # tempo variable en rekordbox
+    anlz_path: str
+
+
+def _parse_anlz(path: Path) -> tuple[str | None, list[tuple[int, float, float]]]:
+    """Devuelve (ruta guardada, [(tiempo_en_compás, bpm, segundos)])."""
+    data = path.read_bytes()
+    if data[:4] != b"PMAI":
+        return None, []
+    pos = struct.unpack(">I", data[4:8])[0]
+    stored, beats = None, []
+    while pos + 12 <= len(data):
+        tag = data[pos:pos + 4]
+        total = struct.unpack(">I", data[pos + 8:pos + 12])[0]
+        if total < 12:
+            break
+        if tag == b"PPTH":
+            n = struct.unpack(">I", data[pos + 12:pos + 16])[0]
+            stored = data[pos + 16:pos + 16 + n].decode("utf-16-be", "ignore").rstrip("\x00")
+        elif tag == b"PQTZ":
+            count = struct.unpack(">I", data[pos + 20:pos + 24])[0]
+            for i in range(count):
+                o = pos + 24 + 8 * i
+                bib, bpm100, ms = struct.unpack(">HHI", data[o:o + 8])
+                beats.append((bib, bpm100 / 100.0, ms / 1000.0))
+        pos += total
+    return stored, beats
+
+
+_index: dict[str, list[Path]] = {}
+_index_time = 0.0
+
+
+def _build_index() -> dict[str, list[Path]]:
+    global _index, _index_time
+    if _index and time.time() - _index_time < 300:
+        return _index
+    idx: dict[str, list[Path]] = {}
+    if ANLZ_DIR.is_dir():
+        for p in ANLZ_DIR.glob("*/*/ANLZ0000.DAT"):
+            try:
+                stored, _ = _parse_anlz_header(p)
+            except Exception:
+                continue
+            if stored:
+                idx.setdefault(os.path.basename(stored).lower(), []).append(p)
+    _index, _index_time = idx, time.time()
+    return idx
+
+
+def _parse_anlz_header(path: Path) -> tuple[str | None, None]:
+    """Solo la ruta (PPTH), sin leer la rejilla: para indexar rápido."""
+    with open(path, "rb") as f:
+        head = f.read(2048)
+    if head[:4] != b"PMAI":
+        return None, None
+    pos = struct.unpack(">I", head[4:8])[0]
+    while pos + 16 <= len(head):
+        tag = head[pos:pos + 4]
+        total = struct.unpack(">I", head[pos + 8:pos + 12])[0]
+        if tag == b"PPTH":
+            n = struct.unpack(">I", head[pos + 12:pos + 16])[0]
+            return head[pos + 16:pos + 16 + n].decode("utf-16-be", "ignore").rstrip("\x00"), None
+        if total < 12:
+            break
+        pos += total
+    return None, None
+
+
+def mp3_decoder_offset(path: str) -> float:
+    """rekordbox no recorta el retardo del codificador de los MP3 con cabecera LAME/Xing
+    y ffmpeg sí: devuelve cuántos segundos hay que restar a los tiempos de rekordbox."""
+    if not path.lower().endswith(".mp3"):
+        return 0.0
+    try:
+        with open(path, "rb") as f:
+            data = f.read(256 * 1024)
+        pos = 0
+        if data[:3] == b"ID3":
+            size = 0
+            for b in data[6:10]:
+                size = (size << 7) | (b & 0x7F)
+            pos = 10 + size
+        while pos < len(data) - 4 and not (data[pos] == 0xFF and (data[pos + 1] & 0xE0) == 0xE0):
+            pos += 1
+        frame = data[pos:pos + 400]
+        for tag in (b"Xing", b"Info"):
+            i = frame.find(tag)
+            if i != -1:
+                break
+        else:
+            return 0.0
+        flags = struct.unpack(">I", frame[i + 4:i + 8])[0]
+        o = i + 8 + (4 if flags & 1 else 0) + (4 if flags & 2 else 0) + \
+            (100 if flags & 4 else 0) + (4 if flags & 8 else 0)
+        enc = frame[o:o + 4]
+        if enc not in (b"LAME", b"Lavf", b"Lavc"):
+            return 0.0
+        d = frame[o + 21:o + 24]
+        delay = (d[0] << 4) | (d[1] >> 4)
+        return (1152 + delay + 529) / 44100.0
+    except Exception:
+        return 0.0
+
+
+def find_grid(audio_path: str, duration: float) -> RbGrid | None:
+    """Busca la rejilla de rekordbox de este archivo (por nombre)."""
+    cands = _build_index().get(os.path.basename(audio_path).lower(), [])
+    best = None
+    for p in sorted(cands, key=lambda q: q.stat().st_mtime, reverse=True):
+        try:
+            _, beats = _parse_anlz(p)
+        except Exception:
+            continue
+        if len(beats) < 16:
+            continue
+        last = beats[-1][2]
+        if last > duration + 2 or last < 0.5 * duration:
+            continue  # otra canción con el mismo nombre
+        best = (p, beats)
+        break
+    if not best:
+        return None
+    p, beats = best
+    off = mp3_decoder_offset(audio_path)
+    t = np.array([b[2] for b in beats]) - off
+    k = np.arange(len(t))
+    slope, icpt = np.polyfit(k, t, 1)
+    dev = np.abs(t - (icpt + slope * k)).max()
+    first1 = next(i for i, b in enumerate(beats) if b[0] == 1)
+    return RbGrid(bpm=60.0 / slope, first_downbeat=float(icpt + slope * first1),
+                  beat_times=t, dynamic=bool(dev > 0.035), anlz_path=str(p))
+
+
+# --------------------------------------------------------------------------- exportar XML
+
+CUE_COLORS = {  # colores de hot cue de rekordbox
+    "intro": (40, 226, 20), "acapella": (180, 50, 255), "full": (48, 90, 255),
+    "outro": (255, 18, 123), "tail": (255, 18, 123),
+}
+
+
+def _location(path: str) -> str:
+    p = Path(path).resolve().as_posix()
+    return "file://localhost/" + quote(p.lstrip("/"), safe="/:()[]!$&'*+,;=~@")
+
+
+def write_xml(xml_path: str, track_path: str, title: str, artist: str, bpm: float,
+              first_downbeat: float, cues: list[tuple[str, str, float]], total_time: float,
+              key: str | None = None, playlist: str = "VipLive") -> None:
+    """Añade (o sustituye) la pista en el XML. cues: [(tipo, nombre, segundos)]."""
+    xml_path = str(xml_path)
+    if os.path.exists(xml_path):
+        root = ET.parse(xml_path).getroot()
+    else:
+        root = ET.Element("DJ_PLAYLISTS", Version="1.0.0")
+        ET.SubElement(root, "PRODUCT", Name="rekordbox", Version="7.0.0", Company="AlphaTheta")
+        ET.SubElement(root, "COLLECTION", Entries="0")
+    coll = root.find("COLLECTION")
+    loc = _location(track_path)
+    for tr in list(coll.findall("TRACK")):
+        if tr.get("Location") == loc:
+            coll.remove(tr)
+    ids = [int(t.get("TrackID", 0)) for t in coll.findall("TRACK")]
+    tid = str(max(ids, default=0) + 1)
+    ext = Path(track_path).suffix.lower()
+    kind = {".mp3": "MP3 File", ".wav": "WAV File", ".aiff": "AIFF File", ".aif": "AIFF File",
+            ".flac": "FLAC File"}.get(ext, "MP3 File")
+    attrs = dict(TrackID=tid, Name=title, Artist=artist, Kind=kind,
+                 Size=str(os.path.getsize(track_path)), TotalTime=str(int(round(total_time))),
+                 SampleRate="44100", AverageBpm=f"{bpm:.2f}", Location=loc)
+    if key:
+        attrs["Tonality"] = key
+    tr = ET.SubElement(coll, "TRACK", **attrs)
+    ET.SubElement(tr, "TEMPO", Inizio=f"{first_downbeat:.3f}", Bpm=f"{bpm:.2f}", Metro="4/4",
+                  Battito="1")
+    for i, (kind_, name, t) in enumerate(cues[:8]):
+        r, g, b = CUE_COLORS.get(kind_, (48, 90, 255))
+        ET.SubElement(tr, "POSITION_MARK", Name=name, Type="0", Start=f"{t:.3f}", Num=str(i),
+                      Red=str(r), Green=str(g), Blue=str(b))
+    for kind_, name, t in cues:
+        ET.SubElement(tr, "POSITION_MARK", Name=name, Type="0", Start=f"{t:.3f}", Num="-1")
+    coll.set("Entries", str(len(coll.findall("TRACK"))))
+
+    old = root.find("PLAYLISTS")
+    if old is not None:
+        root.remove(old)
+    pls = ET.SubElement(root, "PLAYLISTS")
+    tracks = coll.findall("TRACK")
+    node_root = ET.SubElement(pls, "NODE", Type="0", Name="ROOT", Count="1")
+    node = ET.SubElement(node_root, "NODE", Name=playlist, Type="1", KeyType="0",
+                         Entries=str(len(tracks)))
+    for t in tracks:
+        ET.SubElement(node, "TRACK", Key=t.get("TrackID"))
+    ET.indent(root)
+    ET.ElementTree(root).write(xml_path, encoding="UTF-8", xml_declaration=True)
