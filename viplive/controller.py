@@ -39,6 +39,8 @@ PRESET_UI = [
 ]
 SECTION_COLORS = {R.INTRO: "#4aa8ff", R.ACAPELLA: "#c084fc", R.FULL: "#e5e7eb",
                   R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae"}
+SECTION_SHORT = {R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema", R.OUTRO: "Final",
+                 R.TAIL: "Cola"}
 CUE_COLORS = {"intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b"}
 FORMATS = [(".mp3", "MP3"), (".wav", "WAV"), (".aiff", "AIFF"), (".flac", "FLAC")]
 LUFS = [(None, "Original"), (-9.0, "−9 LUFS"), (-11.0, "−11"), (-14.0, "−14")]
@@ -307,7 +309,8 @@ class Controller(QObject):
                 last["length"] += s.length
                 last["bars"] += s.b1 - s.b0
                 continue
-            last = {"kind": s.kind, "label": R.SECTION_NAMES[s.kind], "start": s.out_start,
+            last = {"kind": s.kind, "label": R.SECTION_NAMES[s.kind],
+                    "short": SECTION_SHORT[s.kind], "start": s.out_start,
                     "length": s.length, "bars": s.b1 - s.b0, "color": SECTION_COLORS[s.kind]}
             out.append(last)
         return out

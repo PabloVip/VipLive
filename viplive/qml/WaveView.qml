@@ -34,14 +34,26 @@ Item {
                 x: 1; width: parent.width - 2; height: 26; radius: 9
                 color: Qt.rgba(1, 1, 1, tagMa.containsMouse ? 0.16 : 0.08)
                 border.color: Qt.rgba(1, 1, 1, 0.10)
-                clip: true
-                Rectangle { width: 3; height: 14; radius: 1.5; x: 8; anchors.verticalCenter: parent.verticalCenter; color: modelData.color }
+                // estrecho: sin la barrita de color, para que quepa al menos el nombre corto
+                readonly property bool narrow: t3.advanceWidth > width - 24
+                Rectangle { visible: !tag.narrow; width: 3; height: 14; radius: 1.5; x: 8; anchors.verticalCenter: parent.verticalCenter; color: modelData.color }
+                // el texto más largo que quepa: nombre y compases, nombre, nombre corto
+                TextMetrics { id: t0; font.pixelSize: 11; font.weight: Font.DemiBold; text: modelData.label + "  ·  " + modelData.bars + " comp." }
+                TextMetrics { id: t1; font.pixelSize: 11; font.weight: Font.DemiBold; text: modelData.label }
+                TextMetrics { id: t2; font.pixelSize: 11; font.weight: Font.DemiBold; text: modelData.short + "  ·  " + modelData.bars }
+                TextMetrics { id: t3; font.pixelSize: 11; font.weight: Font.DemiBold; text: modelData.short }
                 Text {
-                    x: 17; anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - 22
-                    text: modelData.label + "  ·  " + modelData.bars
+                    readonly property real room: tag.narrow ? tag.width - 8 : tag.width - 24
+                    x: tag.narrow ? 4 : 17; anchors.verticalCenter: parent.verticalCenter
+                    width: tag.narrow ? parent.width - 8 : parent.width - 22
+                    horizontalAlignment: tag.narrow ? Text.AlignHCenter : Text.AlignLeft
+                    text: [t0, t1, t2, t3].find(m => m.advanceWidth <= room)?.text ?? ""
                     elide: Text.ElideRight
                     color: "white"; font.pixelSize: 11; font.weight: Font.DemiBold
+                }
+                ToolTipLite {
+                    text: modelData.label + " · " + modelData.bars + " compases · " + w.fmt(modelData.length)
+                    show: tagMa.containsMouse
                 }
                 MouseArea { id: tagMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: w.seek(modelData.start) }
             }
