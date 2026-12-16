@@ -262,3 +262,21 @@ def test_new_fx_shapes():
     assert fx.tape_stop(x, SR).shape == (2, SR)
     assert fx.stop_consumed(SR) < SR
     assert fx.synth_snare(1000).shape == (2, 1000)
+
+
+def test_balance_lifts_quiet_parts(song):
+    """La intro (solo melodía) no puede quedar mucho más baja que el tema completo."""
+    t = make_track(song)
+    p = R.default_params(t, "Live Mashup (como tus ejemplos)")
+    on = R.render(t, p, master=False)
+    off = R.render(t, R.replace(p, balance=False), master=False)
+
+    def part(r, kind):
+        s = next(s for s in r.sections if s.kind == kind)
+        o = int(s.out_start * SR)
+        return r.audio[:, o:o + int(s.length * SR)]
+    full = AU.lufs(part(on, R.FULL))
+    assert AU.lufs(part(on, R.INTRO)) > AU.lufs(part(off, R.INTRO)) + 1
+    assert AU.lufs(part(on, R.INTRO)) >= full - 5.5
+    # el tema completo no se toca
+    assert abs(AU.lufs(part(off, R.FULL)) - full) < 0.1

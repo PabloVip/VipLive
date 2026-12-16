@@ -17,7 +17,7 @@ import numpy as np
 
 from . import fx
 from .analysis import Analysis, level_db
-from .audio import SR, normalize_lufs, true_peak_limit
+from .audio import SR, lufs, normalize_lufs, true_peak_limit
 from .separation import STEMS
 
 INTRO, ACAPELLA, FULL, OUTRO, TAIL = "intro", "acapella", "full", "outro", "tail"
@@ -52,6 +52,7 @@ class LiveParams:
     ending: str = "echo"
     clean_vocals: bool = True
     vocal_space: float = 0.0       # reverb y eco en el final a capela (0..1)
+    balance: bool = True           # subir las partes sin batería al nivel de un live mashup
     lufs: float | None = None      # normalizar volumen (None = no)
 
 
@@ -104,6 +105,7 @@ class Track:
     title: str = ""
     artist: str = ""
     _clean: np.ndarray | None = field(default=None, repr=False)
+    _loud: dict = field(default_factory=dict, repr=False)
 
     def clean_vocals(self) -> np.ndarray:
         if self._clean is None:
@@ -244,6 +246,42 @@ def _source(t: Track, stems: tuple[str, ...], clean: bool, a: int, b: int) -> np
     return out
 
 
+# Nivel de cada parte respecto al tema completo, medido en live mashups hechos a mano
+# (12 de referencia): la intro va unos 5 dB por debajo, la voz con la melodía unos 2,5
+# y el final a capela unos 4. Solo se sube (nunca se baja) y con un tope.
+BALANCE = {INTRO: (-5.0, 9.0), ACAPELLA: (-2.5, 5.0), OUTRO: (-4.0, 5.0)}
+
+
+def _loudness(t: Track, secs: list[Section], clean: bool) -> float:
+    key = (clean,) + tuple((s.stems, s.b0, s.b1) for s in secs)
+    if key not in t._loud:
+        x = np.concatenate([_source(t, s.stems, clean, int(round(s.src_start * SR)),
+                                    int(round(s.src_end * SR))) for s in secs], axis=1)
+        v = lufs(x) if x.shape[1] > SR else float("-inf")
+        t._loud[key] = v if np.isfinite(v) else None
+    return t._loud[key]
+
+
+def section_gains(t: Track, secs: list[Section], p: LiveParams) -> dict[str, float]:
+    """Ganancia (lineal) de cada tipo de parte para que no quede demasiado baja."""
+    gains = {k: 1.0 for k in (INTRO, ACAPELLA, FULL, OUTRO)}
+    full = next((s for s in secs if s.kind == FULL), None)
+    if not p.balance or not full:
+        return gains
+    bars = t.analysis.bar_times
+    ref_sec = replace(full, b1=min(full.b1, full.b0 + 48))      # basta con un buen trozo
+    ref_sec.src_start, ref_sec.src_end = bars[ref_sec.b0], bars[ref_sec.b1]
+    ref = _loudness(t, [ref_sec], p.clean_vocals)
+    if ref is None:
+        return gains
+    for kind, (rel, cap) in BALANCE.items():
+        ss = [s for s in secs if s.kind == kind]
+        cur = _loudness(t, ss, p.clean_vocals) if ss else None
+        if cur is not None:
+            gains[kind] = float(10 ** (np.clip(ref + rel - cur, 0, cap) / 20))
+    return gains
+
+
 def render(t: Track, p: LiveParams, master: bool = True) -> Result:
     a = t.analysis
     secs, warn = make_sections(t, p)
@@ -259,6 +297,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
     pos = 0
     spans = []                              # (inicio en la salida, muestras, inicio en el original, parte)
     intro_len = sum(s.length for s in secs if s.filt == "lp_open") * SR
+    gains = section_gains(t, secs, p)
     for i, s in enumerate(secs):
         # El fundido termina justo en la línea de compás: la parte que entra arranca
         # 6 ms antes y la que sale se apaga antes del golpe del compás siguiente
@@ -272,6 +311,8 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
         n = a1 - a0
         pre = f if i > 0 else 0
         seg = _source(t, s.stems, p.clean_vocals, a0 - pre, a1)
+        if gains[s.kind] != 1.0:
+            seg *= np.float32(gains[s.kind])
         if s.filt == "lp_open":
             # un solo barrido para toda la intro, aunque la melodía vaya en bucle
             prog = (pos - pre) + np.arange(seg.shape[1])
@@ -306,7 +347,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
                 env = np.ones(pick, np.float32)
                 env[:256] = np.linspace(0, 1, 256)
                 env[-f:] *= np.linspace(1, 0, f)  # se funde con el arranque de la parte
-                out[:, o:o + pick] += pre * env
+                out[:, o:o + pick] += pre * env * np.float32(gains[first_voc.kind])
 
     # Ambiente en el final a capela: reverb + eco con cola que sigue sonando.
     # (La entrada de la voz va seca: así lo prefiere el usuario.)
@@ -316,6 +357,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
                 a0 = int(round(s.src_start * SR))
                 v = _extract(t.clean_vocals() if p.clean_vocals else t.stems["vocals"],
                              a0, int(round(s.src_end * SR)))
+                v = v * np.float32(gains[s.kind])
                 rv = fx.reverb(v, p.vocal_space, tail_s=2.0)
                 ec = fx.tempo_echo(v, beat, p.vocal_space, tail_s=2.0)
                 wet = np.zeros((2, v.shape[1] + 2 * SR), np.float32)
@@ -377,13 +419,14 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
                 r0 = max(d - int(round(bar_len * SR)), spos)
                 re = spos + sn - f                     # antes del fundido con el tema
                 v = t.clean_vocals() if p.clean_vocals else t.stems["vocals"]
+                gv = np.float32(gains[ACAPELLA])
                 src_at = lambda o: sa0 + (o - spos)
                 if re > r0:
-                    out[:, r0:re] -= _extract(v, src_at(r0), src_at(re))   # quitar la voz normal
+                    out[:, r0:re] -= _extract(v, src_at(r0), src_at(re)) * gv   # quitar la voz normal
                     # el trozo que se repite: el pulso con más voz de la primera mitad
                     cands = [r0 + k * b for k in range(2) if r0 + k * b + b <= spos + sn]
                     best = max(cands or [r0], key=lambda o: np.sum(_extract(v, src_at(o), src_at(o) + b) ** 2))
-                    chunk = _extract(v, src_at(best), src_at(best) + b)
+                    chunk = _extract(v, src_at(best), src_at(best) + b) * gv
                     st = fx.stutter(chunk, beat, d - r0)
                     st[:, -64:] *= np.linspace(1, 0, 64)
                     out[:, r0:d] += st
@@ -438,7 +481,8 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
             # la voz sigue 2 pulsos tras el último compás y se funde
             kk = min(2 * b, out.shape[1] - end)
             src_end = int(round(last.src_end * SR))
-            out[:, end:end + kk] += _source(t, ("vocals",), p.clean_vocals, src_end, src_end + kk)
+            out[:, end:end + kk] += _source(t, ("vocals",), p.clean_vocals, src_end, src_end + kk) \
+                * np.float32(gains[OUTRO])
             stop = end + kk
         stop = min(max(stop, end), out.shape[1])
         if p.ending == "fade":

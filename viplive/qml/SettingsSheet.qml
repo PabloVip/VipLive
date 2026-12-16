@@ -112,6 +112,10 @@ Glass {
                     label: "Melodía bajo el final"
                     Toggle { checked: !!sheet.p.outro_melody; onToggled: (on) => vl.setParam("outro_melody", on) }
                 }
+                SettingRow {
+                    label: "Igualar el volumen"; hint: "Sube la intro y las partes a capela al nivel de un live mashup"
+                    Toggle { checked: sheet.p.balance !== false; onToggled: (on) => vl.setParam("balance", on) }
+                }
             }
 
             Group { text: "Efectos"; visible: sheet.has }

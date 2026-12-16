@@ -507,7 +507,7 @@ class Controller(QObject):
         elif key in ("vocal_space", "fx_level"):
             value = float(value)
         elif key in ("intro_filter", "bass_second_half", "outro_melody", "clean_vocals",
-                     "impact", "gap"):
+                     "impact", "gap", "balance"):
             value = bool(value)
         it.params = replace(it.params, **{key: value})
         it.custom = True
