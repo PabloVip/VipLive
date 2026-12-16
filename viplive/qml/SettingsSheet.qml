@@ -123,7 +123,7 @@ Glass {
                     Picker { options: vl.choices.ending; current: sheet.p.ending || ""; onPicked: (k) => vl.setParam("ending", k) }
                 }
                 SettingRow {
-                    label: "Ambiente en la voz"; hint: "Reverb y eco en las partes a capela"
+                    label: "Ambiente en el final"; hint: "Reverb y eco en la voz del final a capela"
                     GlassSlider { width: 130; value: sheet.p.vocal_space || 0; onMoved: (v) => vl.setParam("vocal_space", v) }
                 }
                 SettingRow {

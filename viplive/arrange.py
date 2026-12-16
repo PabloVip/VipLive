@@ -47,7 +47,7 @@ class LiveParams:
     outro_melody: bool = False
     ending: str = "echo"
     clean_vocals: bool = True
-    vocal_space: float = 0.0       # reverb y eco en la voz a capela (0..1)
+    vocal_space: float = 0.0       # reverb y eco en el final a capela (0..1)
     lufs: float | None = None      # normalizar volumen (None = no)
 
 
@@ -291,10 +291,11 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
                 env[-f:] *= np.linspace(1, 0, f)  # se funde con el arranque de la parte
                 out[:, o:o + pick] += pre * env
 
-    # Ambiente en la voz a capela: reverb + eco con cola que sigue sonando.
+    # Ambiente en el final a capela: reverb + eco con cola que sigue sonando.
+    # (La entrada de la voz va seca: así lo prefiere el usuario.)
     if p.vocal_space > 0:
         for s in secs:
-            if s.kind in (ACAPELLA, OUTRO):
+            if s.kind == OUTRO:
                 a0 = int(round(s.src_start * SR))
                 v = _extract(t.clean_vocals() if p.clean_vocals else t.stems["vocals"],
                              a0, int(round(s.src_end * SR)))
