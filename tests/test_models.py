@@ -48,6 +48,8 @@ def test_missing_mira_cache_hf_y_rutas(tmp_path, fake_hf):
 
 def test_archivos_de_las_librerias():
     """Los nombres y destinos son los que buscan Demucs, beat_this y All-In-One."""
+    for mod in ("demucs", "beat_this", "allin1_mlx"):   # no están en el CI (Linux, sin MLX)
+        pytest.importorskip(mod)
     fs = M.files("htdemucs_ft")
     sep = [f for f in fs if f.label == "separación"]
     assert sep[0].repo == "adefossez/HTDemucs-ft" and sep[0].filename == "htdemucs_ft.yaml"
@@ -173,6 +175,7 @@ def test_load_demucs_sin_modelos(fake_hf):
 
 
 def test_worker_avisa_una_vez(tmp_path, fake_hf, monkeypatch):
+    pytest.importorskip("PySide6")
     from viplive import workers as W
     fake_fetchers(monkeypatch)
     f1 = M.ModelFile("ritmo", "u", 100, dest=tmp_path / "b.ckpt", required=False)

@@ -701,6 +701,7 @@ def test_short_edit_choruses(structured):
 def test_wave_zoom_resolution_and_grid(song):
     """La onda guarda detalle para el zoom (unas 345 columnas por segundo), la vista
     junta columnas con el máximo y la rejilla de compases cae donde toca."""
+    pytest.importorskip("PySide6")
     from viplive import waveitem, workers
     t = make_track(song)
     r = R.render(t, R.default_params(t, "Live Mashup (como tus ejemplos)"))

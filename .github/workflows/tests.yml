@@ -38,7 +38,7 @@ jobs:
         run: |
           grep -E '^(numpy|scipy|librosa|pyloudnorm|soundfile)==' requirements.txt > ci-requirements.txt
           cat ci-requirements.txt
-          python -m pip install -r ci-requirements.txt pytest
+          python -m pip install -r ci-requirements.txt pytest huggingface_hub==2.7.0
 
       - name: Pruebas
         run: python -m pytest -q tests
