@@ -123,6 +123,14 @@ Glass {
                 visible: sheet.has
                 SubTitle { text: "Intro" }
                 SettingRow {
+                    label: "Batería en la intro"; hint: "Para cuadrar la mezcla: sale del arranque del tema"
+                    Segmented {
+                        model: ["No", "2.ª mitad", "Toda"]
+                        currentIndex: Math.max(0, ["none", "half", "all"].indexOf(sheet.p.intro_drums || "none"))
+                        onActivated: (i) => vl.setParam("intro_drums", ["none", "half", "all"][i])
+                    }
+                }
+                SettingRow {
                     label: "Melodía filtrada que se abre"; hint: "Empieza apagada y se abre hasta que entra la voz"
                     Toggle { checked: !!sheet.p.intro_filter; onToggled: (on) => vl.setParam("intro_filter", on) }
                 }

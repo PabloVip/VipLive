@@ -30,6 +30,9 @@ ENDINGS = {"echo": "Eco que se apaga", "reverb": "Reverb", "stop": "Frenazo (com
            "fade": "Fundido corto"}
 VOCAL_START = {"voice": "Donde empieza a cantar", "hook": "En el estribillo"}
 OUTRO_SOURCE = {"last": "Los últimos compases cantados", "hook": "El último estribillo"}
+# En 10 de los 12 live mashups de referencia la intro lleva batería (desde el principio o
+# desde la mitad): así el DJ puede cuadrar la mezcla. Se saca del arranque del tema.
+INTRO_DRUMS = {"none": "No", "half": "2.ª mitad", "all": "Toda"}
 
 
 @dataclass
@@ -39,6 +42,7 @@ class LiveParams:
     vocal_start: str = "voice"
     intro_bars: int = 8
     intro_filter: bool = False     # la intro melódica entra filtrada y se abre
+    intro_drums: str = "none"      # batería en la intro (INTRO_DRUMS)
     acapella_bars: int = 8
     bass_second_half: bool = True
     build: str = "none"            # preparación antes de que entre el tema (BUILDS)
@@ -58,22 +62,22 @@ class LiveParams:
 
 PRESETS: dict[str, dict] = {
     "Hype (con efectos)": dict(
-        vocal_start="voice", intro_bars=8, intro_filter=True, acapella_bars=8,
+        vocal_start="voice", intro_bars=8, intro_filter=True, intro_drums="all", acapella_bars=8,
         bass_second_half=True, build="roll", build_bars=2, impact=True, outro_bars=8, outro_source="last",
         outro_melody=False, ending="echo", vocal_space=0.35),
     "Live Mashup (como tus ejemplos)": dict(
-        vocal_start="voice", intro_bars=8, intro_filter=False, acapella_bars=8,
+        vocal_start="voice", intro_bars=8, intro_filter=False, intro_drums="half", acapella_bars=8,
         bass_second_half=True, build="none", outro_bars=8, outro_source="last",
         outro_melody=False, ending="echo", vocal_space=0.0),
     "Live Mashup desde el estribillo": dict(
-        vocal_start="hook", intro_bars=8, intro_filter=False, acapella_bars=8,
+        vocal_start="hook", intro_bars=8, intro_filter=False, intro_drums="half", acapella_bars=8,
         bass_second_half=True, build="riser", build_bars=2, impact=True, outro_bars=8, outro_source="hook",
         outro_melody=False, ending="echo", vocal_space=0.2),
     "Solo final a capela": dict(
         vocal_start="voice", intro_bars=0, acapella_bars=0, build="none", outro_bars=8,
         outro_source="last", outro_melody=False, ending="echo", vocal_space=0.0),
     "Solo entrada a capela": dict(
-        vocal_start="voice", intro_bars=8, acapella_bars=8, bass_second_half=True,
+        vocal_start="voice", intro_bars=8, intro_drums="half", acapella_bars=8, bass_second_half=True,
         build="none", outro_bars=0, ending="fade", vocal_space=0.0),
 }
 
@@ -265,9 +269,79 @@ def _loudness(t: Track, secs: list[Section], clean: bool) -> float:
     return t._loud[key]
 
 
+def intro_drum_layer(t: Track, secs: list[Section], p: LiveParams) -> np.ndarray | None:
+    """Batería para la intro: los primeros compases del tema completo en bucle, cuadrados
+    al compás de la intro. Acaba justo donde entra la voz (y la batería se va)."""
+    intro = [s for s in secs if s.kind == INTRO]
+    full = next((s for s in secs if s.kind == FULL), None)
+    if p.intro_drums not in ("half", "all") or not intro or not full:
+        return None
+    a = t.analysis
+    nbars = sum(s.b1 - s.b0 for s in intro)
+    first = nbars // 2 if p.intro_drums == "half" and nbars >= 4 else 0
+    loop = max(1, min(4, full.b1 - full.b0, nbars - first))
+    total = int(round(sum(s.length for s in intro) * SR))
+    lay = np.zeros((2, total), np.float32)
+    c, f = int(0.012 * SR), 256
+    drums = t.stems["drums"]
+    o_bar = [0.0]
+    for s in intro:                      # dónde empieza cada compás de la intro
+        for b in range(s.b0, s.b1):
+            o_bar.append(o_bar[-1] + a.bar_times[b + 1] - a.bar_times[b])
+    for k in range(first, nbars, loop):
+        n = min(loop, nbars - k)
+        s0, s1 = a.bar_times[full.b0], a.bar_times[full.b0 + n]     # el arranque del tema
+        o0 = int(round(o_bar[k] * SR))
+        pre = min(f, o0 - c) if o0 - c > 0 else 0
+        a0 = int(round(s0 * SR)) - (c if o0 > 0 else 0) - pre
+        a1 = int(round(s1 * SR)) - c
+        seg = _extract(drums, a0, a1)
+        if pre:
+            seg[:, :pre] *= np.linspace(0, 1, pre, dtype=np.float32)
+        else:
+            seg[:, :f] *= np.linspace(0, 1, f, dtype=np.float32)
+        seg[:, -f:] *= np.linspace(1, 0, f, dtype=np.float32)
+        p0 = o0 - (c if o0 > 0 else 0) - pre
+        m = min(seg.shape[1], total - p0)
+        lay[:, p0:p0 + m] += seg[:, :m]
+    return lay
+
+
+# Intro con batería (referencias): la parte con batería unos 3 dB por debajo del tema; la
+# de solo melodía, unos 7.
+INTRO_MELODY_REL, INTRO_DRUMS_REL = -7.0, -3.0
+
+
+def _intro_gains(t: Track, secs: list[Section], intro: list[Section], p: LiveParams,
+                 ref: float) -> tuple[float, float]:
+    key = ("intro-gains", p.intro_drums, p.clean_vocals, ref) + \
+        tuple((s.kind, s.stems, s.b0, s.b1) for s in secs)
+    if key in t._loud:
+        return t._loud[key]
+    mel = np.concatenate([_source(t, s.stems, p.clean_vocals, int(round(s.src_start * SR)),
+                                  int(round(s.src_end * SR))) for s in intro], axis=1)
+    lay = intro_drum_layer(t, secs, p)
+    gm, gd = 1.0, 1.0
+    v = lufs(mel) if mel.shape[1] > SR else float("-inf")
+    if np.isfinite(v):
+        gm = float(10 ** (np.clip(ref + INTRO_MELODY_REL - v, 0, 9) / 20))
+    if lay is not None:
+        m = min(mel.shape[1], lay.shape[1])
+        on = np.flatnonzero(np.abs(lay[:, :m]).max(0) > 0)
+        if len(on) > SR:
+            r0, r1 = on[0], on[-1] + 1
+            for _ in range(3):                      # la mezcla de los dos, al nivel buscado
+                v = lufs(mel[:, r0:r1] * gm + lay[:, r0:r1] * gd)
+                if not np.isfinite(v):
+                    break
+                gd = float(np.clip(gd * 10 ** ((ref + INTRO_DRUMS_REL - v) / 20), 0.1, 2.0))
+    t._loud[key] = (gm, gd)
+    return gm, gd
+
+
 def section_gains(t: Track, secs: list[Section], p: LiveParams) -> dict[str, float]:
     """Ganancia (lineal) de cada tipo de parte para que no quede demasiado baja."""
-    gains = {k: 1.0 for k in (INTRO, ACAPELLA, FULL, OUTRO)}
+    gains = {k: 1.0 for k in (INTRO, ACAPELLA, FULL, OUTRO, "intro_drums")}
     full = next((s for s in secs if s.kind == FULL), None)
     if not p.balance or not full:
         return gains
@@ -280,6 +354,9 @@ def section_gains(t: Track, secs: list[Section], p: LiveParams) -> dict[str, flo
     for kind, (rel, cap) in BALANCE.items():
         ss = [s for s in secs if s.kind == kind]
         cur = _loudness(t, ss, p.clean_vocals) if ss else None
+        if kind == INTRO and ss and p.intro_drums in ("half", "all"):
+            gains[INTRO], gains["intro_drums"] = _intro_gains(t, secs, ss, p, ref)
+            continue
         if cur is not None:
             gains[kind] = float(10 ** (np.clip(ref + rel - cur, 0, cap) / 20))
     return gains
@@ -330,6 +407,14 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
         spans.append((pos, n, a0, s))
         pos += n
     end = pos
+
+    lay = intro_drum_layer(t, secs, p)
+    if lay is not None:
+        lay *= np.float32(gains["intro_drums"])
+        if intro_len:
+            curve = np.clip(np.arange(lay.shape[1]) / max(intro_len, 1), 0, 1) ** 0.7
+            lay = fx.sweep(lay, "lp", 250, 20000, curve=curve)
+        out[:, :lay.shape[1]] += lay
 
     def out_t(kind: str) -> float | None:
         s = next((s for s in secs if s.kind == kind), None)
