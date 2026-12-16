@@ -386,3 +386,110 @@ def test_extended_keeps_original_intro_and_also_export(song, tmp_path):
     names = sorted(f.name for f in tmp_path.iterdir())
     assert len(names) == 2 and any("(Extended)" in n for n in names) \
         and any("(Live Mashup)" in n for n in names)
+
+
+def synth_structured(bpm=100.0, offset=0.3):
+    """Canción con estructura de radio: intro 0-8, estrofa 8-16, estribillo 16-24, estrofa
+    24-32, estribillo 32-40, puente 40-48, estribillo 48-56 y final 56-64. Cada parte con
+    sus acordes (el estribillo, 8 distintos); voz del 8 al 56 y batería desde el 4. Las
+    etiquetas de All-In-One ponen el último estribillo un compás antes (en el 47)."""
+    beat = 60 / bpm
+    bars = 64
+    n = int((offset + bars * 4 * beat + 1) * SR)
+    t = np.arange(n) / SR
+    mix, st, _, _ = synth_song(bpm, offset, bars, vocal_bars=(8, 56), drums_from=4)
+    verse = [220, 246.9, 261.6, 196]
+    chorus = [174.6, 196, 220, 246.9, 261.6, 293.7, 329.6, 349.2]
+    bridge = [185, 207.7, 233.1, 277.2]
+    other = np.zeros(n, np.float32)
+    for b in range(bars):
+        part = [verse, verse, chorus, verse, chorus, bridge, chorus, verse][b // 8]
+        f = part[(b % 8) % len(part)]
+        s, e = int((offset + b * 4 * beat) * SR), int((offset + (b + 1) * 4 * beat) * SR)
+        tt = t[s:e]
+        other[s:e] = 0.1 * (np.sin(2 * np.pi * f * tt) + np.sin(2 * np.pi * f * 1.25 * tt) +
+                            np.sin(2 * np.pi * f * 1.5 * tt))
+    st["other"] = np.stack([other, other]).astype(np.float32)
+    mix = sum(st.values())
+    bt = lambda b: offset + b * 4 * beat
+    segs = [("intro", 0.0, bt(8)), ("verse", bt(8), bt(16)), ("chorus", bt(16), bt(24)),
+            ("verse", bt(24), bt(32)), ("chorus", bt(32), bt(40)), ("bridge", bt(40), bt(47)),
+            ("chorus", bt(47), bt(56)), ("outro", bt(56), bt(64))]
+    tr = make_track((mix, st, beat, offset))
+    tr.analysis.segments = segs
+    return tr, bt
+
+
+@pytest.fixture(scope="module")
+def structured():
+    return synth_structured()
+
+
+def test_short_edit(structured, tmp_path):
+    """Versión corta: intro con ritmo, estrofa 1 y estribillo 1, salto al último
+    estribillo (justo en su «1», aunque la etiqueta esté un compás antes), final
+    instrumental; frases cuadradas, sin clics y con « (Short Edit)»."""
+    from scipy.signal import butter, sosfilt
+
+    from viplive import export as X
+    t, bt = structured
+    a = t.analysis
+    bar = lambda b: a.bar_at(bt(b))          # compás del análisis de un compás de la canción
+    p = R.default_params(t, "Short Edit")
+    r = R.render(t, p, master=False)
+    kinds = [s.kind for s in r.sections]
+    assert kinds[0] == R.BEAT_INTRO and kinds[-1] == R.BEAT_OUTRO
+    full = next(s for s in r.sections if s.kind == R.FULL)
+    hook = next(s for s in r.sections if s.kind == R.LAST_HOOK)
+    assert (full.b0, full.b1) == (bar(8), bar(24))          # estrofa 1 + estribillo 1
+    assert (hook.b0, hook.b1) == (bar(48), bar(56))         # el último estribillo, en su «1»
+    intro = [s for s in r.sections if s.kind == R.BEAT_INTRO]
+    outro = [s for s in r.sections if s.kind == R.BEAT_OUTRO]
+    assert sum(s.b1 - s.b0 for s in intro) == 8 and sum(s.b1 - s.b0 for s in outro) == 8
+    assert all("vocals" not in s.stems for s in intro + outro)
+    # todas las partes en frases de 4 compases y más corta que el original
+    for s in r.sections:
+        if s.kind != R.BEAT_INTRO or s is intro[0]:
+            k = s.out_start / r.bar_len
+            assert abs(k - round(k)) < 1e-6
+    assert round(hook.out_start / r.bar_len) % 4 == 0
+    assert r.audio.shape[1] < t.mix.shape[1]
+    assert any(c[1] == "Último estribillo" for c in r.cues)
+    # sin clics en los empalmes
+    e = np.abs(sosfilt(butter(4, 6000, "highpass", fs=SR, output="sos"), r.audio.mean(0)))
+    for s in r.sections[1:]:
+        j = int(s.out_start * SR)
+        near = e[j - 300:j + 300].max()
+        ctx = np.percentile(e[max(j - SR, 0):j + SR], 99.5) + 1e-6
+        assert near / ctx < 2.5, f"clic en {s.kind} ({near / ctx:.1f}×)"
+    # acaba apagándose
+    assert np.abs(r.audio[:, -64:]).max() < 0.02
+    out = X.export(t, p, X.ExportOptions(out_dir=str(tmp_path), ext=".wav", write_xml=False))
+    assert "(Short Edit)" in out.name
+
+
+def test_short_edit_choruses(structured):
+    """Con 1 estribillo, de la estrofa 1 al último; con 3, solo se quita el puente; sin
+    estribillos conocidos no hay salto (y se avisa)."""
+    t, bt = structured
+    a = t.analysis
+    bar = lambda b: a.bar_at(bt(b))
+    base = R.default_params(t, "Short Edit")
+    spans = lambda p: [(s.kind, s.b0, s.b1) for s in R.make_sections(t, p)[0]
+                       if s.kind in (R.FULL, R.LAST_HOOK)]
+    assert spans(R.replace(base, choruses=1)) == [(R.FULL, bar(8), bar(16)),
+                                                  (R.LAST_HOOK, bar(48), bar(56))]
+    assert spans(R.replace(base, choruses=3)) == [(R.FULL, bar(8), bar(40)),
+                                                  (R.LAST_HOOK, bar(48), bar(56))]
+    # sin intro ni final: empieza cantando y acaba con el último estribillo
+    r = R.render(t, R.replace(base, intro_bars=0, outro_bars=0), master=False)
+    assert [s.kind for s in r.sections] == [R.FULL, R.LAST_HOOK]
+    assert np.abs(r.audio[:, -64:]).max() < 0.02
+    # sin partes de All-In-One ni estribillos: solo se acortan la intro y el final
+    segs = a.segments
+    try:
+        a.segments = []
+        secs, warn = R.make_sections(t, base)
+        assert R.LAST_HOOK not in [s.kind for s in secs] and warn
+    finally:
+        a.segments = segs

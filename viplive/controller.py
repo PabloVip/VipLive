@@ -34,16 +34,20 @@ PRESET_UI = [
     ("Hype (con efectos)", "Hype", "Filtro, redoble y golpe", "bolt"),
     ("Live Mashup (como tus ejemplos)", "Clásico", "Como tus live mashups", "wave"),
     ("Extended", "Extended", "Intro y final con ritmo para mezclar", "music"),
+    ("Short Edit", "Corta", "Lo esencial del tema para pinchar más canciones", "music"),
     ("Live Mashup desde el estribillo", "Estribillo", "Entra y acaba en el estribillo",
      "star"),
     ("Solo final a capela", "Solo final", "El tema y un final a capela", "end"),
     ("Solo entrada a capela", "Solo entrada", "Entrada a capela y el tema", "start"),
 ]
 SECTION_COLORS = {R.BEAT_INTRO: "#34d1bf", R.BEAT_OUTRO: "#f5a524", R.INTRO: "#4aa8ff", R.ACAPELLA: "#c084fc", R.FULL: "#e5e7eb",
-                  R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae"}
+                  R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae", R.LAST_HOOK: "#facc15"}
 SECTION_SHORT = {R.BEAT_INTRO: "Intro", R.BEAT_OUTRO: "Final", R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema", R.OUTRO: "Final",
-                 R.TAIL: "Cola"}
-CUE_COLORS = {"beat_intro": "#28e214", "beat_outro": "#ff8c00", "intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b"}
+                 R.TAIL: "Cola", R.LAST_HOOK: "Estribillo"}
+CUE_COLORS = {"beat_intro": "#28e214", "beat_outro": "#ff8c00", "intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b",
+              "last_hook": "#e0c800"}
+KINDS = ["live", "extended", "short"]      # orden del selector (y de la tecla X)
+KIND_PRESET = {"extended": "Extended", "short": "Short Edit"}
 FORMATS = [(".mp3", "MP3"), (".wav", "WAV"), (".aiff", "AIFF"), (".flac", "FLAC")]
 LUFS = [(None, "Original"), (-9.0, "−9 LUFS"), (-11.0, "−11"), (-14.0, "−14")]
 SESSION = Path(os.environ.get("VIPLIVE_SESSION") or
@@ -608,9 +612,10 @@ class Controller(QObject):
 
     @Slot()
     def toggleKind(self):
+        """Tecla X: Live Mashup → Extended → Corta → Live Mashup…"""
         it = self._cur_item()
-        cur = R.PRESETS.get((it.preset if it else None) or self.default_preset, {})
-        self.setKind("live" if cur.get("kind") == "extended" else "extended")
+        cur = R.PRESETS.get((it.preset if it else None) or self.default_preset, {}).get("kind", "live")
+        self.setKind(KINDS[(KINDS.index(cur) + 1) % len(KINDS)] if cur in KINDS else "live")
 
     def _remove_where(self, cond):
         if self.exporter is not None and self.exporter.isRunning():
@@ -720,9 +725,9 @@ class Controller(QObject):
 
     @Slot(str)
     def setKind(self, kind: str):
-        """Live Mashup o Extended: al volver a live se recupera el último estilo live."""
-        if kind == "extended":
-            self.setPreset("Extended")
+        """Live Mashup, Extended o Corta: al volver a live se recupera el último estilo live."""
+        if kind in KIND_PRESET:
+            self.setPreset(KIND_PRESET[kind])
         else:
             self.setPreset(self.last_live)
 
@@ -823,7 +828,8 @@ class Controller(QObject):
             return
         if key == "start_bar":
             value = int(value) - 1
-        elif key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars", "build_bars"):
+        elif key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars", "build_bars",
+                     "choruses"):
             value = int(value)
         elif key in ("vocal_space", "fx_level"):
             value = float(value)
@@ -934,6 +940,11 @@ class Controller(QObject):
                 self.seek(max(full.out_start - back * bar, 0))
         elif where == "intro":
             self.seek(0)
+        elif where == "cut":
+            # versión corta: 4 compases antes del salto al último estribillo
+            hook = next((s for s in secs if s.kind == R.LAST_HOOK), None)
+            if hook:
+                self.seek(max(hook.out_start - 4 * bar, 0))
         else:
             outs = [s for s in secs if s.kind in (R.OUTRO, R.BEAT_OUTRO)]
             if outs:

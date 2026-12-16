@@ -13,7 +13,8 @@ from .audio import (SR, encode, measure_lag, normalize_lufs, safe_name, true_pea
                     unique_path)
 
 SUFFIX = " (Live Mashup)"
-SUFFIXES = {"live": SUFFIX, "extended": " (Extended)"}
+# «Short Edit» es como llaman las DJ pools a la versión corta (otras: «Cut Mix», «Quick Hit»)
+SUFFIXES = {"live": SUFFIX, "extended": " (Extended)", "short": " (Short Edit)"}
 
 
 def suffix_for(p: LiveParams | None) -> str:

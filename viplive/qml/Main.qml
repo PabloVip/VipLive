@@ -317,7 +317,7 @@ ApplicationWindow {
                 visible: win.ready
                 Chip { text: (win.cur.bpm || "") + " BPM" }
                 Chip { text: win.cur.key || ""; visible: !!win.cur.key }
-                Chip { text: vl.versionDuration > 0 ? (win.cur.kind === "extended" ? "Extended: " : "Live: ") + Math.floor(vl.versionDuration / 60) + ":" + ("0" + Math.floor(vl.versionDuration % 60)).slice(-2) : (win.cur.duration || "") }
+                Chip { text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: " }[win.cur.kind] || "Live: ") + Math.floor(vl.versionDuration / 60) + ":" + ("0" + Math.floor(vl.versionDuration % 60)).slice(-2) : (win.cur.duration || "") }
             }
             Repeater {
                 model: win.cur.warnings || []
@@ -347,7 +347,8 @@ ApplicationWindow {
         opacity: win.ready ? 1 : 0.45
         anchors.left: mainArea.left; anchors.right: mainArea.right
         anchors.top: hero.bottom; anchors.topMargin: win.compact ? 18 : 26
-        readonly property bool ext: win.cur.kind === "extended"
+        readonly property bool ext: win.cur.kind === "extended" || win.cur.kind === "short"    // sin tarjetas
+        readonly property var kinds: ["live", "extended", "short"]
         readonly property var livePresets: vl.presets.filter(p => p.kind === "live")
         // tarjetas compactas (solo icono y nombre) si no caben bien con la descripción
         readonly property bool slim: win.compact || (width - 40) / Math.max(livePresets.length, 1) < 165
@@ -359,15 +360,16 @@ ApplicationWindow {
             spacing: 10
             Segmented {
                 anchors.verticalCenter: parent.verticalCenter
-                model: ["Live Mashup", "Extended"]
+                model: ["Live Mashup", "Extended", "Corta"]
                 itemHeight: 30; fontSize: 13
-                currentIndex: styles.ext ? 1 : 0
-                onActivated: (i) => vl.setKind(i === 1 ? "extended" : "live")
+                currentIndex: Math.max(0, styles.kinds.indexOf(win.cur.kind || "live"))
+                onActivated: (i) => vl.setKind(styles.kinds[i])
             }
             Text {
                 visible: styles.ext
                 anchors.verticalCenter: parent.verticalCenter
-                text: "Intro y final instrumentales para mezclar"
+                text: win.cur.kind === "short" ? "Lo esencial del tema: sin 2.ª estrofa ni puente"
+                                               : "Intro y final instrumentales para mezclar"
                 color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
             }
             Rectangle {
@@ -479,7 +481,7 @@ ApplicationWindow {
                 width: parent.width; horizontalAlignment: Text.AlignHCenter
                 text: win.cur.status === "error" ? "No se pudo procesar esta canción"
                     : win.cur.status === "pendiente" ? "En cola…"
-                    : win.ready ? (win.cur.kind === "extended" ? "Montando la versión extended…" : "Montando la versión live…")
+                    : win.ready ? ({ "extended": "Montando la versión extended…", "short": "Montando la versión corta…" }[win.cur.kind] || "Montando la versión live…")
                     : (win.cur.message || "Preparando…")
                 color: "white"; font.pixelSize: 16; font.weight: Font.DemiBold
             }
