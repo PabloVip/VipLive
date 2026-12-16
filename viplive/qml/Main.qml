@@ -487,9 +487,16 @@ ApplicationWindow {
                 width: parent.width; horizontalAlignment: Text.AlignHCenter
                 visible: win.cur.status === "error" || win.cur.status === "analizando"
                 text: win.cur.status === "error" ? (win.cur.message || "")
+                    : win.cur.downloading ? "Solo la primera vez: descargo los modelos de IA que separan las pistas y analizan la canción (unos 430 MB). Después funciona sin conexión."
                     : "La primera vez tarda un poco: separo la voz, la batería, el bajo y la melodía."
                 wrapMode: Text.WordWrap
                 color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
+            }
+            GlassButton {
+                visible: win.cur.status === "error"
+                anchors.horizontalCenter: parent.horizontalCenter
+                size: 34; icon: "reset"; text: "Reintentar"
+                onClicked: vl.retryCurrent()
             }
             Rectangle {
                 visible: win.cur.status === "analizando"
