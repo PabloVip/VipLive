@@ -47,6 +47,8 @@ class LiveParams:
     intro_bars: int = 8
     intro_filter: bool = False     # la intro melódica entra filtrada y se abre
     intro_drums: str = "none"      # batería en la intro (INTRO_DRUMS)
+    drums_out: int = 0             # compases que esa batería sigue bajo la voz, cerrándose
+                                   # con un paso bajo (0 = se corta justo al entrar la voz)
     acapella_bars: int = 8
     bass_second_half: bool = True
     build: str = "none"            # preparación antes de que entre el tema (BUILDS)
@@ -65,8 +67,12 @@ class LiveParams:
 
 
 PRESETS: dict[str, dict] = {
+    # Hype Intro (5 de referencia: Ivanmi, Dirty Sou, Merino, Urban, DannySapy): la intro
+    # suena entera (sin filtro) con batería y, al entrar la voz, la batería sigue y se
+    # apaga cerrando un paso bajo en ~2 compases (los agudos se van en 1, el bombo el último).
     "Hype (con efectos)": dict(
-        vocal_start="voice", intro_bars=8, intro_filter=True, intro_drums="all", acapella_bars=8,
+        vocal_start="voice", intro_bars=8, intro_filter=False, intro_drums="all", drums_out=2,
+        acapella_bars=8,
         bass_second_half=True, build="roll", build_bars=2, impact=True, outro_bars=8, outro_source="last",
         outro_melody=False, ending="echo", vocal_space=0.35),
     "Live Mashup (como tus ejemplos)": dict(
@@ -357,27 +363,39 @@ def _loudness(t: Track, secs: list[Section], clean: bool) -> float:
     return t._loud[key]
 
 
+def drums_out_bars(secs: list[Section], p: LiveParams) -> int:
+    """Compases que la batería de la intro sigue bajo la voz (como mucho, la mitad de la
+    parte a capela: el resto queda limpio para la preparación del tema)."""
+    acap = sum(s.b1 - s.b0 for s in secs if s.kind == ACAPELLA)
+    return int(min(max(p.drums_out, 0), acap // 2))
+
+
 def intro_drum_layer(t: Track, secs: list[Section], p: LiveParams) -> np.ndarray | None:
     """Batería para la intro: los primeros compases del tema completo en bucle, cuadrados
-    al compás de la intro. Acaba justo donde entra la voz (y la batería se va)."""
+    al compás de la intro. Acaba justo donde entra la voz (y la batería se va) o, con
+    drums_out, sigue unos compases bajo la voz mientras se cierra un paso bajo."""
     intro = [s for s in secs if s.kind == INTRO]
     full = next((s for s in secs if s.kind == FULL), None)
     if p.intro_drums not in ("half", "all") or not intro or not full:
         return None
     a = t.analysis
     nbars = sum(s.b1 - s.b0 for s in intro)
+    n_out = drums_out_bars(secs, p)
     first = nbars // 2 if p.intro_drums == "half" and nbars >= 4 else 0
     loop = max(1, min(4, full.b1 - full.b0, nbars - first))
-    total = int(round(sum(s.length for s in intro) * SR))
+    o_bar = [0.0]
+    for s in secs:                       # dónde empieza cada compás (intro y, si sigue, voz)
+        if s.kind not in (INTRO, ACAPELLA):
+            break
+        for b in range(s.b0, s.b1):
+            o_bar.append(o_bar[-1] + a.bar_times[b + 1] - a.bar_times[b])
+    n_all = nbars + n_out
+    total = int(round(o_bar[n_all] * SR))
     lay = np.zeros((2, total), np.float32)
     c, f = int(0.012 * SR), 256
     drums = t.stems["drums"]
-    o_bar = [0.0]
-    for s in intro:                      # dónde empieza cada compás de la intro
-        for b in range(s.b0, s.b1):
-            o_bar.append(o_bar[-1] + a.bar_times[b + 1] - a.bar_times[b])
-    for k in range(first, nbars, loop):
-        n = min(loop, nbars - k)
+    for k in range(first, n_all, loop):
+        n = min(loop, n_all - k)
         s0, s1 = a.bar_times[full.b0], a.bar_times[full.b0 + n]     # el arranque del tema
         o0 = int(round(o_bar[k] * SR))
         pre = min(f, o0 - c) if o0 - c > 0 else 0
@@ -392,6 +410,18 @@ def intro_drum_layer(t: Track, secs: list[Section], p: LiveParams) -> np.ndarray
         p0 = o0 - (c if o0 > 0 else 0) - pre
         m = min(seg.shape[1], total - p0)
         lay[:, p0:p0 + m] += seg[:, :m]
+    if n_out:
+        # Se apaga como en las Hype Intro: un paso bajo que se cierra (a 1 compás de 2 ya
+        # solo queda ~1 kHz) y el volumen que baja; lo último que se oye es el bombo.
+        e0 = int(round(o_bar[nbars] * SR)) - c
+        m = total - e0
+        tt = np.linspace(0, 1, m)
+        seg = lay[:, e0:].copy()
+        filt = fx.sweep(seg, "lp", 19000, 120, curve=tt ** 0.7) * ((1 - tt) ** 1.5)[None, :]
+        k = min(2048, m)
+        mixc = np.ones(m, np.float32)
+        mixc[:k] = np.linspace(0, 1, k)           # entra el filtro sin salto
+        lay[:, e0:] = seg * (1 - mixc) + filt * mixc
     return lay
 
 

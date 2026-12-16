@@ -139,6 +139,15 @@ Glass {
                     }
                 }
                 SettingRow {
+                    visible: !sheet.ext && !!sheet.p.intro_drums && sheet.p.intro_drums !== "none"
+                    label: "Al entrar la voz, la batería"; hint: "Como en las Hype Intro: sigue y se apaga con un filtro"
+                    Segmented {
+                        model: ["Se corta", "1 comp.", "2 comp."]
+                        currentIndex: Math.max(0, [0, 1, 2].indexOf(sheet.p.drums_out || 0))
+                        onActivated: (i) => vl.setParam("drums_out", [0, 1, 2][i])
+                    }
+                }
+                SettingRow {
                     visible: !sheet.ext
                     label: "Melodía filtrada que se abre"; hint: "Empieza apagada y se abre hasta que entra la voz"
                     Toggle { checked: !!sheet.p.intro_filter; onToggled: (on) => vl.setParam("intro_filter", on) }

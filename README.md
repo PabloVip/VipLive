@@ -46,7 +46,9 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 **Efectos** (en Ajustes, cada uno con su botón para escucharlo):
 
 - Intro: batería (en la 2.ª mitad o en toda la intro, sacada del arranque del tema) para
-  cuadrar la mezcla, y melodía filtrada que se abre hasta que entra la voz.
+  cuadrar la mezcla, que al entrar la voz se puede cortar o dejar que siga 1 o 2 compases
+  apagándose con un filtro (como en las Hype Intro), y melodía filtrada que se abre hasta
+  que entra la voz.
 - Cuando entra el tema: preparación de 1, 2 o 4 compases (redoble de caja sacado de la
   propia canción, subida de ruido, filtro que quita los graves o repetición de la voz),
   silencio en el último pulso y golpe de platillo en el «1». La voz entra siempre seca.

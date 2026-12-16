@@ -277,7 +277,7 @@ def synth_snare(n: int, seed: int = 11) -> np.ndarray:
 
 def drum_roll(drums: np.ndarray, beat: float, n: int) -> np.ndarray:
     """Redoble de caja que se acelera hasta el «1»: negras, corcheas, semicorcheas y
-    fusas, subiendo de volumen, de tono (hasta +3 semitonos) y abriendo un paso alto.
+    fusas, en crescendo, subiendo de tono (hasta +3 semitonos) y abriendo un paso alto.
     `drums`: los primeros compases de batería del tema; `n`: muestras que dura."""
     hit = snare_hit(drums, beat)
     b = beat * SR
@@ -295,7 +295,10 @@ def drum_roll(drums: np.ndarray, beat: float, n: int) -> np.ndarray:
             if m > 0:
                 out[:, pos:pos + m] += h[:, :m]
     t = np.linspace(0, 1, n)
-    gain = (0.30 + 0.70 * t ** 1.3)[None, :]
+    # Crescendo como en las referencias con redoble (Papa Dios de DannySapy, Te Como la
+    # Cara): casi no se oye al principio y crece al final (por medio compás en uno de 2:
+    # -37, -22, -10 y -2 dB respecto al final).
+    gain = (10 ** (-45 * (1 - t) ** 1.5 / 20))[None, :]
     return sweep(out * gain, "hp", 80, 500, curve=t ** 2).astype(np.float32)
 
 

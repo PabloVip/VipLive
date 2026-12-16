@@ -823,7 +823,8 @@ class Controller(QObject):
             return
         if key == "start_bar":
             value = int(value) - 1
-        elif key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars", "build_bars"):
+        elif key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars", "build_bars",
+                     "drums_out"):
             value = int(value)
         elif key in ("vocal_space", "fx_level"):
             value = float(value)
