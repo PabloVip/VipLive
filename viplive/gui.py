@@ -56,6 +56,8 @@ def main():
     if not engine.rootObjects():
         sys.exit(1)
     app.aboutToQuit.connect(ctl.save_settings)
+    app.aboutToQuit.connect(ctl.save_session)
+    ctl.restore_session()
     files = [a for a in sys.argv[1:] if os.path.exists(a)] + app.early
     if files:
         ctl.add_paths(files)

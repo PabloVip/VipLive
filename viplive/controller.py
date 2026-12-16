@@ -4,9 +4,11 @@ métodos."""
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import tempfile
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -40,6 +42,8 @@ SECTION_COLORS = {R.INTRO: "#4aa8ff", R.ACAPELLA: "#c084fc", R.FULL: "#e5e7eb",
 CUE_COLORS = {"intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b"}
 FORMATS = [(".mp3", "MP3"), (".wav", "WAV"), (".aiff", "AIFF"), (".flac", "FLAC")]
 LUFS = [(None, "Original"), (-9.0, "−9 LUFS"), (-11.0, "−11"), (-14.0, "−14")]
+SESSION = Path(os.environ.get("VIPLIVE_SESSION") or
+               Path.home() / "Library" / "Application Support" / "VipLive" / "sesion.json")
 
 
 # --------------------------------------------------------------------------- lista
@@ -154,6 +158,69 @@ class Controller(QObject):
         self.level_timer.start()
         self.render_timer = QTimer(singleShot=True, interval=120)
         self.render_timer.timeout.connect(self._start_render)
+        self.session_timer = QTimer(singleShot=True, interval=800)
+        self.session_timer.timeout.connect(self.save_session)
+        self.restoring = False
+
+    # ------------------------------------------------------------------ sesión
+    # La lista de canciones y lo que se ha tocado en cada una se guarda al momento, para
+    # seguir preparando la sesión otro día. La rejilla corregida va con el análisis.
+    def _touch(self):
+        if not self.restoring:
+            self.session_timer.start()
+
+    def save_session(self):
+        items = []
+        for it in self.items:
+            d = {"path": it.path, "preset": it.preset, "custom": it.custom,
+                 "exported": it.status == "exportada"}
+            if it.params is not None:
+                d["params"] = asdict(it.params)
+            elif it.saved:
+                d["params"] = it.saved          # aún no se ha abierto: se conserva tal cual
+            items.append(d)
+        try:
+            SESSION.parent.mkdir(parents=True, exist_ok=True)
+            tmp = SESSION.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"version": 1, "selected": self.idx, "items": items},
+                                      ensure_ascii=False, indent=1))
+            tmp.replace(SESSION)
+        except OSError:
+            pass
+
+    def restore_session(self):
+        try:
+            data = json.loads(SESSION.read_text())
+        except (OSError, ValueError):
+            return
+        entries = [e for e in data.get("items", []) if os.path.exists(e.get("path", ""))]
+        if not entries:
+            return
+        self.restoring = True
+        try:
+            self.add_paths([e["path"] for e in entries], select=False)
+            for e in entries:
+                r = self._row(e["path"])
+                if r < 0:
+                    continue
+                it = self.items[r]
+                if e.get("preset") in R.PRESETS:
+                    it.preset = e["preset"]
+                it.custom = bool(e.get("custom"))
+                it.saved = e.get("params") if it.custom else None
+                it.was_exported = bool(e.get("exported"))
+            sel = data.get("selected", 0)
+            self.select(sel if 0 <= sel < len(self.items) else 0)
+        finally:
+            self.restoring = False
+
+    @staticmethod
+    def _params_from(d: dict) -> R.LiveParams | None:
+        known = {f.name for f in fields(R.LiveParams)}
+        try:
+            return R.LiveParams(**{k: v for k, v in d.items() if k in known})
+        except TypeError:
+            return None
 
     def save_settings(self):
         st = self.st
@@ -335,7 +402,7 @@ class Controller(QObject):
             paths.append(u)
         self.add_paths(paths)
 
-    def add_paths(self, paths: list[str]):
+    def add_paths(self, paths: list[str], select: bool = True):
         found = []
         for p in paths:
             if os.path.isdir(p):
@@ -355,10 +422,11 @@ class Controller(QObject):
             self.items.append(it)
         self.model.endInsertRows()
         self.countChanged.emit()
-        if self.idx < 0:
+        if self.idx < 0 and select:
             self.select(len(self.items) - len(new))
         self.pending += new
         self._next_analysis()
+        self._touch()
 
     @Slot()
     def openFiles(self):
@@ -390,6 +458,29 @@ class Controller(QObject):
         elif i < self.idx:
             self.idx -= 1
             self.curChanged.emit()
+        self._touch()
+
+    @Slot(int)
+    def revealSong(self, i: int):
+        if 0 <= i < len(self.items):
+            subprocess.run(["open", "-R", self.items[i].path])
+
+    def _remove_where(self, cond):
+        if self.exporter is not None and self.exporter.isRunning():
+            self.toast.emit("Espera a que termine de exportar")
+            return
+        for i in reversed(range(len(self.items))):
+            it = self.items[i]
+            if cond(it) and it.status != "analizando":
+                self.removeAt(i)
+
+    @Slot()
+    def removeExported(self):
+        self._remove_where(lambda it: it.status == "exportada")
+
+    @Slot()
+    def clearList(self):
+        self._remove_where(lambda it: True)
 
     def _row(self, path: str) -> int:
         return next((i for i, it in enumerate(self.items) if it.path == path), -1)
@@ -429,6 +520,8 @@ class Controller(QObject):
             return
         it = self.items[r]
         it.analysis, it.title, it.artist, it.status = a, tags.title, tags.artist, "lista"
+        if it.was_exported:
+            it.status = "exportada"
         it.progress = 1.0
         self.cache.put(R.Track(path, mix, stems, a, tags.title, tags.artist))
         self.model.changed(r)
@@ -468,6 +561,13 @@ class Controller(QObject):
             it.status, it.message = "error", str(e)
             self.curChanged.emit()
             return
+        if it.params is None and it.saved:
+            it.params = self._params_from(it.saved)       # ajustes de una sesión anterior
+            it.saved = None
+            if it.params is None:
+                it.custom = False
+            else:
+                it.params.lufs = LUFS[self.lufs_i][0]
         if it.params is None:
             preset = it.preset or self.default_preset
             it.preset = preset
@@ -491,6 +591,7 @@ class Controller(QObject):
         it.params.lufs = LUFS[self.lufs_i][0]
         if keep and it.analysis and it.analysis.grid.source == "manual":
             it.params.start_bar, it.params.end_bar = keep.start_bar, keep.end_bar
+        self._touch()
         self.curChanged.emit()
         self.paramsChanged.emit()
         self.render_timer.start()
@@ -511,6 +612,7 @@ class Controller(QObject):
             value = bool(value)
         it.params = replace(it.params, **{key: value})
         it.custom = True
+        self._touch()
         self.paramsChanged.emit()
         self.curChanged.emit()
         self.render_timer.start()
@@ -695,7 +797,6 @@ class Controller(QObject):
     @Slot()
     def revealOutput(self):
         os.makedirs(self.out_dir, exist_ok=True)
-        import subprocess
         subprocess.run(["open", self.out_dir])
 
     def _opts(self) -> X.ExportOptions:
@@ -747,6 +848,7 @@ class Controller(QObject):
         if r >= 0:
             self.items[r].status = "exportada"
             self.model.changed(r)
+            self._touch()
 
     def _export_finished(self, n):
         self.busyChanged.emit()

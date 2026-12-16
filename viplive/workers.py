@@ -36,6 +36,8 @@ class Item:
     progress: float = 0.0
     preset: str | None = None            # plantilla elegida para esta canción
     custom: bool = False                 # se ha tocado algún ajuste a mano
+    saved: dict | None = None            # ajustes guardados de otra sesión (sin abrir aún)
+    was_exported: bool = False
 
 
 class TrackCache:

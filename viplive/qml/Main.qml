@@ -62,7 +62,26 @@ ApplicationWindow {
             id: sideHead
             x: 18; y: 46; width: parent.width - 36
             Text { text: "Canciones"; color: "white"; font.pixelSize: 20; font.weight: Font.Bold; Layout.fillWidth: true }
+            GlassButton {
+                id: listBtn
+                visible: vl.count > 0
+                icon: "trash"; size: 30; iconSize: 15; tip: listMenu.opened ? "" : "Quitar canciones de la lista"
+                onClicked: listMenu.showAt(listBtn, listBtn.width - listMenu.width, listBtn.height + 6)
+            }
             GlassButton { icon: "plus"; size: 30; iconSize: 16; tip: "Añadir canciones (⌘O)"; onClicked: vl.openFiles() }
+        }
+        GlassMenu {
+            id: listMenu
+            actions: [{key: "exported", label: "Quitar las ya exportadas"},
+                      {key: "all", label: "Vaciar la lista", danger: true}]
+            onChosen: (k) => k === "all" ? vl.clearList() : vl.removeExported()
+        }
+        GlassMenu {
+            id: rowMenu
+            property int row: -1
+            actions: [{key: "finder", label: "Mostrar en el Finder"},
+                      {key: "remove", label: "Quitar de la lista", danger: true}]
+            onChosen: (k) => k === "finder" ? vl.revealSong(row) : vl.removeAt(row)
         }
 
         ListView {
@@ -135,9 +154,14 @@ ApplicationWindow {
                     id: rowMa
                     anchors.fill: parent
                     hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     z: -1
-                    onClicked: vl.select(row.index)
+                    onClicked: (ev) => {
+                        if (ev.button === Qt.RightButton) {
+                            rowMenu.row = row.index
+                            rowMenu.showAt(row, ev.x, ev.y)
+                        } else vl.select(row.index)
+                    }
                 }
             }
         }
