@@ -294,6 +294,10 @@ class Controller(QObject):
             d["bpm"] = f"{a.grid.bpm:.2f}".rstrip("0").rstrip(".")
             d["key"] = (f"{a.camelot} · {a.key}" + ("" if a.key_from_tags else " (aprox.)")
                         if a.camelot else "")
+            d["keyFromFile"] = bool(a.key_from_tags)
+            d["keyTip"] = ("Del nombre del archivo" if a.key_source == "nombre" else
+                           "De la etiqueta del archivo" if a.key_from_tags else
+                           "Detectada por VipLive: puede fallar")
             d["duration"] = fmt(a.duration)
             if a.tempo_variable:
                 lo, hi = a.tempo_range or (a.grid.bpm, a.grid.bpm)
@@ -499,6 +503,15 @@ class Controller(QObject):
                         f"rekordbox pone el «1» {beats} pulso(s) más tarde") + f" (±{ms:.0f} ms)."
             else:
                 info = f"rekordbox la analizó a {rb.bpm:.2f} BPM."
+        if a.file_bpm:
+            src = "el nombre del archivo" if a.file_bpm_source == "nombre" else "la etiqueta"
+            fb = f"{a.file_bpm:g}"
+            if a.bpm_fix == 2:
+                info += f" Tempo doblado: {src} dice {fb} BPM."
+            elif a.bpm_fix == 0.5:
+                info += f" Tempo a la mitad: {src} dice {fb} BPM."
+            elif A.octave_factor(a.auto_grid.bpm, a.file_bpm) is None:
+                info += f" Ojo: {src} dice {fb} BPM y aquí se miden {a.auto_grid.bpm:.0f}."
         return {"bpm": round(a.grid.bpm, 2), "source": a.grid.source, "options": opts,
                 "info": info}
 

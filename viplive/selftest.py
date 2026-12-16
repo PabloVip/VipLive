@@ -13,6 +13,7 @@ def run(path: str, out_dir: str) -> int:
     from . import audio as AU
     from . import export as X
     from . import models as M
+    from . import filehints as FH
     from . import separation as S
     t0 = time.time()
     step = lambda m: print(f"[{time.time() - t0:5.1f} s] {m}", flush=True)
@@ -27,7 +28,7 @@ def run(path: str, out_dir: str) -> int:
     stems = S.separate(path, mix, "htdemucs_ft")
     step("pistas: " + ", ".join(stems))
     tags = AU.read_tags(path)
-    a = A.load_or_analyze(path, mix, stems, "htdemucs_ft", tags.key)
+    a = A.load_or_analyze(path, mix, stems, "htdemucs_ft", FH.from_file(path, tags))
     step(f"análisis: {a.grid.bpm:.2f} BPM, {a.camelot}, voz {a.first_vocal_bar}-"
          f"{a.last_vocal_bar}, estribillos {a.hook_bars()[:4]}, partes {len(a.segments)}")
     t = R.Track(path, mix, stems, a, tags.title, tags.artist)
