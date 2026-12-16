@@ -209,6 +209,14 @@ def snap_bpm(period: float) -> float:
 _beat_model = None
 
 
+def _debug_exc() -> None:
+    """Con VIPLIVE_DEBUG=1 se ve por qué falla un modelo opcional (si no, se sigue sin él)."""
+    import os
+    if os.environ.get("VIPLIVE_DEBUG"):
+        import traceback
+        traceback.print_exc()
+
+
 def run_beat_this(audio: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     global _beat_model
     try:
@@ -222,6 +230,7 @@ def run_beat_this(audio: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
             beats, downs = _beat_model(audio.mean(0), SR)
         return np.asarray(beats), np.asarray(downs)
     except Exception:
+        _debug_exc()
         return None
 
 
@@ -447,6 +456,7 @@ def run_allin1(path: str, model: str) -> tuple[list[tuple[str, float, float]], n
                 if s.label not in ("start", "end")]
         return segs, np.asarray(r.downbeats, dtype=float)
     except Exception:
+        _debug_exc()
         return [], None
 
 

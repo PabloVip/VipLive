@@ -123,6 +123,14 @@ Glass {
                 visible: sheet.has
                 SubTitle { text: "Intro" }
                 SettingRow {
+                    label: "Batería en la intro"; hint: "Del arranque del tema"
+                    Segmented {
+                        model: ["No", "2.ª mitad", "Toda"]
+                        currentIndex: Math.max(0, ["none", "half", "all"].indexOf(sheet.p.intro_drums || "none"))
+                        onActivated: (i) => vl.setParam("intro_drums", ["none", "half", "all"][i])
+                    }
+                }
+                SettingRow {
                     label: "Melodía filtrada que se abre"; hint: "Empieza apagada y se abre hasta que entra la voz"
                     Toggle { checked: !!sheet.p.intro_filter; onToggled: (on) => vl.setParam("intro_filter", on) }
                 }
@@ -252,6 +260,10 @@ Glass {
                 SettingRow {
                     label: "Tonalidad en el nombre"; hint: "La detección es aproximada"
                     Toggle { checked: sheet.out.keyName; onToggled: (on) => vl.setOutput("keyName", on) }
+                }
+                SettingRow {
+                    label: "También a capela e instrumental"; hint: "La canción entera solo con la voz y sin ella"
+                    Toggle { checked: !!sheet.out.extras; onToggled: (on) => vl.setOutput("extras", on) }
                 }
                 SettingRow {
                     label: "Archivo para rekordbox"; hint: "Con los cues y la rejilla (XML)"

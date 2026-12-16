@@ -12,6 +12,11 @@ Convierte canciones en su versión **live mashup** para pinchar:
 Instala la app con `tools/install_mac_app.sh` (queda en Aplicaciones, con icono) y ábrela
 desde Launchpad o Spotlight; también vale `VipLive.command`.
 
+Para otro Mac, `tools/build_mac_dmg.sh` crea `dist/VipLive.dmg` con la app completa (no
+necesita esta carpeta ni Python). En ese Mac hace falta ffmpeg (`brew install ffmpeg`) y
+la primera canción tarda más porque se descargan los modelos. Como no está firmada con
+una cuenta de Apple, la primera vez hay que abrirla con clic derecho → Abrir.
+
 1. **Suelta canciones** (o carpetas) en la ventana o sobre el icono del Dock. Se preparan
    en cola y aparecen en la lista de la izquierda.
 2. **Elige un estilo**: Hype (por defecto), Clásico (como tus ejemplos), Estribillo,
@@ -32,7 +37,8 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 
 **Efectos** (en Ajustes, cada uno con su botón para escucharlo):
 
-- Intro: melodía filtrada que se abre hasta que entra la voz.
+- Intro: batería (en la 2.ª mitad o en toda la intro, sacada del arranque del tema) para
+  cuadrar la mezcla, y melodía filtrada que se abre hasta que entra la voz.
 - Cuando entra el tema: preparación de 1, 2 o 4 compases (redoble de caja sacado de la
   propia canción, subida de ruido, filtro que quita los graves o repetición de la voz),
   silencio en el último pulso y golpe de platillo en el «1». La voz entra siempre seca.

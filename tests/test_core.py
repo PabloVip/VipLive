@@ -267,7 +267,7 @@ def test_new_fx_shapes():
 def test_balance_lifts_quiet_parts(song):
     """La intro (solo melodía) no puede quedar mucho más baja que el tema completo."""
     t = make_track(song)
-    p = R.default_params(t, "Live Mashup (como tus ejemplos)")
+    p = R.replace(R.default_params(t, "Live Mashup (como tus ejemplos)"), intro_drums="none")
     on = R.render(t, p, master=False)
     off = R.render(t, R.replace(p, balance=False), master=False)
 
@@ -291,3 +291,54 @@ def test_instrumental_and_short_songs():
     t = make_track(synth_song(bars=3, vocal_bars=(0, 2), drums_from=1))
     r = R.render(t, R.default_params(t, "Hype (con efectos)"))
     assert r.audio.shape[1] > 0 and np.isfinite(r.audio).all()
+
+
+def test_export_extras(song, tmp_path):
+    """A capela e instrumental: la canción entera, cada uno con su parte y en el XML."""
+    from viplive import export as X
+    t = make_track(song)
+    p = R.default_params(t, "Hype (con efectos)")
+    ex = X.extras_audio(t, p)
+    mix = song[0]
+    assert ex["acapella"].shape == ex["instrumental"].shape == mix.shape
+    # la voz solo está en los compases 8-40: antes, el a capela está en silencio
+    pre = int((song[3] + 4 * 4 * song[2]) * SR)
+    assert np.abs(ex["acapella"][:, :pre]).max() < 1e-3
+    assert np.abs(ex["instrumental"][:, :pre]).max() > 0.05
+    o = X.ExportOptions(out_dir=str(tmp_path), ext=".wav", extras=True)
+    X.export(t, p, o)
+    names = sorted(f.name for f in tmp_path.iterdir())
+    assert any("(Acapella)" in n for n in names) and any("(Instrumental)" in n for n in names)
+    root = ET.parse(tmp_path / X.XML_NAME).getroot()
+    assert len(root.find("COLLECTION").findall("TRACK")) == 3
+
+
+@pytest.mark.parametrize("mode", ["half", "all"])
+def test_intro_drums(song, mode):
+    """Batería en la intro: suena donde toca, la intro no se descuadra y no hay clics."""
+    t = make_track(song)
+    p = R.replace(R.default_params(t, "Live Mashup (como tus ejemplos)"), intro_drums=mode)
+    on = R.render(t, p, master=False)
+    off = R.render(t, R.replace(p, intro_drums="none"), master=False)
+    assert [(s.kind, s.b0, s.b1) for s in on.sections] == [(s.kind, s.b0, s.b1) for s in off.sections]
+    bar = int(on.bar_len * SR)
+    low = lambda x: _rms_db(fx.lowpass(x, 120))
+    first_half = on.audio[:, bar:3 * bar]
+    second_half = on.audio[:, 5 * bar:7 * bar]
+    assert low(second_half) > low(off.audio[:, 5 * bar:7 * bar]) + 6     # se oye el bombo
+    if mode == "half":
+        assert low(first_half) < low(off.audio[:, bar:3 * bar]) + 1       # aún sin batería
+    else:
+        assert low(first_half) > low(off.audio[:, bar:3 * bar]) + 6
+    # la batería se va justo cuando entra la voz
+    ac = next(s for s in on.sections if s.kind == R.ACAPELLA)
+    o = int(ac.out_start * SR)
+    assert low(on.audio[:, o + 2048:o + bar]) < low(on.audio[:, o - bar:o - 2048]) - 6
+    # sin clics en las vueltas del bucle ni al irse la batería
+    from scipy.signal import butter, sosfilt
+    e = np.abs(sosfilt(butter(4, 6000, "highpass", fs=SR, output="sos"), on.audio.mean(0)))
+    for k in range(5, 9):                 # vueltas del bucle (hay batería) y entrada de la voz
+        j = k * bar
+        near = e[j - 300:j + 300].max()
+        ctx = np.percentile(e[max(j - SR, 0):j + SR], 99.5) + 1e-6
+        assert near / ctx < 2.5, f"clic en el compás {k} ({near / ctx:.1f}×)"
