@@ -370,3 +370,19 @@ def test_extended(song, tmp_path):
     assert [(s.kind, s.b0, s.b1) for s in r0.sections] == [(R.FULL, 0, len(t.analysis.bar_times) - 1)]
     out = X.export(t, p, X.ExportOptions(out_dir=str(tmp_path), ext=".wav", write_xml=False))
     assert "(Extended)" in out.name
+
+
+def test_extended_keeps_original_intro_and_also_export(song, tmp_path):
+    """Si antes de la voz ya hay 8 compases con batería, el extended deja la intro del
+    original; y «También la versión Extended» exporta las dos a la vez."""
+    from viplive import export as X
+    t = make_track(song)
+    p = R.replace(R.default_params(t, "Extended"), start_bar=24)   # batería desde el 12
+    secs, _ = R.make_sections(t, p)
+    assert (secs[0].kind, secs[0].b0, secs[0].b1, secs[0].stems) == (R.BEAT_INTRO, 16, 24, ("mix",))
+    live = R.default_params(t, "Live Mashup (como tus ejemplos)")
+    X.export(t, live, X.ExportOptions(out_dir=str(tmp_path), ext=".wav", write_xml=False,
+                                      also_extended=True))
+    names = sorted(f.name for f in tmp_path.iterdir())
+    assert len(names) == 2 and any("(Extended)" in n for n in names) \
+        and any("(Live Mashup)" in n for n in names)

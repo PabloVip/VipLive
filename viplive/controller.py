@@ -155,6 +155,7 @@ class Controller(QObject):
         self.key_name = st.value("key_name", "false") == "true"
         self.xml = st.value("xml", "true") == "true"
         self.extras = st.value("extras", "false") == "true"
+        self.also_ext = st.value("also_extended", "false") == "true"
 
         self.player = QMediaPlayer()
         self.audio_out = QAudioOutput()
@@ -237,6 +238,7 @@ class Controller(QObject):
         st.setValue("key_name", "true" if self.key_name else "false")
         st.setValue("xml", "true" if self.xml else "false")
         st.setValue("extras", "true" if self.extras else "false")
+        st.setValue("also_extended", "true" if self.also_ext else "false")
 
     # ------------------------------------------------------------------ propiedades
     def _cur_item(self) -> Item | None:
@@ -391,7 +393,7 @@ class Controller(QObject):
                 "fmt": self.fmt_i, "formats": [f[1] for f in FORMATS],
                 "lufs": self.lufs_i, "lufsOptions": [l[1] for l in LUFS],
                 "bpmName": self.bpm_name, "keyName": self.key_name, "xml": self.xml,
-                "extras": self.extras}
+                "extras": self.extras, "alsoExt": self.also_ext}
 
     @Property(bool, notify=busyChanged)
     def busy(self):
@@ -886,6 +888,8 @@ class Controller(QObject):
             self.xml = bool(value)
         elif key == "extras":
             self.extras = bool(value)
+        elif key == "alsoExt":
+            self.also_ext = bool(value)
         self.outputChanged.emit()
 
     @Slot()
@@ -896,7 +900,8 @@ class Controller(QObject):
     def _opts(self) -> X.ExportOptions:
         return X.ExportOptions(out_dir=self.out_dir, ext=FORMATS[self.fmt_i][0],
                                bpm_in_name=self.bpm_name, key_in_name=self.key_name,
-                               write_xml=self.xml, extras=self.extras)
+                               write_xml=self.xml, extras=self.extras,
+                               also_extended=self.also_ext)
 
     def _queue_export(self, jobs):
         if self.busy or not jobs:
