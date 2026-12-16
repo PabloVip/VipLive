@@ -1,0 +1,44 @@
+# Pruebas con audio sintético en cada push y PR.
+# Las pruebas no cargan modelos (torch, demucs, beat_this, allin1_mlx se importan solo
+# al analizar una canción real), así que basta Linux con numpy/scipy/librosa/pyloudnorm
+# y ffmpeg. Las versiones salen de requirements.txt para no desincronizarse.
+name: Pruebas
+
+on:
+  push:
+  pull_request:
+
+# Si llega otro push a la misma rama, se cancela la ejecución anterior.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Instalar ffmpeg
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg
+
+      - name: Instalar dependencias (solo las que usan las pruebas)
+        run: |
+          grep -E '^(numpy|scipy|librosa|pyloudnorm|soundfile)==' requirements.txt > ci-requirements.txt
+          cat ci-requirements.txt
+          python -m pip install -r ci-requirements.txt pytest
+
+      - name: Pruebas
+        run: python -m pytest -q tests
