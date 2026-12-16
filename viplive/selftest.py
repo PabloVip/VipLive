@@ -12,9 +12,15 @@ def run(path: str, out_dir: str) -> int:
     from . import arrange as R
     from . import audio as AU
     from . import export as X
+    from . import models as M
     from . import separation as S
     t0 = time.time()
     step = lambda m: print(f"[{time.time() - t0:5.1f} s] {m}", flush=True)
+    need = M.missing(M.files("htdemucs_ft"))
+    if need:
+        step(f"faltan {len(need)} archivos de modelos (~{M.total_mb(need)} MB)")
+        failed = M.download(need, lambda m, f: step(m))
+        step("modelos listos" + (f" (sin {len(failed)} opcionales)" if failed else ""))
     beats = A.run_beat_this(mix := AU.decode(path))
     print("beat_this:", "bien" if beats is not None else "FALLA", flush=True)
     step(f"audio: {mix.shape[1] / AU.SR:.0f} s")

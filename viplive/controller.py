@@ -24,6 +24,7 @@ from . import audio as AU
 from . import covers
 from . import export as X
 from . import waveitem
+from .models import DOWNLOAD_PREFIX
 from .workers import (AnalyzeWorker, ExportWorker, Item, RenderWorker, TrackCache, band_peaks, fmt,
                       resolve_params, snap_to_kick)
 
@@ -87,6 +88,8 @@ class SongModel(QAbstractListModel):
                 if it.out_file and os.path.exists(it.out_file) else ""
         if r == "subtitle":
             if it.status == "analizando":
+                if it.message.startswith(DOWNLOAD_PREFIX):     # la fila es estrecha
+                    return f"Descargando · {int(it.progress * 100)} %"
                 return it.message or "Analizando…"
             if it.status == "pendiente":
                 return "En cola"
@@ -284,6 +287,7 @@ class Controller(QObject):
         d = {"status": it.status, "title": it.title or Path(it.path).stem,
              "artist": it.artist, "cover": f"image://cover/{covers.cover_id(it.path)}",
              "message": it.message, "progress": float(it.progress),
+             "downloading": it.status == "analizando" and it.message.startswith(DOWNLOAD_PREFIX),
              "palette": covers.palette(it.path), "warnings": []}
         a = it.analysis
         if a:
@@ -647,6 +651,7 @@ class Controller(QObject):
         self.analyzer.progress.connect(self._an_progress)
         self.analyzer.done.connect(self._an_done)
         self.analyzer.failed.connect(self._an_failed)
+        self.analyzer.notice.connect(self.toast)
         self.analyzer.finished.connect(self._next_analysis)
         self.analyzer.start()
 
@@ -675,6 +680,18 @@ class Controller(QObject):
         self.countChanged.emit()
         if r == self.idx:
             self._open(it)
+
+    @Slot()
+    def retryCurrent(self):
+        """Vuelve a poner en cola la canción que falló (p. ej. sin internet)."""
+        it = self._cur_item()
+        if not it or it.status != "error":
+            return
+        it.status, it.message, it.progress = "pendiente", "", 0.0
+        self.model.changed(self.idx)
+        self.curChanged.emit()
+        self.pending.append(it.path)
+        self._next_analysis()
 
     def _an_failed(self, path, msg):
         r = self._row(path)

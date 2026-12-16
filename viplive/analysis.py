@@ -222,9 +222,12 @@ def run_beat_this(audio: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     try:
         import torch
         from beat_this.inference import Audio2Beats
+
+        from .models import beat_this_checkpoint
         if _beat_model is None:
             dev = "mps" if torch.backends.mps.is_available() else "cpu"
-            _beat_model = Audio2Beats(checkpoint_path="final0", device=dev, dbn=False)
+            _beat_model = Audio2Beats(checkpoint_path=beat_this_checkpoint("final0"), device=dev,
+                                      dbn=False)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             beats, downs = _beat_model(audio.mean(0), SR)

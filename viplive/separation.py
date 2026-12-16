@@ -32,6 +32,10 @@ def cache_dir(path: str, model: str) -> Path:
     return CACHE_DIR / file_key(path, model)
 
 
+def has_stems(cdir: Path) -> bool:
+    return all((cdir / f"{s}.flac").exists() for s in STEMS)
+
+
 def _device() -> str:
     import torch
     if torch.backends.mps.is_available():
@@ -50,7 +54,7 @@ def separate(path: str, audio: np.ndarray, model_name: str = "htdemucs_ft",
 
     progress = progress or (lambda m, p: None)
     cdir = cache_dir(path, model_name)
-    if all((cdir / f"{s}.flac").exists() for s in STEMS):
+    if has_stems(cdir):
         progress("Pistas en caché", 1.0)
         (cdir / "last_used").touch()
         out = {}
@@ -64,9 +68,11 @@ def separate(path: str, audio: np.ndarray, model_name: str = "htdemucs_ft",
     from demucs import apply as dapply
     from demucs.pretrained import get_model
 
-    progress("Cargando el modelo de separación (la primera vez se descarga)…", 0.0)
+    progress("Cargando el modelo de separación…", 0.0)
     if model_name not in _models:
-        m = get_model(model_name)
+        from . import models as M
+        # desde la caché local, sin red; si falta algo, Demucs lo descarga a su manera
+        m = M.load_demucs(model_name) or get_model(model_name)
         m.eval()
         _models[model_name] = m
     model = _models[model_name]

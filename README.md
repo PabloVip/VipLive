@@ -14,7 +14,8 @@ desde Launchpad o Spotlight; también vale `VipLive.command`.
 
 Para otro Mac, `tools/build_mac_dmg.sh` crea `dist/VipLive.dmg` con la app completa (no
 necesita esta carpeta ni Python). En ese Mac hace falta ffmpeg (`brew install ffmpeg`) y
-la primera canción tarda más porque se descargan los modelos. Como no está firmada con
+la primera canción tarda más porque se descargan los modelos (unos 430 MB, con su
+porcentaje en la lista; si no hay internet lo dice y se puede reintentar). Como no está firmada con
 una cuenta de Apple, la primera vez hay que abrirla con clic derecho → Abrir.
 
 1. **Suelta canciones** (o carpetas) en la ventana o sobre el icono del Dock. Se preparan
@@ -107,6 +108,9 @@ VipLive es propio.
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m pytest tests   # pruebas con audio sintético
 ```
-Necesita `ffmpeg` (`brew install ffmpeg`). La primera vez se descargan los modelos (~500 MB).
+Necesita `ffmpeg` (`brew install ffmpeg`). La primera vez se descargan los modelos (~430 MB,
+ver `viplive/models.py`): Demucs htdemucs_ft de Hugging Face (`~/.cache/huggingface`),
+beat_this en `~/.cache/torch/hub/checkpoints` y All-In-One en `~/.cache/all-in-one-mlx`.
+Después todo funciona sin conexión.
 Las pistas separadas se guardan en `~/Library/Caches/VipLive` (máximo 8 GB; se borran
 solas las menos usadas).

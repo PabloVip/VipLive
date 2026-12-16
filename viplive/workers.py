@@ -14,6 +14,7 @@ from . import analysis as A
 from . import arrange as R
 from . import audio as AU
 from . import export as X
+from . import models as M
 from . import separation as S
 
 
@@ -105,15 +106,32 @@ class AnalyzeWorker(QThread):
     progress = Signal(str, str, float)       # ruta, mensaje, fracción
     done = Signal(str, object)               # ruta, análisis
     failed = Signal(str, str)
+    notice = Signal(str)                     # aviso suelto (p. ej. «se descargan los modelos»)
 
     def __init__(self, paths: list[str], model: str):
         super().__init__()
         self.paths, self.model = paths, model
+        self.warned = False
+
+    def get_models(self, p: str, cb) -> None:
+        """La primera vez faltan los modelos de IA: se descargan aquí, con su porcentaje
+        en la barra de la canción, antes de separar y analizar."""
+        cdir = S.cache_dir(p, self.model)
+        need = M.missing(M.files(self.model, separation=not S.has_stems(cdir),
+                                 analysis=not (cdir / "analysis.json").exists()))
+        if not need:
+            return
+        if not self.warned:
+            self.warned = True
+            self.notice.emit(f"Primera vez: descargando los modelos de IA (unos "
+                             f"{M.total_mb(need)} MB). Solo hace falta una vez")
+        M.download(need, cb)
 
     def run(self):
         for p in self.paths:
             try:
                 cb = lambda m, f, p=p: self.progress.emit(p, m, f)
+                self.get_models(p, cb)
                 cb("Leyendo el audio…", 0.0)
                 mix = AU.decode(p)
                 tags = AU.read_tags(p)
