@@ -197,9 +197,13 @@ class Controller(QObject):
                         if a.camelot else "")
             d["duration"] = fmt(a.duration)
             if a.tempo_variable:
-                rng = (f" ({a.tempo_range[0]:.0f}–{a.tempo_range[1]:.0f} BPM)"
-                       if a.tempo_range else "")
-                d["warnings"].append(f"El tempo cambia a lo largo de la canción{rng}")
+                lo, hi = a.tempo_range or (a.grid.bpm, a.grid.bpm)
+                if round(hi) - round(lo) >= 1:
+                    d["warnings"].append(
+                        f"El tempo cambia a lo largo de la canción ({lo:.0f}–{hi:.0f} BPM)")
+                else:
+                    d["warnings"].append("El ritmo se desvía un poco en algunas partes: "
+                                         "escucha que los cortes cuadren")
         if self.result and self.result.warnings:
             d["warnings"] += self.result.warnings
         d["preset"] = it.preset or self.default_preset
