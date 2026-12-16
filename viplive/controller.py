@@ -177,6 +177,7 @@ class Controller(QObject):
         self.also_ext = st.value("also_extended", "false") == "true"
 
         self._orig_on = False          # A/B: escuchando la canción original
+        self._ab_anchor = None         # (tiempo en la versión, tiempo en el original) al saltar
         self._orig = {}                # ruta -> (bandas, envolvente, wav) del original
         self._ver = None               # (bandas, envolvente, wav) de la versión
         self.player = QMediaPlayer()
@@ -388,15 +389,25 @@ class Controller(QObject):
         return min(t, self.track.mix.shape[1] / AU.SR)
 
     def _s2v(self, t: float) -> float:
-        return self._s2v_with(self.result, t)
+        return self._s2v_with(self.result, t, self._ab_hint(t))
+
+    def _ab_hint(self, t: float) -> float | None:
+        """Dónde «debería» caer en la versión: el punto del que se saltó al original más
+        lo que se ha avanzado desde entonces."""
+        if self._ab_anchor is None:
+            return None
+        v0, s0 = self._ab_anchor
+        return v0 + (t - s0)
 
     @staticmethod
-    def _s2v_with(r: R.Result, t: float) -> float:
-        """Tiempo en el original -> el mismo momento en la versión (o el más cercano)."""
+    def _s2v_with(r: R.Result, t: float, hint: float | None = None) -> float:
+        """Tiempo en el original -> el mismo momento en la versión (o el más cercano).
+        Un mismo trozo del original puede sonar varias veces (la intro reutiliza
+        compases de la parte cantada): se elige el más cercano a `hint`."""
         secs = r.sections
-        for s in secs:
-            if s.src_start <= t < s.src_end:
-                return s.out_start + (t - s.src_start)
+        cands = [s.out_start + (t - s.src_start) for s in secs if s.src_start <= t < s.src_end]
+        if cands:
+            return min(cands, key=lambda v: abs(v - hint)) if hint is not None else cands[0]
         if not secs:
             return 0.0
         s = min(secs, key=lambda s: min(abs(t - s.src_start), abs(t - s.src_end)))
@@ -464,7 +475,8 @@ class Controller(QObject):
                 self._orig[it.path] = (band_peaks(mix), _envelope(mix), str(f))
             bands, env, wav = self._orig[it.path]
             self._orig_on = True
-            self._load_audio(bands, env, wav, self._v2s(pos))
+            self._ab_anchor = (pos, self._v2s(pos))
+            self._load_audio(bands, env, wav, self._ab_anchor[1])
         else:
             self._orig_on = False
             self._load_audio(*self._ver, self._s2v(pos))
@@ -916,7 +928,7 @@ class Controller(QObject):
         was = self.playing
         pos = self._pos_ms()
         if self._orig_on and self.result is not None:   # se estaba escuchando el original
-            pos = int(1000 * self._s2v_with(r, pos / 1000))
+            pos = int(1000 * self._s2v_with(r, pos / 1000, self._ab_hint(pos / 1000)))
             self._orig_on = False
         self.result = r
         self._set_wave(bands)
