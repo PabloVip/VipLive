@@ -123,7 +123,7 @@ Glass {
                 visible: sheet.has
                 SubTitle { text: "Intro" }
                 SettingRow {
-                    label: "Batería en la intro"; hint: "Para cuadrar la mezcla: sale del arranque del tema"
+                    label: "Batería en la intro"; hint: "Del arranque del tema"
                     Segmented {
                         model: ["No", "2.ª mitad", "Toda"]
                         currentIndex: Math.max(0, ["none", "half", "all"].indexOf(sheet.p.intro_drums || "none"))
