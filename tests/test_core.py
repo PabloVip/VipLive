@@ -280,3 +280,14 @@ def test_balance_lifts_quiet_parts(song):
     assert AU.lufs(part(on, R.INTRO)) >= full - 5.5
     # el tema completo no se toca
     assert abs(AU.lufs(part(off, R.FULL)) - full) < 0.1
+
+
+def test_instrumental_and_short_songs():
+    """Un instrumental avisa de que no hay voz; una canción corta no rompe el montaje."""
+    t = make_track(synth_song(vocal_bars=(0, 0)))
+    assert not t.analysis.has_vocals
+    r = R.render(t, R.default_params(t, "Live Mashup (como tus ejemplos)"))
+    assert any("voz" in w for w in r.warnings)
+    t = make_track(synth_song(bars=3, vocal_bars=(0, 2), drums_from=1))
+    r = R.render(t, R.default_params(t, "Hype (con efectos)"))
+    assert r.audio.shape[1] > 0 and np.isfinite(r.audio).all()

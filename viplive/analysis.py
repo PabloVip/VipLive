@@ -103,6 +103,11 @@ class Analysis:
         self.first_vocal_bar = has[0] if has else 0
         self.last_vocal_bar = has[-1] if has else len(frac) - 1
 
+    @property
+    def has_vocals(self) -> bool:
+        """Hay voz en al menos 4 compases (si no, es un instrumental)."""
+        return sum(f > 0.15 for f in self.vocal_frac) >= 4
+
     def bar_at(self, t: float) -> int:
         """Índice del compás más cercano a un tiempo."""
         return int(np.argmin(np.abs(np.array(self.bar_times) - t)))

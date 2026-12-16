@@ -625,9 +625,14 @@ class Controller(QObject):
         self.gen += 1
         w = RenderWorker(self.gen, self.track, it.params)
         w.done.connect(self._rendered)
+        w.failed.connect(self._render_failed)
         self.renderers.add(w)
         w.finished.connect(lambda w=w: self.renderers.discard(w))
         w.start()
+
+    def _render_failed(self, gen, msg):
+        if gen == self.gen:
+            self.toast.emit(f"No se pudo montar la versión: {msg}")
 
     def _rendered(self, gen, r: R.Result, bands):
         if gen != self.gen:

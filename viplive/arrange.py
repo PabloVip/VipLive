@@ -163,6 +163,9 @@ def make_sections(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
     a = t.analysis
     nb = len(a.bar_times) - 1
     warn = []
+    if not a.has_vocals and (p.acapella_bars or p.outro_bars):
+        warn.append("No encuentro voz en esta canción: las partes a capela pueden quedar "
+                    "vacías. Prueba con un estilo sin a capela o con otra versión.")
     eb = int(np.clip(p.end_bar, 1, nb))
     sb = int(np.clip(_vocal_start_bar(a, p), 0, eb - 1))
     if p.vocal_start == "hook" and not [h for h in a.hook_bars() if h < p.end_bar - 4]:
@@ -190,7 +193,7 @@ def make_sections(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
         if own:
             secs.append(Section(INTRO, sb - m, sb, ("other",), note="intro original"))
         else:
-            loop = max(1, min(m, max(drop - sb, 4), 8))
+            loop = max(1, min(m, max(drop - sb, 4), 8, nb - sb))
             done = 0
             while done < m:
                 n = min(loop, m - done)
