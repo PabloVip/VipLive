@@ -165,6 +165,7 @@ def find_grid(audio_path: str, duration: float) -> RbGrid | None:
 CUE_COLORS = {  # colores de hot cue de rekordbox
     "intro": (40, 226, 20), "acapella": (180, 50, 255), "full": (48, 90, 255),
     "outro": (255, 18, 123), "tail": (255, 18, 123),
+    "beat_intro": (40, 226, 20), "beat_outro": (255, 140, 0),
 }
 
 

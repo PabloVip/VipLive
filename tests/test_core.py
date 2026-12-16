@@ -342,3 +342,31 @@ def test_intro_drums(song, mode):
         near = e[j - 300:j + 300].max()
         ctx = np.percentile(e[max(j - SR, 0):j + SR], 99.5) + 1e-6
         assert near / ctx < 2.5, f"clic en el compás {k} ({near / ctx:.1f}×)"
+
+
+def test_extended(song, tmp_path):
+    """Extended: intro con el ritmo del tema (1.er compás solo batería), la canción desde
+    que canta y final instrumental; sin voz fuera de la canción y con « (Extended)»."""
+    from viplive import export as X
+    t = make_track(song)
+    p = R.default_params(t, "Extended")
+    r = R.render(t, p, master=False)
+    kinds = [s.kind for s in r.sections]
+    assert kinds[0] == R.BEAT_INTRO and R.FULL in kinds and kinds[-1] == R.BEAT_OUTRO
+    assert r.sections[0].stems == ("drums",) and r.sections[0].b1 - r.sections[0].b0 == 1
+    intro = [s for s in r.sections if s.kind == R.BEAT_INTRO]
+    outro = [s for s in r.sections if s.kind == R.BEAT_OUTRO]
+    full = next(s for s in r.sections if s.kind == R.FULL)
+    assert sum(s.b1 - s.b0 for s in intro) == 8 and sum(s.b1 - s.b0 for s in outro) == 8
+    assert full.b0 == p.start_bar and full.b1 == p.end_bar
+    assert all("vocals" not in s.stems for s in intro + outro)
+    # la batería del ritmo suena en la intro (la de la canción no empieza hasta el compás 12)
+    bar = int(r.bar_len * SR)
+    assert _rms_db(fx.lowpass(r.audio[:, 2 * bar:6 * bar], 120)) > -40
+    # acaba apagándose, sin cortar en seco
+    assert np.abs(r.audio[:, -64:]).max() < 0.02
+    # con 0 compases se quedan la intro y el final originales
+    r0 = R.render(t, R.replace(p, intro_bars=0, outro_bars=0), master=False)
+    assert [(s.kind, s.b0, s.b1) for s in r0.sections] == [(R.FULL, 0, len(t.analysis.bar_times) - 1)]
+    out = X.export(t, p, X.ExportOptions(out_dir=str(tmp_path), ext=".wav", write_xml=False))
+    assert "(Extended)" in out.name
