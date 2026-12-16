@@ -17,7 +17,9 @@ ApplicationWindow {
     readonly property var cur: vl.cur
     readonly property bool hasSong: cur.status !== "none"
     readonly property bool ready: cur.status === "lista" || cur.status === "exportada"
-    readonly property real side: 300
+    readonly property real side: Math.round(Math.max(240, Math.min(300, width * 0.23)))
+    readonly property bool compact: height < 820       // ventana baja: todo más apretado
+    readonly property real coverSize: compact ? 112 : 148
     readonly property real gap: 28
 
     function toast(msg) { toastText.text = msg; toastBox.shown = true; toastTimer.restart() }
@@ -237,8 +239,8 @@ ApplicationWindow {
         id: hero
         visible: win.hasSong
         anchors.left: mainArea.left; anchors.right: mainArea.right
-        anchors.top: parent.top; anchors.topMargin: 44
-        height: 148
+        anchors.top: parent.top; anchors.topMargin: win.compact ? 34 : 44
+        height: win.coverSize
 
         RectangularShadow {
             anchors.fill: bigCover
@@ -246,7 +248,7 @@ ApplicationWindow {
         }
         RoundImage {
             id: bigCover
-            width: 148; height: 148; radius: 20
+            width: win.coverSize; height: win.coverSize; radius: win.compact ? 16 : 20
             source: win.cur.cover || ""
             sourceSize: Qt.size(296, 296)
         }
@@ -258,7 +260,7 @@ ApplicationWindow {
             Text {
                 width: parent.width
                 text: win.cur.title || ""
-                color: "white"; font.pixelSize: 32; font.weight: Font.Bold
+                color: "white"; font.pixelSize: win.compact ? 26 : 32; font.weight: Font.Bold
                 elide: Text.ElideRight
             }
             Text {
@@ -274,7 +276,7 @@ ApplicationWindow {
                 visible: win.ready
                 Chip { text: (win.cur.bpm || "") + " BPM" }
                 Chip { text: win.cur.key || ""; visible: !!win.cur.key }
-                Chip { text: vl.duration > 0 ? "Live: " + Math.floor(vl.duration / 60) + ":" + ("0" + Math.floor(vl.duration % 60)).slice(-2) : (win.cur.duration || "") }
+                Chip { text: vl.duration > 0 ? (win.cur.kind === "extended" ? "Extended: " : "Live: ") + Math.floor(vl.duration / 60) + ":" + ("0" + Math.floor(vl.duration % 60)).slice(-2) : (win.cur.duration || "") }
             }
             Repeater {
                 model: win.cur.warnings || []
@@ -303,13 +305,30 @@ ApplicationWindow {
         enabled: win.ready
         opacity: win.ready ? 1 : 0.45
         anchors.left: mainArea.left; anchors.right: mainArea.right
-        anchors.top: hero.bottom; anchors.topMargin: 26
-        height: 108
+        anchors.top: hero.bottom; anchors.topMargin: win.compact ? 18 : 26
+        readonly property bool ext: win.cur.kind === "extended"
+        readonly property var livePresets: vl.presets.filter(p => p.kind === "live")
+        // tarjetas compactas (solo icono y nombre) si no caben bien con la descripción
+        readonly property bool slim: win.compact || (width - 40) / Math.max(livePresets.length, 1) < 165
+        height: ext ? styleHead.height : styleHead.height + 12 + (slim ? 46 : 76)
+        Behavior on height { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
         Row {
             id: styleHead
             spacing: 10
-            Text { text: "Estilo"; color: "white"; font.pixelSize: 15; font.weight: Font.Bold; anchors.verticalCenter: parent.verticalCenter }
+            Segmented {
+                anchors.verticalCenter: parent.verticalCenter
+                model: ["Live Mashup", "Extended"]
+                itemHeight: 30; fontSize: 13
+                currentIndex: styles.ext ? 1 : 0
+                onActivated: (i) => vl.setKind(i === 1 ? "extended" : "live")
+            }
+            Text {
+                visible: styles.ext
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Intro y final instrumentales para mezclar"
+                color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
+            }
             Rectangle {
                 visible: !!win.cur.custom
                 anchors.verticalCenter: parent.verticalCenter
@@ -336,18 +355,21 @@ ApplicationWindow {
 
         Row {
             id: cards
+            visible: !styles.ext
+            opacity: styles.ext ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: 140 } }
             anchors.top: styleHead.bottom; anchors.topMargin: 12
             width: parent.width
             spacing: 10
             Repeater {
-                model: vl.presets
+                model: styles.livePresets
                 Rectangle {
                     id: card
                     required property var modelData
                     readonly property bool on: win.cur.preset === modelData.name
-                    width: (cards.width - 4 * cards.spacing) / 5
-                    height: 76
-                    radius: 18
+                    width: (cards.width - (styles.livePresets.length - 1) * cards.spacing) / Math.max(styles.livePresets.length, 1)
+                    height: styles.slim ? 46 : 76
+                    radius: styles.slim ? 14 : 18
                     color: on ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, cardMa.containsMouse ? 0.12 : 0.07)
                     border.width: on ? 1.5 : 1
                     border.color: on ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(1, 1, 1, 0.12)
@@ -361,14 +383,20 @@ ApplicationWindow {
                             GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, 0.0) }
                         }
                     }
-                    Icon { x: 14; y: 13; name: card.modelData.icon; size: 18; color: card.on ? "white" : Qt.rgba(1, 1, 1, 0.8) }
+                    Icon {
+                        x: 14; y: styles.slim ? (parent.height - height) / 2 : 13
+                        name: card.modelData.icon; size: styles.slim ? 16 : 18
+                        color: card.on ? "white" : Qt.rgba(1, 1, 1, 0.8)
+                    }
                     Column {
-                        x: 14; y: 36; width: parent.width - 28
+                        x: styles.slim ? 40 : 14; width: parent.width - x - 12
+                        y: styles.slim ? (parent.height - height) / 2 : 36
                         spacing: 1
                         Text { width: parent.width; text: card.modelData.label; color: "white"; font.pixelSize: 14; font.weight: Font.Bold; elide: Text.ElideRight }
-                        Text { width: parent.width; text: card.modelData.desc; color: Qt.rgba(1, 1, 1, 0.58); font.pixelSize: 11; elide: Text.ElideRight }
+                        Text { id: descTxt; visible: !styles.slim; width: parent.width; text: card.modelData.desc; color: Qt.rgba(1, 1, 1, 0.62); font.pixelSize: 11; elide: Text.ElideRight }
                     }
                     MouseArea { id: cardMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: vl.setPreset(card.modelData.name) }
+                    ToolTipLite { text: card.modelData.desc; show: cardMa.containsMouse && (styles.slim || descTxt.truncated) }
                 }
             }
         }
@@ -380,7 +408,7 @@ ApplicationWindow {
         backdrop: backdrop
         visible: win.hasSong
         anchors.left: mainArea.left; anchors.right: mainArea.right
-        anchors.top: styles.bottom; anchors.topMargin: 16
+        anchors.top: styles.bottom; anchors.topMargin: win.compact ? 12 : 16
         anchors.bottom: exportBar.top; anchors.bottomMargin: 16
         radius: 28
 
@@ -410,7 +438,7 @@ ApplicationWindow {
                 width: parent.width; horizontalAlignment: Text.AlignHCenter
                 text: win.cur.status === "error" ? "No se pudo procesar esta canción"
                     : win.cur.status === "pendiente" ? "En cola…"
-                    : win.ready ? "Montando la versión live…"
+                    : win.ready ? (win.cur.kind === "extended" ? "Montando la versión extended…" : "Montando la versión live…")
                     : (win.cur.message || "Preparando…")
                 color: "white"; font.pixelSize: 16; font.weight: Font.DemiBold
             }

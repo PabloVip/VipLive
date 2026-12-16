@@ -31,10 +31,10 @@ AUDIO_EXT = {".mp3", ".wav", ".aiff", ".aif", ".flac", ".m4a", ".aac", ".ogg", "
 MODEL = "htdemucs_ft"
 
 PRESET_UI = [
-    ("Hype (con efectos)", "Hype", "Intro filtrada, redoble y golpe", "bolt"),
+    ("Hype (con efectos)", "Hype", "Filtro, redoble y golpe", "bolt"),
     ("Live Mashup (como tus ejemplos)", "Clásico", "Como tus live mashups", "wave"),
     ("Extended", "Extended", "Intro y final con ritmo para mezclar", "music"),
-    ("Live Mashup desde el estribillo", "Estribillo", "Empieza y acaba en el estribillo",
+    ("Live Mashup desde el estribillo", "Estribillo", "Entra y acaba en el estribillo",
      "star"),
     ("Solo final a capela", "Solo final", "El tema y un final a capela", "end"),
     ("Solo entrada a capela", "Solo entrada", "Entrada a capela y el tema", "start"),
@@ -143,6 +143,9 @@ class Controller(QObject):
         self.default_preset = str(st.value("preset_name", PRESET_UI[0][0]))
         if self.default_preset not in R.PRESETS:
             self.default_preset = PRESET_UI[0][0]
+        self.last_live = str(st.value("live_preset", PRESET_UI[0][0]))
+        if R.PRESETS.get(self.last_live, {}).get("kind", "live") != "live":
+            self.last_live = PRESET_UI[0][0]
         self.out_dir = str(st.value("out_dir", str(Path.home() / "Music" / "VipLive")))
         if self.out_dir.startswith(("/private/tmp", "/tmp", "/var/folders")) or not self.out_dir:
             self.out_dir = str(Path.home() / "Music" / "VipLive")   # nunca una carpeta temporal
@@ -226,6 +229,7 @@ class Controller(QObject):
     def save_settings(self):
         st = self.st
         st.setValue("preset_name", self.default_preset)
+        st.setValue("live_preset", self.last_live)
         st.setValue("out_dir", self.out_dir)
         st.setValue("fmt", self.fmt_i)
         st.setValue("lufs_i", self.lufs_i)
@@ -277,11 +281,13 @@ class Controller(QObject):
             d["warnings"] += self.result.warnings
         d["preset"] = it.preset or self.default_preset
         d["custom"] = it.custom
+        d["kind"] = R.PRESETS.get(d["preset"], {}).get("kind", "live")
         return d
 
     @Property("QVariantList", constant=True)
     def presets(self):
-        return [{"name": n, "label": l, "desc": d, "icon": i} for n, l, d, i in PRESET_UI]
+        return [{"name": n, "label": l, "desc": d, "icon": i,
+                 "kind": R.PRESETS[n].get("kind", "live")} for n, l, d, i in PRESET_UI]
 
     @Property("QVariantMap", constant=True)
     def choices(self):
@@ -575,9 +581,19 @@ class Controller(QObject):
         self._start_render()
 
     @Slot(str)
+    def setKind(self, kind: str):
+        """Live Mashup o Extended: al volver a live se recupera el último estilo live."""
+        if kind == "extended":
+            self.setPreset("Extended")
+        else:
+            self.setPreset(self.last_live)
+
+    @Slot(str)
     def setPreset(self, name: str):
         it = self._cur_item()
         self.default_preset = name
+        if R.PRESETS.get(name, {}).get("kind", "live") == "live":
+            self.last_live = name
         if not it or not self.track:
             self.curChanged.emit()
             return
