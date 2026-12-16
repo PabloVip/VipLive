@@ -33,16 +33,17 @@ MODEL = "htdemucs_ft"
 PRESET_UI = [
     ("Hype (con efectos)", "Hype", "Intro filtrada, redoble y golpe", "bolt"),
     ("Live Mashup (como tus ejemplos)", "Clásico", "Como tus live mashups", "wave"),
+    ("Extended", "Extended", "Intro y final con ritmo para mezclar", "music"),
     ("Live Mashup desde el estribillo", "Estribillo", "Empieza y acaba en el estribillo",
      "star"),
     ("Solo final a capela", "Solo final", "El tema y un final a capela", "end"),
     ("Solo entrada a capela", "Solo entrada", "Entrada a capela y el tema", "start"),
 ]
-SECTION_COLORS = {R.INTRO: "#4aa8ff", R.ACAPELLA: "#c084fc", R.FULL: "#e5e7eb",
+SECTION_COLORS = {R.BEAT_INTRO: "#34d1bf", R.BEAT_OUTRO: "#f5a524", R.INTRO: "#4aa8ff", R.ACAPELLA: "#c084fc", R.FULL: "#e5e7eb",
                   R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae"}
-SECTION_SHORT = {R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema", R.OUTRO: "Final",
+SECTION_SHORT = {R.BEAT_INTRO: "Intro", R.BEAT_OUTRO: "Final", R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema", R.OUTRO: "Final",
                  R.TAIL: "Cola"}
-CUE_COLORS = {"intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b"}
+CUE_COLORS = {"beat_intro": "#28e214", "beat_outro": "#ff8c00", "intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b"}
 FORMATS = [(".mp3", "MP3"), (".wav", "WAV"), (".aiff", "AIFF"), (".flac", "FLAC")]
 LUFS = [(None, "Original"), (-9.0, "−9 LUFS"), (-11.0, "−11"), (-14.0, "−14")]
 SESSION = Path(os.environ.get("VIPLIVE_SESSION") or
@@ -779,9 +780,12 @@ class Controller(QObject):
         elif where == "intro":
             self.seek(0)
         else:
-            out = next((s for s in secs if s.kind == R.OUTRO), None)
-            if out:
-                self.seek(max(out.out_start + out.length - 3 * bar, 0))
+            outs = [s for s in secs if s.kind in (R.OUTRO, R.BEAT_OUTRO)]
+            if outs:
+                # 3 compases antes de que acabe; en el extended, donde se va la voz
+                t = outs[0].out_start - 2 * bar if outs[0].kind == R.BEAT_OUTRO else \
+                    outs[-1].out_start + outs[-1].length - 3 * bar
+                self.seek(max(t, 0))
 
     # ------------------------------------------------------------------ ritmo
     def _apply_analysis(self, a: A.Analysis):
@@ -883,7 +887,10 @@ class Controller(QObject):
             return
         o = self._opts()
         stub = lambda it: R.Track(it.path, np.zeros((2, 1), np.float32), {}, it.analysis)
-        exist = sum(1 for it, _ in jobs if (Path(o.out_dir) / X.out_name(stub(it), o)).exists())
+        kind = lambda it, p: p.kind if p else \
+            R.PRESETS.get(it.preset or self.default_preset, {}).get("kind", "live")
+        exist = sum(1 for it, p in jobs if (Path(o.out_dir) / X.out_name(
+            stub(it), o, X.SUFFIXES.get(kind(it, p), X.SUFFIX))).exists())
         self.pending_jobs = jobs
         if exist:
             self.askOverwrite.emit(exist)

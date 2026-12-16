@@ -31,6 +31,12 @@ La lista de canciones y lo que hayas tocado en cada una se guarda solo: al volve
 la app sigue como la dejaste. Con clic derecho en una canción puedes verla en el Finder o
 quitarla; la papelera de arriba quita las ya exportadas o vacía la lista.
 
+**Extended** (estilo aparte): la canción entera con 8 compases de intro y 8 de final
+instrumentales para mezclar, como los extended de DJ (medido en 13 de ellos). La intro
+empieza con un compás de batería sola y sigue con el ritmo del tema sin voz; el final
+sigue con el instrumental donde la voz se va y acaba apagándose. Se exporta como
+« (Extended)». Con 0 compases se deja la intro o el final original.
+
 **Volumen de las partes**: la intro, la voz con melodía y el final a capela se suben al
 nivel que tienen en los live mashups hechos a mano (la intro unos 5 dB por debajo del
 tema). Se quita en Ajustes → «Igualar el volumen».

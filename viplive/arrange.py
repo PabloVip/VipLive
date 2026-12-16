@@ -21,8 +21,11 @@ from .audio import SR, lufs, normalize_lufs, true_peak_limit
 from .separation import STEMS
 
 INTRO, ACAPELLA, FULL, OUTRO, TAIL = "intro", "acapella", "full", "outro", "tail"
+BEAT_INTRO, BEAT_OUTRO = "beat_intro", "beat_outro"          # de la versión extended
 SECTION_NAMES = {INTRO: "Intro melódica", ACAPELLA: "Voz + melodía", FULL: "Tema completo",
-                 OUTRO: "Final a capela", TAIL: "Cola"}
+                 OUTRO: "Final a capela", TAIL: "Cola", BEAT_INTRO: "Intro con ritmo",
+                 BEAT_OUTRO: "Final instrumental"}
+INSTRUMENTAL = ("drums", "bass", "other")
 
 BUILDS = {"none": "Nada", "roll": "Redoble de caja", "riser": "Subida (ruido)",
           "filter": "Filtro que quita los graves", "stutter": "Repetición de la voz"}
@@ -37,6 +40,7 @@ INTRO_DRUMS = {"none": "No", "half": "2.ª mitad", "all": "Toda"}
 
 @dataclass
 class LiveParams:
+    kind: str = "live"             # "live" (live mashup) o "extended" (intro y final con ritmo)
     start_bar: int = 0             # compás donde entra la voz (si vocal_start == "voice")
     end_bar: int = 0               # compás (exclusivo) donde acaba la voz
     vocal_start: str = "voice"
@@ -73,6 +77,12 @@ PRESETS: dict[str, dict] = {
         vocal_start="hook", intro_bars=8, intro_filter=False, intro_drums="half", acapella_bars=8,
         bass_second_half=True, build="riser", build_bars=2, impact=True, outro_bars=8, outro_source="hook",
         outro_melody=False, ending="echo", vocal_space=0.2),
+    # Extended (13 de referencia): 8 compases de intro (1 de batería sola y el resto con el
+    # instrumental del tema), la canción desde que empieza a cantar y 8 de final instrumental.
+    "Extended": dict(
+        kind="extended", vocal_start="voice", intro_bars=8, intro_filter=False,
+        intro_drums="none", acapella_bars=0, build="none", impact=False, gap=False,
+        outro_bars=8, ending="fade", vocal_space=0.0),
     "Solo final a capela": dict(
         vocal_start="voice", intro_bars=0, acapella_bars=0, build="none", outro_bars=8,
         outro_source="last", outro_melody=False, ending="echo", vocal_space=0.0),
@@ -133,6 +143,8 @@ def default_params(t: Track, preset: str | None = None) -> LiveParams:
     p = LiveParams(start_bar=a.first_vocal_bar, end_bar=a.last_vocal_bar + 1)
     if preset:
         p = replace(p, **PRESETS[preset])
+    if p.kind == "extended":
+        return p
     # Si en el original la batería entra poco después de la voz, el tema completo
     # entra justo ahí.
     if p.acapella_bars:
@@ -163,7 +175,79 @@ def _vocal_start_bar(a: Analysis, p: LiveParams) -> int:
     return p.start_bar
 
 
+def beat_bar(t: Track, sb: int, eb: int) -> int:
+    """Primer compás desde sb con la batería a su nivel normal (dos seguidos): de ahí sale
+    el ritmo para la intro de la versión extended."""
+    a = t.analysis
+    bars = a.bar_times
+    lev = [level_db(t.stems["drums"], bars[i], bars[i + 1]) for i in range(len(bars) - 1)]
+    ref = float(np.percentile(lev, 90))
+    for i in range(sb, max(sb, eb - 1)):
+        if lev[i] > ref - 6 and lev[i + 1] > ref - 6:
+            return i
+    hb = [h for h in a.hook_bars() if sb <= h < eb]
+    return hb[0] if hb else sb
+
+
+def _timeline(secs: list[Section], a: Analysis) -> list[Section]:
+    tt = 0.0
+    for s in secs:
+        s.src_start, s.src_end = a.bar_times[s.b0], a.bar_times[s.b1]
+        s.out_start = tt
+        tt += s.length
+    return secs
+
+
+def make_extended(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
+    """Versión extended: intro con el ritmo del tema, la canción y final instrumental."""
+    a = t.analysis
+    nb = len(a.bar_times) - 1
+    warn = []
+    eb = int(np.clip(p.end_bar, 1, nb))
+    sb = int(np.clip(p.start_bar, 0, eb - 1))
+    m, n_out = max(p.intro_bars, 0), max(p.outro_bars, 0)
+    secs: list[Section] = []
+    song_start = sb if m else 0
+    if m:
+        bb = beat_bar(t, sb, eb)
+        loop = max(1, min(4, nb - bb))
+        # 1.er compás: la batería sola; después, el instrumental del tema en bucle
+        secs.append(Section(BEAT_INTRO, bb, bb + 1, ("drums",), note="batería sola"))
+        done, k = 1, 1
+        while done < m:
+            b0 = bb + (k % loop)
+            n = min(loop - (k % loop), m - done)
+            secs.append(Section(BEAT_INTRO, b0, b0 + n, INSTRUMENTAL, note="ritmo del tema"))
+            done += n
+            k += n
+    song_end = eb if n_out else nb
+    secs.append(Section(FULL, song_start, song_end, ("mix",)))
+    if n_out:
+        # si el original sigue con batería tras la voz, se usa tal cual (sin la voz);
+        # si no, el instrumental de los últimos compases en bucle
+        bars = a.bar_times
+        lev = [level_db(t.stems["drums"], bars[i], bars[i + 1]) for i in range(nb)]
+        ref = float(np.percentile(lev, 90))
+        follow = 0
+        while follow < n_out and eb + follow < nb and lev[eb + follow] > ref - 10:
+            follow += 1
+        if follow:
+            secs.append(Section(BEAT_OUTRO, eb, eb + follow, INSTRUMENTAL, note="sigue el tema"))
+        loop = max(1, min(4, eb - song_start))
+        done = follow
+        while done < n_out:
+            n = min(loop, n_out - done)
+            secs.append(Section(BEAT_OUTRO, eb - loop, eb - loop + n, INSTRUMENTAL,
+                                note="ritmo en bucle"))
+            done += n
+    if not a.has_vocals:
+        warn.append("No encuentro voz en esta canción: el extended empieza en el compás 1.")
+    return _timeline(secs, a), warn
+
+
 def make_sections(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
+    if p.kind == "extended":
+        return make_extended(t, p)
     a = t.analysis
     nb = len(a.bar_times) - 1
     warn = []
@@ -341,7 +425,8 @@ def _intro_gains(t: Track, secs: list[Section], intro: list[Section], p: LivePar
 
 def section_gains(t: Track, secs: list[Section], p: LiveParams) -> dict[str, float]:
     """Ganancia (lineal) de cada tipo de parte para que no quede demasiado baja."""
-    gains = {k: 1.0 for k in (INTRO, ACAPELLA, FULL, OUTRO, "intro_drums")}
+    gains = {k: 1.0 for k in (INTRO, ACAPELLA, FULL, OUTRO, BEAT_INTRO, BEAT_OUTRO,
+                              "intro_drums")}
     full = next((s for s in secs if s.kind == FULL), None)
     if not p.balance or not full:
         return gains
@@ -582,6 +667,13 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
         if fade > 0:
             out[:, stop - fade:stop] *= np.linspace(1, 0, fade, dtype=np.float32) ** 2
         out = out[:, :stop]
+    elif last.kind == BEAT_OUTRO:
+        # el ritmo sigue un pulso más y se apaga (no acaba en seco)
+        kk = min(b, out.shape[1] - end)
+        src_end = int(round(last.src_end * SR))
+        tail = _source(t, INSTRUMENTAL, p.clean_vocals, src_end, src_end + kk)
+        out[:, end:end + kk] += tail * np.linspace(1, 0, kk, dtype=np.float32) ** 2
+        out = out[:, :end + kk]
     else:
         out = out[:, :end]
 
@@ -603,7 +695,8 @@ def make_cues(t: Track, secs: list[Section]) -> list[tuple[str, str, float]]:
             continue
         seen.add(s.kind)
         name = {INTRO: "Intro", ACAPELLA: "Voz", FULL: "Entra el tema",
-                OUTRO: "Final a capela"}.get(s.kind)
+                OUTRO: "Final a capela", BEAT_INTRO: "Intro",
+                BEAT_OUTRO: "Final instrumental"}.get(s.kind)
         if name:
             cues.append((s.kind, name, s.out_start))
     full = next((s for s in secs if s.kind == FULL), None)

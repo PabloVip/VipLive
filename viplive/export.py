@@ -13,6 +13,11 @@ from .audio import (SR, encode, measure_lag, normalize_lufs, safe_name, true_pea
                     unique_path)
 
 SUFFIX = " (Live Mashup)"
+SUFFIXES = {"live": SUFFIX, "extended": " (Extended)"}
+
+
+def suffix_for(p: LiveParams | None) -> str:
+    return SUFFIXES.get(getattr(p, "kind", "live"), SUFFIX)
 XML_NAME = "VipLive_rekordbox.xml"
 
 
@@ -52,18 +57,19 @@ def out_name(t: Track, o: ExportOptions, suffix: str = SUFFIX) -> str:
 
 def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = None) -> Path:
     r = result or render(t, p)
-    out = Path(o.out_dir) / out_name(t, o)
+    sfx = suffix_for(p)
+    out = Path(o.out_dir) / out_name(t, o, sfx)
     if not o.overwrite:
         out = unique_path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     a = t.analysis
-    encode(r.audio, out, source=t.path, title=(t.title or Path(t.path).stem) + SUFFIX,
+    encode(r.audio, out, source=t.path, title=(t.title or Path(t.path).stem) + sfx,
            bpm=a.grid.bpm, key=a.key)
     if o.write_xml:
         lag = measure_lag(r.audio, str(out))
         rekordbox.write_xml(
             str(Path(o.out_dir) / XML_NAME), str(out),
-            title=(t.title or Path(t.path).stem) + SUFFIX, artist=t.artist, bpm=a.grid.bpm,
+            title=(t.title or Path(t.path).stem) + sfx, artist=t.artist, bpm=a.grid.bpm,
             first_downbeat=lag, cues=[(k, n, s + lag) for k, n, s in r.cues],
             total_time=r.audio.shape[1] / SR, key=a.key)
     if o.extras:
