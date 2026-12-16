@@ -136,6 +136,8 @@ class Controller(QObject):
         if self.default_preset not in R.PRESETS:
             self.default_preset = PRESET_UI[0][0]
         self.out_dir = str(st.value("out_dir", str(Path.home() / "Music" / "VipLive")))
+        if self.out_dir.startswith(("/private/tmp", "/tmp", "/var/folders")) or not self.out_dir:
+            self.out_dir = str(Path.home() / "Music" / "VipLive")   # nunca una carpeta temporal
         self.fmt_i = int(st.value("fmt", 0))
         self.lufs_i = int(st.value("lufs_i", 0))
         self.bpm_name = st.value("bpm_name", "true") == "true"
@@ -668,7 +670,8 @@ class Controller(QObject):
     @Slot()
     def revealOutput(self):
         os.makedirs(self.out_dir, exist_ok=True)
-        os.system(f'open "{self.out_dir}"')
+        import subprocess
+        subprocess.run(["open", self.out_dir])
 
     def _opts(self) -> X.ExportOptions:
         return X.ExportOptions(out_dir=self.out_dir, ext=FORMATS[self.fmt_i][0],

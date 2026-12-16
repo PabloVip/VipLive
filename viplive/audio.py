@@ -16,9 +16,22 @@ FORMATS = {".mp3": "MP3 320 kbps", ".wav": "WAV 24 bits", ".aiff": "AIFF 24 bits
            ".flac": "FLAC"}
 
 
+def _ffmpeg() -> str:
+    """Ruta de ffmpeg. Las apps abiertas desde el Finder no heredan el PATH de la terminal,
+    así que también se busca en las carpetas de Homebrew."""
+    import shutil
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for d in ("/opt/homebrew/bin", "/usr/local/bin"):
+        if os.path.exists(f"{d}/ffmpeg"):
+            return f"{d}/ffmpeg"
+    raise RuntimeError("No encuentro ffmpeg. Instálalo con: brew install ffmpeg")
+
+
 def decode(path: str | os.PathLike) -> np.ndarray:
     """Cualquier formato que entienda ffmpeg → float32 (2, N) a 44,1 kHz."""
-    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-vn", "-f", "f32le",
+    cmd = [_ffmpeg(), "-v", "error", "-nostdin", "-i", str(path), "-vn", "-f", "f32le",
            "-acodec", "pcm_f32le", "-ac", "2", "-ar", str(SR), "-"]
     raw = subprocess.run(cmd, check=True, capture_output=True).stdout
     audio = np.frombuffer(raw, dtype=np.float32).reshape(-1, 2).T
@@ -93,7 +106,7 @@ def encode(audio: np.ndarray, out_path: str | os.PathLike, source: str | None = 
              ".flac": ["-c:a", "flac", "-sample_fmt", "s32"]}.get(ext)
     if codec is None:
         raise ValueError(f"Formato no soportado: {ext}")
-    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y",
+    cmd = [_ffmpeg(), "-v", "error", "-nostdin", "-y",
            "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-"]
     if source:
         cmd += ["-i", str(source), "-map", "0:a", "-map_metadata", "1"]

@@ -36,6 +36,7 @@ if [ ! -x "\$DIR/.venv/bin/python" ]; then
   exit 1
 fi
 cd "\$DIR"
+export PATH="/opt/homebrew/bin:/usr/local/bin:\$PATH"   # ffmpeg (Homebrew)
 export __PYVENV_LAUNCHER__="\$DIR/.venv/bin/python"   # usa el entorno del proyecto
 export PYTORCH_ENABLE_MPS_FALLBACK=1
 exec "\${0:A:h}/python" "\$DIR/main.py" "\$@"
