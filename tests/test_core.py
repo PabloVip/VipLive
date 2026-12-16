@@ -696,3 +696,44 @@ def test_short_edit_choruses(structured):
         assert R.LAST_HOOK not in [s.kind for s in secs] and warn
     finally:
         a.segments = segs
+
+
+def test_wave_zoom_resolution_and_grid(song):
+    """La onda guarda detalle para el zoom (unas 345 columnas por segundo), la vista
+    junta columnas con el máximo y la rejilla de compases cae donde toca."""
+    from viplive import waveitem, workers
+    t = make_track(song)
+    r = R.render(t, R.default_params(t, "Live Mashup (como tus ejemplos)"))
+    b = workers.band_peaks(r.audio)
+    dur = r.audio.shape[1] / SR
+    assert b.shape[0] == 3 and b.dtype == np.float32
+    assert abs(b.shape[1] / workers.PEAK_RATE - dur) < 0.05
+    assert 0 <= b.min() and b.max() <= 1
+
+    # compases de la versión: empiezan en cada parte y van de compás en compás
+    bars = workers.bar_grid(t.analysis.bar_times, r.sections)
+    for s in r.sections:
+        assert np.min(np.abs(bars - s.out_start)) < 1e-3
+    assert np.allclose(np.diff(bars), r.bar_len, atol=0.02)
+
+    waveitem.set_wave(b, workers.PEAK_RATE, bars)
+    pad = waveitem.BANDS["data"]
+    # vista entera: cada columna es el máximo de su tramo
+    v = waveitem.column_peaks(pad, workers.PEAK_RATE, 0, dur, 100)
+    k = b.shape[1] / 100
+    assert np.isclose(v[0, 10], b[0, int(10 * k):int(11 * k)].max(), atol=1e-6)
+    # fuera de la canción no hay onda
+    assert waveitem.column_peaks(pad, workers.PEAK_RATE, -10, -5, 50).max() == 0
+
+    # 4 compases en 800 px: se ve la rejilla justo en el compás
+    t0 = bars[10] - 0.5
+    img = waveitem.render_rgba(t0, t0 + 4 * r.bar_len, 800, 100, 1.0)
+    assert img.shape == (100, 800)
+    x = int(round(0.5 / (4 * r.bar_len) * 800))
+    rgba = img.view(np.uint8).reshape(100, 800, 4)
+    assert rgba[2, x, 3] > 0                       # arriba, donde no llega la onda
+    assert rgba[2, x + 40, 3] == 0
+    # toda la canción en 800 px: sin rejilla (no cabe)
+    img = waveitem.render_rgba(0, dur, 800, 100, 1.0)
+    waveitem.set_wave(b, workers.PEAK_RATE, None)
+    assert np.array_equal(img, waveitem.render_rgba(0, dur, 800, 100, 1.0))
