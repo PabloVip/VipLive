@@ -1,0 +1,3 @@
+#!/bin/zsh
+DIR="$HOME/proyectos/VipLive"
+cd "$DIR" && exec .venv/bin/python main.py "$@"
