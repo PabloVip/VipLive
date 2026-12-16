@@ -36,6 +36,8 @@ class Item:
     progress: float = 0.0
     preset: str | None = None            # plantilla elegida para esta canción
     custom: bool = False                 # se ha tocado algún ajuste a mano
+    saved: dict | None = None            # ajustes guardados de otra sesión (sin abrir aún)
+    was_exported: bool = False
 
 
 class TrackCache:
@@ -70,6 +72,9 @@ class TrackCache:
 
 # --------------------------------------------------------------------------- hilos
 
+MIN_BARS = 16          # menos que esto no da para intro, voz, tema y final
+
+
 class AnalyzeWorker(QThread):
     progress = Signal(str, str, float)       # ruta, mensaje, fracción
     done = Signal(str, object)               # ruta, análisis
@@ -90,14 +95,20 @@ class AnalyzeWorker(QThread):
                                    lambda m, f: cb(m, 0.05 + 0.75 * f))
                 a = A.load_or_analyze(p, mix, stems, self.model, tags.key,
                                       lambda m, f: cb(m, 0.8 + 0.2 * f))
+                if len(a.bar_times) - 1 < MIN_BARS:
+                    raise ValueError(f"Es demasiado corta ({fmt(a.duration)}) para hacer una "
+                                     "versión live")
                 self.done.emit(p, (a, tags, mix, stems))
             except Exception as e:
                 traceback.print_exc()
-                self.failed.emit(p, f"{type(e).__name__}: {e}")
+                # los avisos propios (ffmpeg, canción corta…) ya vienen explicados
+                own = isinstance(e, (ValueError, RuntimeError)) and str(e)
+                self.failed.emit(p, str(e) if own else f"{type(e).__name__}: {e}")
 
 
 class RenderWorker(QThread):
     done = Signal(int, object, object)       # generación, resultado, bandas
+    failed = Signal(int, str)
 
     def __init__(self, gen: int, track: R.Track, params: R.LiveParams):
         super().__init__()
@@ -107,8 +118,9 @@ class RenderWorker(QThread):
         try:
             r = R.render(self.track, self.params)
             self.done.emit(self.gen, r, band_peaks(r.audio))
-        except Exception:
+        except Exception as e:
             traceback.print_exc()
+            self.failed.emit(self.gen, str(e) or type(e).__name__)
 
 
 class ExportWorker(QThread):

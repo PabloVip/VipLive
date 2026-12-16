@@ -195,3 +195,99 @@ def test_rekordbox_xml(tmp_path):
     mem = [m for m in tr.findall("POSITION_MARK") if m.get("Num") == "-1"]
     assert len(hot) == 2 and len(mem) == 2
     assert root.find("PLAYLISTS/NODE/NODE").get("Entries") == "1"
+
+
+def test_vocal_end(song):
+    """La voz acaba en el compás 40: el último compás con voz es el 39 (la envolvente
+    tiene que leerse con su paso real, si no se desplaza al final de la canción)."""
+    t = make_track(song)
+    a = t.analysis
+    last_end = a.bar_times[a.last_vocal_bar + 1]
+    assert abs(last_end - (song[3] + 40 * 4 * song[2])) < 0.01
+
+
+def _rms_db(x):
+    return 20 * np.log10(np.sqrt(np.mean(x ** 2)) + 1e-12)
+
+
+@pytest.mark.parametrize("build", [k for k in R.BUILDS if k != "none"])
+def test_build_effects(song, build):
+    """Cada preparación cambia el último compás antes del tema, y no toca el tema."""
+    t = make_track(song)
+    p = R.replace(R.default_params(t, "Hype (con efectos)"), impact=False, gap=False)
+    base = R.render(t, R.replace(p, build="none"), master=False)
+    r = R.render(t, R.replace(p, build=build, build_bars=2), master=False)
+    d = int(next(s.out_start for s in r.sections if s.kind == R.FULL) * SR)
+    bar = int(r.bar_len * SR)
+    diff = np.abs(r.audio[:, d - bar:d - int(0.03 * SR)] - base.audio[:, d - bar:d - int(0.03 * SR)])
+    assert diff.max() > 0.01, f"{build} no cambia nada"
+    np.testing.assert_allclose(r.audio[:, d + 10:d + bar], base.audio[:, d + 10:d + bar], atol=1e-5)
+    if build == "roll":   # el redoble tiene que oírse
+        b = int(r.bar_len / 4 * SR)
+        assert _rms_db(r.audio[:, d - b:d]) > _rms_db(base.audio[:, d - b:d]) + 2
+
+
+def test_gap_and_impact(song):
+    t = make_track(song)
+    p = R.replace(R.default_params(t, "Hype (con efectos)"), build="none", impact=False, gap=False)
+    base = R.render(t, p, master=False)
+    d = int(next(s.out_start for s in base.sections if s.kind == R.FULL) * SR)
+    b = int(base.bar_len / 4 * SR)
+    g = R.render(t, R.replace(p, gap=True), master=False)
+    assert _rms_db(g.audio[:, d - b + 512:d - int(0.02 * SR)]) < _rms_db(base.audio[:, d - b:d]) - 30
+    im = R.render(t, R.replace(p, impact=True), master=False)
+    top = np.abs(base.audio[:, d:d + b]).max()
+    assert np.abs(im.audio[:, d:d + b]).max() <= top * 1.25 + 1e-4     # sin disparar picos
+    assert _rms_db(im.audio[:, d:d + b]) > _rms_db(base.audio[:, d:d + b]) + 0.5
+    hpf = lambda x: fx.highpass(x, 3000)              # y se nota sobre todo en agudos
+    assert _rms_db(hpf(im.audio[:, d:d + b])) > _rms_db(hpf(base.audio[:, d:d + b])) + 2
+
+
+@pytest.mark.parametrize("ending", list(R.ENDINGS))
+def test_endings(song, ending):
+    t = make_track(song)
+    p = R.replace(R.default_params(t, "Hype (con efectos)"), ending=ending)
+    r = R.render(t, p)
+    o = next(s for s in r.sections if s.kind == R.OUTRO)
+    end = o.out_start + o.length
+    assert r.audio.shape[1] / SR > end + 0.2           # algo suena tras el último compás
+    tail = r.audio[:, -int(0.01 * SR):]
+    assert np.abs(tail).max() < 0.05                   # y acaba en silencio, sin corte
+
+
+def test_new_fx_shapes():
+    x = np.random.default_rng(1).standard_normal((2, SR)).astype(np.float32) * 0.1
+    assert fx.drum_roll(x, 0.5, SR).shape == (2, SR)
+    assert fx.stutter(x[:, :SR // 2], 0.5, SR).shape == (2, SR)
+    assert fx.tape_stop(x, SR).shape == (2, SR)
+    assert fx.stop_consumed(SR) < SR
+    assert fx.synth_snare(1000).shape == (2, 1000)
+
+
+def test_balance_lifts_quiet_parts(song):
+    """La intro (solo melodía) no puede quedar mucho más baja que el tema completo."""
+    t = make_track(song)
+    p = R.default_params(t, "Live Mashup (como tus ejemplos)")
+    on = R.render(t, p, master=False)
+    off = R.render(t, R.replace(p, balance=False), master=False)
+
+    def part(r, kind):
+        s = next(s for s in r.sections if s.kind == kind)
+        o = int(s.out_start * SR)
+        return r.audio[:, o:o + int(s.length * SR)]
+    full = AU.lufs(part(on, R.FULL))
+    assert AU.lufs(part(on, R.INTRO)) > AU.lufs(part(off, R.INTRO)) + 1
+    assert AU.lufs(part(on, R.INTRO)) >= full - 5.5
+    # el tema completo no se toca
+    assert abs(AU.lufs(part(off, R.FULL)) - full) < 0.1
+
+
+def test_instrumental_and_short_songs():
+    """Un instrumental avisa de que no hay voz; una canción corta no rompe el montaje."""
+    t = make_track(synth_song(vocal_bars=(0, 0)))
+    assert not t.analysis.has_vocals
+    r = R.render(t, R.default_params(t, "Live Mashup (como tus ejemplos)"))
+    assert any("voz" in w for w in r.warnings)
+    t = make_track(synth_song(bars=3, vocal_bars=(0, 2), drums_from=1))
+    r = R.render(t, R.default_params(t, "Hype (con efectos)"))
+    assert r.audio.shape[1] > 0 and np.isfinite(r.audio).all()

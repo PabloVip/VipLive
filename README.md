@@ -22,6 +22,23 @@ desde Launchpad o Spotlight; también vale `VipLive.command`.
 Lo demás está en **Ajustes** (⌘,): compases de cada parte, efectos, ambiente en la voz,
 BPM y el «1» del compás, volumen y qué poner en el nombre del archivo.
 
+La lista de canciones y lo que hayas tocado en cada una se guarda solo: al volver a abrir
+la app sigue como la dejaste. Con clic derecho en una canción puedes verla en el Finder o
+quitarla; la papelera de arriba quita las ya exportadas o vacía la lista.
+
+**Volumen de las partes**: la intro, la voz con melodía y el final a capela se suben al
+nivel que tienen en los live mashups hechos a mano (la intro unos 5 dB por debajo del
+tema). Se quita en Ajustes → «Igualar el volumen».
+
+**Efectos** (en Ajustes, cada uno con su botón para escucharlo):
+
+- Intro: melodía filtrada que se abre hasta que entra la voz.
+- Cuando entra el tema: preparación de 1, 2 o 4 compases (redoble de caja sacado de la
+  propia canción, subida de ruido, filtro que quita los graves o repetición de la voz),
+  silencio en el último pulso y golpe de platillo en el «1». La voz entra siempre seca.
+- Final: eco que repite la última palabra, reverb, frenazo de vinilo o fundido, y
+  ambiente (reverb y eco) en la voz del final a capela.
+
 - **Espacio**: escuchar / pausa. **G**: hace «1» del compás el golpe de bombo más cercano
   al cursor. **⌘O**: añadir canciones. **⌘E**: exportar.
 - **Rejilla**: la de VipLive (ajustada al bombo) o la de rekordbox, si la canción ya está

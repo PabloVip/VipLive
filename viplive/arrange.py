@@ -17,17 +17,17 @@ import numpy as np
 
 from . import fx
 from .analysis import Analysis, level_db
-from .audio import SR, normalize_lufs, true_peak_limit
+from .audio import SR, lufs, normalize_lufs, true_peak_limit
 from .separation import STEMS
 
 INTRO, ACAPELLA, FULL, OUTRO, TAIL = "intro", "acapella", "full", "outro", "tail"
 SECTION_NAMES = {INTRO: "Intro melódica", ACAPELLA: "Voz + melodía", FULL: "Tema completo",
                  OUTRO: "Final a capela", TAIL: "Cola"}
 
-DROP_FX = {"none": "Nada", "riser": "Subida (riser)", "riser_impact": "Subida + impacto",
-           "roll": "Redoble", "roll_impact": "Redoble + impacto",
-           "gap": "Silencio de un pulso"}
-ENDINGS = {"echo": "Eco que se apaga", "reverb": "Reverb", "fade": "Fundido corto"}
+BUILDS = {"none": "Nada", "roll": "Redoble de caja", "riser": "Subida (ruido)",
+          "filter": "Filtro que quita los graves", "stutter": "Repetición de la voz"}
+ENDINGS = {"echo": "Eco que se apaga", "reverb": "Reverb", "stop": "Frenazo (como un vinilo)",
+           "fade": "Fundido corto"}
 VOCAL_START = {"voice": "Donde empieza a cantar", "hook": "En el estribillo"}
 OUTRO_SOURCE = {"last": "Los últimos compases cantados", "hook": "El último estribillo"}
 
@@ -41,35 +41,40 @@ class LiveParams:
     intro_filter: bool = False     # la intro melódica entra filtrada y se abre
     acapella_bars: int = 8
     bass_second_half: bool = True
-    drop_fx: str = "none"
+    build: str = "none"            # preparación antes de que entre el tema (BUILDS)
+    build_bars: int = 2            # compases que dura la preparación
+    impact: bool = False           # golpe en el «1» donde entra el tema
+    gap: bool = False              # silencio en el último pulso antes de entrar
+    fx_level: float = 0.7          # volumen de los efectos generados (0..1)
     outro_bars: int = 8
     outro_source: str = "last"
     outro_melody: bool = False
     ending: str = "echo"
     clean_vocals: bool = True
     vocal_space: float = 0.0       # reverb y eco en el final a capela (0..1)
+    balance: bool = True           # subir las partes sin batería al nivel de un live mashup
     lufs: float | None = None      # normalizar volumen (None = no)
 
 
 PRESETS: dict[str, dict] = {
     "Hype (con efectos)": dict(
         vocal_start="voice", intro_bars=8, intro_filter=True, acapella_bars=8,
-        bass_second_half=True, drop_fx="roll_impact", outro_bars=8, outro_source="last",
+        bass_second_half=True, build="roll", build_bars=2, impact=True, outro_bars=8, outro_source="last",
         outro_melody=False, ending="echo", vocal_space=0.35),
     "Live Mashup (como tus ejemplos)": dict(
         vocal_start="voice", intro_bars=8, intro_filter=False, acapella_bars=8,
-        bass_second_half=True, drop_fx="none", outro_bars=8, outro_source="last",
+        bass_second_half=True, build="none", outro_bars=8, outro_source="last",
         outro_melody=False, ending="echo", vocal_space=0.0),
     "Live Mashup desde el estribillo": dict(
         vocal_start="hook", intro_bars=8, intro_filter=False, acapella_bars=8,
-        bass_second_half=True, drop_fx="riser_impact", outro_bars=8, outro_source="hook",
+        bass_second_half=True, build="riser", build_bars=2, impact=True, outro_bars=8, outro_source="hook",
         outro_melody=False, ending="echo", vocal_space=0.2),
     "Solo final a capela": dict(
-        vocal_start="voice", intro_bars=0, acapella_bars=0, drop_fx="none", outro_bars=8,
+        vocal_start="voice", intro_bars=0, acapella_bars=0, build="none", outro_bars=8,
         outro_source="last", outro_melody=False, ending="echo", vocal_space=0.0),
     "Solo entrada a capela": dict(
         vocal_start="voice", intro_bars=8, acapella_bars=8, bass_second_half=True,
-        drop_fx="none", outro_bars=0, ending="fade", vocal_space=0.0),
+        build="none", outro_bars=0, ending="fade", vocal_space=0.0),
 }
 
 
@@ -100,6 +105,7 @@ class Track:
     title: str = ""
     artist: str = ""
     _clean: np.ndarray | None = field(default=None, repr=False)
+    _loud: dict = field(default_factory=dict, repr=False)
 
     def clean_vocals(self) -> np.ndarray:
         if self._clean is None:
@@ -130,9 +136,17 @@ def default_params(t: Track, preset: str | None = None) -> LiveParams:
         lev = [level_db(t.stems["drums"], bars[i], bars[i + 1]) for i in range(len(bars) - 1)]
         ref = float(np.percentile(lev, 90))
         sb = _vocal_start_bar(a, p)
-        on = next((i for i in range(sb, min(sb + 17, len(lev)))
-                   if lev[i] > ref - 15 and (i + 1 >= len(lev) or lev[i + 1] > ref - 15)), None)
-        if on is not None and 4 <= on - sb <= 16 and p.vocal_start == "voice":
+
+        def entry(margin: float, span: int) -> int | None:
+            return next((i for i in range(sb, min(sb + span + 1, len(lev)))
+                         if lev[i] > ref - margin and (i + 1 >= len(lev) or lev[i + 1] > ref - margin)),
+                        None)
+        # primero donde entra la batería de verdad (casi a su nivel normal); si no, donde
+        # empieza a sonar algo de batería. Un compás de redoble suelto no cuenta.
+        on = entry(6, 20)
+        if on is None or not 4 <= on - sb <= 20:
+            on = entry(15, 16)
+        if on is not None and 4 <= on - sb <= 20 and p.vocal_start == "voice":
             p.acapella_bars = on - sb
     return p
 
@@ -149,6 +163,9 @@ def make_sections(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
     a = t.analysis
     nb = len(a.bar_times) - 1
     warn = []
+    if not a.has_vocals and (p.acapella_bars or p.outro_bars):
+        warn.append("No encuentro voz en esta canción: las partes a capela pueden quedar "
+                    "vacías. Prueba con un estilo sin a capela o con otra versión.")
     eb = int(np.clip(p.end_bar, 1, nb))
     sb = int(np.clip(_vocal_start_bar(a, p), 0, eb - 1))
     if p.vocal_start == "hook" and not [h for h in a.hook_bars() if h < p.end_bar - 4]:
@@ -176,7 +193,7 @@ def make_sections(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
         if own:
             secs.append(Section(INTRO, sb - m, sb, ("other",), note="intro original"))
         else:
-            loop = max(1, min(m, max(drop - sb, 4), 8))
+            loop = max(1, min(m, max(drop - sb, 4), 8, nb - sb))
             done = 0
             while done < m:
                 n = min(loop, m - done)
@@ -232,6 +249,42 @@ def _source(t: Track, stems: tuple[str, ...], clean: bool, a: int, b: int) -> np
     return out
 
 
+# Nivel de cada parte respecto al tema completo, medido en live mashups hechos a mano
+# (12 de referencia): la intro va unos 5 dB por debajo, la voz con la melodía unos 2,5
+# y el final a capela unos 4. Solo se sube (nunca se baja) y con un tope.
+BALANCE = {INTRO: (-5.0, 9.0), ACAPELLA: (-2.5, 5.0), OUTRO: (-4.0, 5.0)}
+
+
+def _loudness(t: Track, secs: list[Section], clean: bool) -> float:
+    key = (clean,) + tuple((s.stems, s.b0, s.b1) for s in secs)
+    if key not in t._loud:
+        x = np.concatenate([_source(t, s.stems, clean, int(round(s.src_start * SR)),
+                                    int(round(s.src_end * SR))) for s in secs], axis=1)
+        v = lufs(x) if x.shape[1] > SR else float("-inf")
+        t._loud[key] = v if np.isfinite(v) else None
+    return t._loud[key]
+
+
+def section_gains(t: Track, secs: list[Section], p: LiveParams) -> dict[str, float]:
+    """Ganancia (lineal) de cada tipo de parte para que no quede demasiado baja."""
+    gains = {k: 1.0 for k in (INTRO, ACAPELLA, FULL, OUTRO)}
+    full = next((s for s in secs if s.kind == FULL), None)
+    if not p.balance or not full:
+        return gains
+    bars = t.analysis.bar_times
+    ref_sec = replace(full, b1=min(full.b1, full.b0 + 48))      # basta con un buen trozo
+    ref_sec.src_start, ref_sec.src_end = bars[ref_sec.b0], bars[ref_sec.b1]
+    ref = _loudness(t, [ref_sec], p.clean_vocals)
+    if ref is None:
+        return gains
+    for kind, (rel, cap) in BALANCE.items():
+        ss = [s for s in secs if s.kind == kind]
+        cur = _loudness(t, ss, p.clean_vocals) if ss else None
+        if cur is not None:
+            gains[kind] = float(10 ** (np.clip(ref + rel - cur, 0, cap) / 20))
+    return gains
+
+
 def render(t: Track, p: LiveParams, master: bool = True) -> Result:
     a = t.analysis
     secs, warn = make_sections(t, p)
@@ -245,6 +298,9 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
     out = np.zeros((2, total + tail_n), dtype=np.float32)
     f = 256                                 # fundido cruzado de ~6 ms
     pos = 0
+    spans = []                              # (inicio en la salida, muestras, inicio en el original, parte)
+    intro_len = sum(s.length for s in secs if s.filt == "lp_open") * SR
+    gains = section_gains(t, secs, p)
     for i, s in enumerate(secs):
         # El fundido termina justo en la línea de compás: la parte que entra arranca
         # 6 ms antes y la que sale se apaga antes del golpe del compás siguiente
@@ -258,8 +314,12 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
         n = a1 - a0
         pre = f if i > 0 else 0
         seg = _source(t, s.stems, p.clean_vocals, a0 - pre, a1)
+        if gains[s.kind] != 1.0:
+            seg *= np.float32(gains[s.kind])
         if s.filt == "lp_open":
-            curve = np.linspace(0, 1, seg.shape[1]) ** 0.7
+            # un solo barrido para toda la intro, aunque la melodía vaya en bucle
+            prog = (pos - pre) + np.arange(seg.shape[1])
+            curve = np.clip(prog / max(intro_len, 1), 0, 1) ** 0.7
             seg = fx.sweep(seg, "lp", 250, 20000, curve=curve)
         if pre:
             seg[:, :f] *= np.linspace(0, 1, f, dtype=np.float32)
@@ -267,6 +327,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
             seg[:, -f:] *= np.linspace(1, 0, f, dtype=np.float32)
         o0 = pos - pre
         out[:, o0:o0 + seg.shape[1]] += seg
+        spans.append((pos, n, a0, s))
         pos += n
     end = pos
 
@@ -289,7 +350,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
                 env = np.ones(pick, np.float32)
                 env[:256] = np.linspace(0, 1, 256)
                 env[-f:] *= np.linspace(1, 0, f)  # se funde con el arranque de la parte
-                out[:, o:o + pick] += pre * env
+                out[:, o:o + pick] += pre * env * np.float32(gains[first_voc.kind])
 
     # Ambiente en el final a capela: reverb + eco con cola que sigue sonando.
     # (La entrada de la voz va seca: así lo prefiere el usuario.)
@@ -299,6 +360,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
                 a0 = int(round(s.src_start * SR))
                 v = _extract(t.clean_vocals() if p.clean_vocals else t.stems["vocals"],
                              a0, int(round(s.src_end * SR)))
+                v = v * np.float32(gains[s.kind])
                 rv = fx.reverb(v, p.vocal_space, tail_s=2.0)
                 ec = fx.tempo_echo(v, beat, p.vocal_space, tail_s=2.0)
                 wet = np.zeros((2, v.shape[1] + 2 * SR), np.float32)
@@ -314,39 +376,95 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
                         m = m2
                 out[:, o:o + m] += wet[:, :m]
 
-    # Efecto en la entrada del tema completo.
+    # Entrada del tema completo: preparación, silencio y golpe.
     drop_t = out_t(FULL)
-    if drop_t and p.drop_fx != "none":
-        d = int(round(drop_t * SR))
-        rms = np.sqrt(np.mean(t.mix ** 2)) + 1e-6
-        if p.drop_fx in ("riser", "riser_impact"):
-            n = min(int(2 * bar_len * SR), d)
-            r = fx.riser(n)
-            out[:, d - n:d] += r * (rms / (np.sqrt(np.mean(r ** 2)) + 1e-9)) * 0.5
-        if p.drop_fx in ("roll", "roll_impact"):
-            n = min(int(bar_len * SR), d)
-            full = next(s for s in secs if s.kind == FULL)
-            src = _extract(t.stems["drums"], int(full.src_start * SR),
-                           int(full.src_start * SR) + int(bar_len * SR))
-            out[:, d - n:d] += fx.drum_roll(src, beat)[:, :n]
-        if p.drop_fx in ("riser_impact", "roll_impact"):
-            n = min(int(bar_len * SR), out.shape[1] - d)
+    lvl = 0.3 + p.fx_level                  # 0,3–1,3; con 0,7 los efectos van a su nivel
+    b = int(round(beat * SR))
+    c = int(0.012 * SR)
+    if drop_t and drop_t > 0:
+        d = int(round(drop_t * SR))          # línea de compás donde entra el tema
+        nb = min(int(round(max(p.build_bars, 1) * bar_len * SR)), d)
+        full = next(s for s in secs if s.kind == FULL)
+        if p.build == "roll":
+            # la caja se busca en el primer tramo del tema con la batería a pleno
+            fs = int(round(full.src_start * SR))
+            bl_n = int(round(bar_len * SR))
+            dr = t.stems["drums"]
+            k0 = max(range(8), key=lambda k: np.sqrt(np.mean(
+                _extract(dr, fs + k * bl_n, fs + (k + 1) * bl_n) ** 2)))
+            src = _extract(dr, fs + k0 * bl_n, fs + (k0 + 2) * bl_n)
+            roll = fx.drum_roll(src, beat, nb)
+            # nivel: al final, algo por debajo de lo que suena antes de entrar el tema
+            ref = np.sqrt(np.mean(out[:, d - nb:d] ** 2)) + 1e-6
+            top = np.sqrt(np.mean(roll[:, -nb // 4:] ** 2)) + 1e-9
+            out[:, d - nb:d] += roll * (ref / top) * 0.8 * lvl
+        elif p.build == "riser":
+            r = fx.riser(nb)
+            ref = np.sqrt(np.mean(out[:, d - nb:d] ** 2)) + 1e-6
+            top = np.sqrt(np.mean(r[:, -nb // 4:] ** 2)) + 1e-9
+            out[:, d - nb:d] += r * (ref / top) * 0.6 * lvl
+        elif p.build == "filter":
+            e = d - c - f                              # sin tocar el arranque del tema
+            m = e - (d - nb)
+            if m > 4096:
+                seg = out[:, d - nb:e].copy()
+                tt = np.linspace(0, 1, m)
+                filt = fx.sweep(seg, "hp", 30, 700, curve=tt ** 2)
+                k = 2048
+                mixc = np.ones(m, np.float32)
+                mixc[:k] = np.linspace(0, 1, k)        # entra el filtro sin salto
+                out[:, d - nb:e] = seg * (1 - mixc) + filt * mixc
+        elif p.build == "stutter":
+            probe = d - c - f - 1                      # justo antes del fundido con el tema
+            sp = next((x for x in spans if x[0] <= probe < x[0] + x[1] and x[3].kind == ACAPELLA), None)
+            if sp:
+                spos, sn, sa0, ss = sp
+                r0 = max(d - int(round(bar_len * SR)), spos)
+                re = spos + sn - f                     # antes del fundido con el tema
+                v = t.clean_vocals() if p.clean_vocals else t.stems["vocals"]
+                gv = np.float32(gains[ACAPELLA])
+                src_at = lambda o: sa0 + (o - spos)
+                if re > r0:
+                    out[:, r0:re] -= _extract(v, src_at(r0), src_at(re)) * gv   # quitar la voz normal
+                    # el trozo que se repite: el pulso con más voz de la primera mitad
+                    cands = [r0 + k * b for k in range(2) if r0 + k * b + b <= spos + sn]
+                    best = max(cands or [r0], key=lambda o: np.sum(_extract(v, src_at(o), src_at(o) + b) ** 2))
+                    chunk = _extract(v, src_at(best), src_at(best) + b) * gv
+                    st = fx.stutter(chunk, beat, d - r0)
+                    st[:, -64:] *= np.linspace(1, 0, 64)
+                    out[:, r0:d] += st
+        if p.gap:
+            # silencio en el último pulso, sin tocar el arranque del tema (empieza 12 ms antes)
+            g0, g1 = d - b, d - c - f
+            if g1 > g0 + 256:
+                out[:, g0:g0 + 256] *= np.linspace(1, 0, 256)
+                out[:, g0 + 256:g1] = 0
+        if p.impact:
+            n = min(int(2.0 * SR), out.shape[1] - d)
             im = fx.impact(n)
-            out[:, d:d + n] += im * (rms / (np.sqrt(np.mean(im[:, :SR // 2] ** 2)) + 1e-9)) * 0.6
-        if p.drop_fx == "gap":
-            g0 = d - int(beat * SR)
-            out[:, g0 + 256:d] = 0
-            out[:, g0:g0 + 256] *= np.linspace(1, 0, 256)
+            ref = np.sqrt(np.mean(out[:, d:d + int(bar_len * SR)] ** 2)) + 1e-6
+            g = ref / (np.sqrt(np.mean(im[:, :b] ** 2)) + 1e-9) * 0.45 * lvl
+            # que no dispare los picos: el golpe no puede subir el pico más de un 25 %
+            base = out[:, d:d + min(b, n)]
+            top = np.abs(base).max() + 1e-6
+            for _ in range(12):
+                if np.abs(base + im[:, :base.shape[1]] * g).max() <= top * 1.25:
+                    break
+                g *= 0.8
+            out[:, d:d + n] += im * g
 
     # Final.
     last = secs[-1]
     if last.kind == OUTRO:
-        b = int(beat * SR)
+        k = fx.echo_source(out[:, max(end - 8 * b, 0):end], beat)
         if p.ending == "echo":
-            tail = fx.echo_out(out[:, max(end - b, 0):end], beat)
-            m = min(tail.shape[1], out.shape[1] - end)
-            out[:, end:end + m] += tail[:, :m]
-            stop = end + min(m, int(8 * beat * SR))
+            # repite la última palabra cantada aunque la voz acabe antes del compás
+            s0 = end - k * b
+            tail = fx.echo_out(out[:, s0:s0 + b], beat)
+            o = s0 + b
+            m = min(tail.shape[1], out.shape[1] - o)
+            out[:, o:o + m] += tail[:, :m]
+            stop = o + min(m, int(8 * beat * SR))
         elif p.ending == "reverb":
             src = out[:, max(end - int(bar_len * SR), 0):end]
             wet = fx.reverb(src, 0.8, tail_s=4.0)
@@ -354,15 +472,28 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
             m = min(wet.shape[1], out.shape[1] - o)
             out[:, o:o + m] += wet[:, :m] * 1.6
             stop = min(end + int(4.0 * SR), out.shape[1])
+        elif p.ending == "stop":
+            dur = min(int(2 * beat * SR), out.shape[1] - end)
+            used = fx.stop_consumed(dur)
+            s0 = max(end - used, 0)                     # frena justo al acabar
+            y = fx.tape_stop(out[:, s0:s0 + used], dur)
+            out[:, s0:] = 0
+            out[:, s0:s0 + dur] = y
+            stop = s0 + dur
         else:
             # la voz sigue 2 pulsos tras el último compás y se funde
-            k = min(2 * b, out.shape[1] - end)
+            kk = min(2 * b, out.shape[1] - end)
             src_end = int(round(last.src_end * SR))
-            stems_tail = ("vocals",) if last.kind == OUTRO else ("mix",)
-            out[:, end:end + k] += _source(t, stems_tail, p.clean_vocals, src_end, src_end + k)
-            stop = end + k
-        stop = min(stop, out.shape[1])
-        fade = min(int(0.5 * SR), stop - end) if p.ending != "fade" else stop - end
+            out[:, end:end + kk] += _source(t, ("vocals",), p.clean_vocals, src_end, src_end + kk) \
+                * np.float32(gains[OUTRO])
+            stop = end + kk
+        stop = min(max(stop, end), out.shape[1])
+        if p.ending == "fade":
+            fade = stop - end
+        elif p.ending == "stop":
+            fade = min(256, stop - end)
+        else:
+            fade = min(int(0.5 * SR), stop - end)
         if fade > 0:
             out[:, stop - fade:stop] *= np.linspace(1, 0, fade, dtype=np.float32) ** 2
         out = out[:, :stop]
