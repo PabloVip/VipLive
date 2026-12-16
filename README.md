@@ -54,7 +54,14 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   ambiente (reverb y eco) en la voz del final a capela.
 
 - **Espacio**: escuchar / pausa. **G**: hace «1» del compás el golpe de bombo más cercano
-  al cursor. **⌘O**: añadir canciones. **⌘E**: exportar.
+  al cursor. **⌘O**: añadir canciones. **⌘E**: exportar. **⇧⌘E**: exportar todas.
+  **↑ / ↓**: canción anterior / siguiente. **1–5**: estilos de live. **X**: Live Mashup ↔
+  Extended. **O**: versión ↔ original. **⌘Z / ⇧⌘Z**: deshacer / rehacer.
+- **Comparar con el original** (Versión | Original, junto al botón de escuchar): salta a la
+  canción original en el mismo momento musical, y al volver, a ese punto de la versión.
+- **Arrastrar a rekordbox**: una canción ya exportada se arrastra desde la lista a
+  rekordbox, al Finder o a cualquier app. Con clic derecho, «Mostrar la versión exportada».
+  Al terminar una exportación con la app en segundo plano, su icono salta en el Dock.
 - **Rejilla**: la de VipLive (ajustada al bombo) o la de rekordbox, si la canción ya está
   analizada allí. Se corrige a mano con los botones de pulso y ×2 / ÷2.
 

@@ -33,6 +33,16 @@ ApplicationWindow {
     Shortcut { sequence: "G"; onActivated: vl.markOne() }
     Shortcut { sequences: [StandardKey.Open]; onActivated: vl.openFiles() }
     Shortcut { sequence: "Ctrl+E"; onActivated: vl.exportCurrent() }
+    Shortcut { sequence: "Ctrl+Shift+E"; enabled: vl.readyCount > 1 && !vl.busy; onActivated: vl.exportAll() }
+    Shortcut { sequences: ["Up"]; onActivated: vl.step(-1) }
+    Shortcut { sequences: ["Down"]; onActivated: vl.step(1) }
+    Shortcut { sequence: "1"; enabled: win.ready; onActivated: vl.presetAt(0) }
+    Shortcut { sequence: "2"; enabled: win.ready; onActivated: vl.presetAt(1) }
+    Shortcut { sequence: "3"; enabled: win.ready; onActivated: vl.presetAt(2) }
+    Shortcut { sequence: "4"; enabled: win.ready; onActivated: vl.presetAt(3) }
+    Shortcut { sequence: "5"; enabled: win.ready; onActivated: vl.presetAt(4) }
+    Shortcut { sequence: "X"; enabled: win.ready; onActivated: vl.toggleKind() }
+    Shortcut { sequence: "O"; enabled: win.ready; onActivated: vl.toggleOriginal() }
     Shortcut { sequence: "Ctrl+,"; onActivated: sheet.open = !sheet.open }
     Shortcut { sequences: [StandardKey.Undo]; onActivated: vl.undo() }
     Shortcut { sequences: [StandardKey.Redo]; onActivated: vl.redo() }
@@ -83,9 +93,12 @@ ApplicationWindow {
         GlassMenu {
             id: rowMenu
             property int row: -1
-            actions: [{key: "finder", label: "Mostrar en el Finder"},
-                      {key: "remove", label: "Quitar de la lista", danger: true}]
-            onChosen: (k) => k === "finder" ? vl.revealSong(row) : vl.removeAt(row)
+            property bool hasOut: false
+            actions: (hasOut ? [{key: "out", label: "Mostrar la versión exportada"}] : [])
+                     .concat([{key: "finder", label: "Mostrar el original en el Finder"},
+                              {key: "remove", label: "Quitar de la lista", danger: true}])
+            onChosen: (k) => k === "out" ? vl.revealExported(row)
+                           : k === "finder" ? vl.revealSong(row) : vl.removeAt(row)
         }
 
         ListView {
@@ -108,6 +121,7 @@ ApplicationWindow {
                 required property string status
                 required property real progress
                 required property string cover
+                required property string outFile
                 readonly property bool sel: index === vl.currentIndex
                 width: list.width; height: 60
 
@@ -154,15 +168,42 @@ ApplicationWindow {
                         onClicked: vl.removeAt(row.index)
                     }
                 }
+                Item {
+                    id: dragProxy
+                    width: 1; height: 1
+                    Drag.active: rowMa.drag.active
+                    Drag.dragType: Drag.Automatic
+                    Drag.supportedActions: Qt.CopyAction
+                    Drag.mimeData: ({"text/uri-list": row.outFile})
+                    Drag.hotSpot.x: 21; Drag.hotSpot.y: 21
+                }
+                ToolTipLite {
+                    text: "Arrástrala a rekordbox o al Finder"
+                    show: row.outFile !== "" && hoverTimer.done && !rowMa.drag.active
+                }
+                Timer {
+                    id: hoverTimer
+                    property bool done: false
+                    interval: 900
+                    running: rowMa.containsMouse && row.outFile !== ""
+                    onTriggered: done = true
+                    onRunningChanged: if (!running) done = false
+                }
                 MouseArea {
                     id: rowMa
                     anchors.fill: parent
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     z: -1
+                    // la versión exportada se arrastra a rekordbox, al Finder…
+                    drag.target: row.outFile !== "" ? dragProxy : null
+                    drag.threshold: 8
+                    onPressed: if (row.outFile !== "") thumb.grabToImage(r => dragProxy.Drag.imageSource = r.url, Qt.size(42, 42))
+                    onReleased: { dragProxy.x = 0; dragProxy.y = 0 }
                     onClicked: (ev) => {
                         if (ev.button === Qt.RightButton) {
                             rowMenu.row = row.index
+                            rowMenu.hasOut = row.outFile !== ""
                             rowMenu.showAt(row, ev.x, ev.y)
                         } else vl.select(row.index)
                     }
@@ -276,7 +317,7 @@ ApplicationWindow {
                 visible: win.ready
                 Chip { text: (win.cur.bpm || "") + " BPM" }
                 Chip { text: win.cur.key || ""; visible: !!win.cur.key }
-                Chip { text: vl.duration > 0 ? (win.cur.kind === "extended" ? "Extended: " : "Live: ") + Math.floor(vl.duration / 60) + ":" + ("0" + Math.floor(vl.duration % 60)).slice(-2) : (win.cur.duration || "") }
+                Chip { text: vl.versionDuration > 0 ? (win.cur.kind === "extended" ? "Extended: " : "Live: ") + Math.floor(vl.versionDuration / 60) + ":" + ("0" + Math.floor(vl.versionDuration % 60)).slice(-2) : (win.cur.duration || "") }
             }
             Repeater {
                 model: win.cur.warnings || []
@@ -482,8 +523,20 @@ ApplicationWindow {
             }
             Item { Layout.fillWidth: true }
             Text {
-                text: "Pulsa una parte o la onda para escucharla"
-                color: Qt.rgba(1, 1, 1, 0.45); font.pixelSize: 12
+                text: vl.original ? "Estás escuchando la canción original"
+                                  : "Pulsa una parte o la onda para escucharla"
+                color: vl.original ? "#ffd08a" : Qt.rgba(1, 1, 1, 0.45); font.pixelSize: 12
+                elide: Text.ElideRight
+                Layout.fillWidth: true; Layout.maximumWidth: implicitWidth
+            }
+            Segmented {
+                id: abSel
+                model: ["Versión", "Original"]
+                itemHeight: 30; fontSize: 12
+                currentIndex: vl.original ? 1 : 0
+                onActivated: (i) => vl.setOriginal(i === 1)
+                HoverHandler { id: abHover }
+                ToolTipLite { text: "Compara con la canción original en el mismo punto (O)"; show: abHover.hovered }
             }
         }
     }
