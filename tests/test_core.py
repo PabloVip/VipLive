@@ -761,3 +761,19 @@ def test_no_silent_gap_after_intro(song):
             seg = r.audio[:, o + int(k * beat * SR) + 400:o + int((k + 1) * beat * SR) - 400]
             assert _rms_db(seg) > -45, (preset, k, _rms_db(seg))
         assert R._silent_head(np.zeros((2, SR), np.float32)) == 0
+
+
+def test_voice_alone_at_entry(song):
+    """Hype: al entrar la voz suena sola un compás (sin melodía ni bajo), como en las
+    Hype Intro de referencia; con 0 no cambia nada."""
+    t = make_track(song)
+    p = R.default_params(t, "Hype (con efectos)")
+    assert p.voice_alone == 1 and not p.impact and not p.intro_filter
+    secs, _ = R.make_sections(t, p)
+    acap = [s for s in secs if s.kind == R.ACAPELLA]
+    assert acap[0].stems == ("vocals",) and acap[0].b1 - acap[0].b0 == 1
+    assert acap[1].b0 == acap[0].b1 and "other" in acap[1].stems
+    secs0, _ = R.make_sections(t, R.replace(p, voice_alone=0))
+    assert all(s.stems != ("vocals",) for s in secs0 if s.kind == R.ACAPELLA)
+    r = R.render(t, p, master=False)
+    assert np.isfinite(r.audio).all()

@@ -32,7 +32,7 @@ AUDIO_EXT = {".mp3", ".wav", ".aiff", ".aif", ".flac", ".m4a", ".aac", ".ogg", "
 MODEL = "htdemucs_ft"
 
 PRESET_UI = [
-    ("Hype (con efectos)", "Hype", "Filtro, redoble y golpe", "bolt"),
+    ("Hype (con efectos)", "Hype", "Ritmo que se apaga y redoble", "bolt"),
     ("Live Mashup (como tus ejemplos)", "Clásico", "Como tus live mashups", "wave"),
     ("Extended", "Extended", "Intro y final con ritmo para mezclar", "music"),
     ("Short Edit", "Corta", "Lo esencial del tema para pinchar más canciones", "music"),
@@ -889,7 +889,7 @@ class Controller(QObject):
         if key == "start_bar":
             value = int(value) - 1
         elif key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars", "build_bars",
-                     "drums_out", "choruses"):
+                     "drums_out", "choruses", "voice_alone"):
             value = int(value)
         elif key in ("vocal_space", "fx_level"):
             value = float(value)

@@ -165,6 +165,15 @@ Glass {
                     }
                 }
                 SettingRow {
+                    visible: !sheet.beat && (sheet.p.acapella_bars || 0) > 1
+                    label: "La voz entra sola"; hint: "Sin melodía ni bajo los primeros compases"
+                    Segmented {
+                        model: ["No", "1 comp.", "2 comp."]
+                        currentIndex: Math.max(0, [0, 1, 2].indexOf(sheet.p.voice_alone || 0))
+                        onActivated: (i) => vl.setParam("voice_alone", [0, 1, 2][i])
+                    }
+                }
+                SettingRow {
                     visible: !sheet.beat
                     label: "Melodía filtrada que se abre"; hint: "Empieza apagada y se abre hasta que entra la voz"
                     Toggle { checked: !!sheet.p.intro_filter; onToggled: (on) => vl.setParam("intro_filter", on) }

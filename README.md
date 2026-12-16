@@ -57,8 +57,11 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 
 - Intro: batería (en la 2.ª mitad o en toda la intro, sacada del arranque del tema) para
   cuadrar la mezcla, que al entrar la voz se puede cortar o dejar que siga 1 o 2 compases
-  apagándose con un filtro (como en las Hype Intro), y melodía filtrada que se abre hasta
-  que entra la voz.
+  apagándose con un filtro (como en las Hype Intro), la voz que entra sola 1 o 2 compases
+  (sin melodía ni bajo) y melodía filtrada que se abre hasta que entra la voz.
+- Hype sigue lo medido en tus Hype Intro: intro sin filtrar con batería, que se apaga al
+  entrar la voz mientras esta suena sola un compás, redoble de menos a más y el tema
+  entra limpio, sin golpe de platillo (se pueden activar en Ajustes).
 - Cuando entra el tema: preparación de 1, 2 o 4 compases (redoble de caja sacado de la
   propia canción, subida de ruido, filtro que quita los graves o repetición de la voz),
   silencio en el último pulso y golpe de platillo en el «1». La voz entra siempre seca.

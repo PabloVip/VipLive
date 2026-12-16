@@ -53,6 +53,7 @@ class LiveParams:
     intro_filter: bool = False     # la intro melódica entra filtrada y se abre
     intro_drums: str = "none"      # batería en la intro (INTRO_DRUMS)
     drums_out: int = 0             # compases que esa batería sigue bajo la voz, cerrándose
+    voice_alone: int = 0           # compases de voz sola al entrar (sin melodía ni bajo)
                                    # con un paso bajo (0 = se corta justo al entrar la voz)
     acapella_bars: int = 8
     bass_second_half: bool = True
@@ -77,9 +78,12 @@ PRESETS: dict[str, dict] = {
     # suena entera (sin filtro) con batería y, al entrar la voz, la batería sigue y se
     # apaga cerrando un paso bajo en ~2 compases (los agudos se van en 1, el bombo el último).
     "Hype (con efectos)": dict(
+        # Como las Hype Intro de referencia: intro sin filtrar con batería, que al entrar la
+        # voz se apaga cerrándose mientras la voz suena sola un compás; redoble de menos a
+        # más y el tema entra limpio (0 de 16 entradas llevan golpe de platillo).
         vocal_start="voice", intro_bars=8, intro_filter=False, intro_drums="all", drums_out=2,
-        acapella_bars=8,
-        bass_second_half=True, build="roll", build_bars=2, impact=True, outro_bars=8, outro_source="last",
+        voice_alone=1, acapella_bars=8,
+        bass_second_half=True, build="roll", build_bars=2, impact=False, outro_bars=8, outro_source="last",
         outro_melody=False, ending="echo", vocal_space=0.35),
     "Live Mashup (como tus ejemplos)": dict(
         vocal_start="voice", intro_bars=8, intro_filter=False, intro_drums="half", acapella_bars=8,
@@ -527,8 +531,11 @@ def make_sections(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
 
     if drop > sb:
         half = sb + (drop - sb) // 2 if p.bass_second_half and drop - sb >= 2 else drop
-        if half > sb:
-            secs.append(Section(ACAPELLA, sb, half, ("vocals", "other")))
+        alone = int(np.clip(p.voice_alone, 0, max(half - sb - 1, 0)))
+        if alone:
+            secs.append(Section(ACAPELLA, sb, sb + alone, ("vocals",), note="voz sola"))
+        if half > sb + alone:
+            secs.append(Section(ACAPELLA, sb + alone, half, ("vocals", "other")))
         if drop > half:
             secs.append(Section(ACAPELLA, half, drop, ("vocals", "other", "bass"),
                                 note="entra el bajo"))
