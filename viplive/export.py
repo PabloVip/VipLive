@@ -30,6 +30,7 @@ class ExportOptions:
     write_xml: bool = True
     overwrite: bool = False
     extras: bool = False          # también el a capela y el instrumental de la canción
+    also_extended: bool = False   # con un live mashup, también la versión extended
 
 
 def clean_stem(stem: str) -> str:
@@ -74,6 +75,11 @@ def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = No
             total_time=r.audio.shape[1] / SR, key=a.key)
     if o.extras:
         export_extras(t, p, o)
+    if o.also_extended and getattr(p, "kind", "live") == "live":
+        from dataclasses import replace as _r
+        from .arrange import default_params
+        pe = _r(default_params(t, "Extended"), lufs=p.lufs)
+        export(t, pe, _r(o, extras=False, also_extended=False))
     return out
 
 

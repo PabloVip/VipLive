@@ -34,8 +34,10 @@ quitarla; la papelera de arriba quita las ya exportadas o vacía la lista.
 **Extended** (estilo aparte): la canción entera con 8 compases de intro y 8 de final
 instrumentales para mezclar, como los extended de DJ (medido en 13 de ellos). La intro
 empieza con un compás de batería sola y sigue con el ritmo del tema sin voz; el final
-sigue con el instrumental donde la voz se va y acaba apagándose. Se exporta como
-« (Extended)». Con 0 compases se deja la intro o el final original.
+sigue con el instrumental donde la voz se va y acaba apagándose. Si la canción ya trae
+8 compases con ritmo antes de la voz, se respeta su intro. Se exporta como
+« (Extended)». Con 0 compases se deja la intro o el final original. Con «También la
+versión Extended» (Ajustes → Al exportar) cada live mashup sale también en extended.
 
 **Volumen de las partes**: la intro, la voz con melodía y el final a capela se suben al
 nivel que tienen en los live mashups hechos a mano (la intro unos 5 dB por debajo del
@@ -52,7 +54,14 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   ambiente (reverb y eco) en la voz del final a capela.
 
 - **Espacio**: escuchar / pausa. **G**: hace «1» del compás el golpe de bombo más cercano
-  al cursor. **⌘O**: añadir canciones. **⌘E**: exportar.
+  al cursor. **⌘O**: añadir canciones. **⌘E**: exportar. **⇧⌘E**: exportar todas.
+  **↑ / ↓**: canción anterior / siguiente. **1–5**: estilos de live. **X**: Live Mashup ↔
+  Extended. **O**: versión ↔ original. **⌘Z / ⇧⌘Z**: deshacer / rehacer.
+- **Comparar con el original** (Versión | Original, junto al botón de escuchar): salta a la
+  canción original en el mismo momento musical, y al volver, a ese punto de la versión.
+- **Arrastrar a rekordbox**: una canción ya exportada se arrastra desde la lista a
+  rekordbox, al Finder o a cualquier app. Con clic derecho, «Mostrar la versión exportada».
+  Al terminar una exportación con la app en segundo plano, su icono salta en el Dock.
 - **Rejilla**: la de VipLive (ajustada al bombo) o la de rekordbox, si la canción ya está
   analizada allí. Se corrige a mano con los botones de pulso y ×2 / ÷2.
 

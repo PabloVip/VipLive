@@ -38,6 +38,7 @@ class Item:
     custom: bool = False                 # se ha tocado algún ajuste a mano
     saved: dict | None = None            # ajustes guardados de otra sesión (sin abrir aún)
     was_exported: bool = False
+    out_file: str = ""                # última versión exportada (para arrastrarla)
     overrides: dict | None = None        # ajustes aplicados desde otra canción
     undo: list = field(default_factory=list)     # estados anteriores (⌘Z)
     redo: list = field(default_factory=list)

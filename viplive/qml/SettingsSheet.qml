@@ -273,6 +273,10 @@ Glass {
                     Toggle { checked: sheet.out.keyName; onToggled: (on) => vl.setOutput("keyName", on) }
                 }
                 SettingRow {
+                    label: "También la versión Extended"; hint: "Al exportar un live mashup"
+                    Toggle { checked: !!sheet.out.alsoExt; onToggled: (on) => vl.setOutput("alsoExt", on) }
+                }
+                SettingRow {
                     label: "También a capela e instrumental"; hint: "La canción entera solo con la voz y sin ella"
                     Toggle { checked: !!sheet.out.extras; onToggled: (on) => vl.setOutput("extras", on) }
                 }

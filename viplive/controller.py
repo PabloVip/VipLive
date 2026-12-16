@@ -24,17 +24,17 @@ from . import audio as AU
 from . import covers
 from . import export as X
 from . import waveitem
-from .workers import (AnalyzeWorker, ExportWorker, Item, RenderWorker, TrackCache, fmt,
+from .workers import (AnalyzeWorker, ExportWorker, Item, RenderWorker, TrackCache, band_peaks, fmt,
                       resolve_params, snap_to_kick)
 
 AUDIO_EXT = {".mp3", ".wav", ".aiff", ".aif", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
 MODEL = "htdemucs_ft"
 
 PRESET_UI = [
-    ("Hype (con efectos)", "Hype", "Intro filtrada, redoble y golpe", "bolt"),
+    ("Hype (con efectos)", "Hype", "Filtro, redoble y golpe", "bolt"),
     ("Live Mashup (como tus ejemplos)", "Clásico", "Como tus live mashups", "wave"),
     ("Extended", "Extended", "Intro y final con ritmo para mezclar", "music"),
-    ("Live Mashup desde el estribillo", "Estribillo", "Empieza y acaba en el estribillo",
+    ("Live Mashup desde el estribillo", "Estribillo", "Entra y acaba en el estribillo",
      "star"),
     ("Solo final a capela", "Solo final", "El tema y un final a capela", "end"),
     ("Solo entrada a capela", "Solo entrada", "Entrada a capela y el tema", "start"),
@@ -53,7 +53,7 @@ SESSION = Path(os.environ.get("VIPLIVE_SESSION") or
 # --------------------------------------------------------------------------- lista
 
 class SongModel(QAbstractListModel):
-    ROLES = ["path", "title", "artist", "subtitle", "status", "progress", "cover"]
+    ROLES = ["path", "title", "artist", "subtitle", "status", "progress", "cover", "outFile"]
 
     def __init__(self, ctl: "Controller"):
         super().__init__()
@@ -82,6 +82,9 @@ class SongModel(QAbstractListModel):
             return float(it.progress)
         if r == "cover":
             return f"image://cover/{covers.cover_id(it.path)}"
+        if r == "outFile":   # URL de la versión exportada, si aún existe
+            return QUrl.fromLocalFile(it.out_file).toString() \
+                if it.out_file and os.path.exists(it.out_file) else ""
         if r == "subtitle":
             if it.status == "analizando":
                 return it.message or "Analizando…"
@@ -100,6 +103,15 @@ class SongModel(QAbstractListModel):
     def reset(self):
         self.beginResetModel()
         self.endResetModel()
+
+
+def _envelope(audio: np.ndarray) -> np.ndarray:
+    """Nivel cada 50 ms (para el brillo que sigue a la música)."""
+    hop = int(0.05 * AU.SR)
+    m = audio.mean(0)
+    n = len(m) // hop
+    env = np.sqrt((m[:n * hop].reshape(n, hop) ** 2).mean(1))
+    return env / (np.percentile(env, 98) + 1e-9)
 
 
 # --------------------------------------------------------------------------- controlador
@@ -143,6 +155,9 @@ class Controller(QObject):
         self.default_preset = str(st.value("preset_name", PRESET_UI[0][0]))
         if self.default_preset not in R.PRESETS:
             self.default_preset = PRESET_UI[0][0]
+        self.last_live = str(st.value("live_preset", PRESET_UI[0][0]))
+        if R.PRESETS.get(self.last_live, {}).get("kind", "live") != "live":
+            self.last_live = PRESET_UI[0][0]
         self.out_dir = str(st.value("out_dir", str(Path.home() / "Music" / "VipLive")))
         if self.out_dir.startswith(("/private/tmp", "/tmp", "/var/folders")) or not self.out_dir:
             self.out_dir = str(Path.home() / "Music" / "VipLive")   # nunca una carpeta temporal
@@ -152,10 +167,18 @@ class Controller(QObject):
         self.key_name = st.value("key_name", "false") == "true"
         self.xml = st.value("xml", "true") == "true"
         self.extras = st.value("extras", "false") == "true"
+        self.also_ext = st.value("also_extended", "false") == "true"
 
+        self._orig_on = False          # A/B: escuchando la canción original
+        self._orig = {}                # ruta -> (bandas, envolvente, wav) del original
+        self._ver = None               # (bandas, envolvente, wav) de la versión
         self.player = QMediaPlayer()
         self.audio_out = QAudioOutput()
         self.player.setAudioOutput(self.audio_out)
+        # setPosition se pierde si el audio aún se está cargando: se guarda y se aplica
+        # en cuanto está listo
+        self._pending_pos = None
+        self.player.mediaStatusChanged.connect(self._media_status)
         self.player.positionChanged.connect(lambda _: self.positionChanged.emit())
         self.player.playbackStateChanged.connect(lambda _: self.playingChanged.emit())
         self.level_timer = QTimer(interval=33)
@@ -179,7 +202,7 @@ class Controller(QObject):
         items = []
         for it in self.items:
             d = {"path": it.path, "preset": it.preset, "custom": it.custom,
-                 "exported": it.status == "exportada"}
+                 "exported": it.status == "exportada", "out_file": it.out_file}
             if it.params is not None:
                 d["params"] = asdict(it.params)
             elif it.saved:
@@ -217,6 +240,7 @@ class Controller(QObject):
                 it.custom = bool(e.get("custom"))
                 it.saved = e.get("params") if it.custom else None
                 it.was_exported = bool(e.get("exported"))
+                it.out_file = str(e.get("out_file") or "")
                 it.overrides = e.get("overrides") or None
             sel = data.get("selected", 0)
             self.select(sel if 0 <= sel < len(self.items) else 0)
@@ -226,6 +250,7 @@ class Controller(QObject):
     def save_settings(self):
         st = self.st
         st.setValue("preset_name", self.default_preset)
+        st.setValue("live_preset", self.last_live)
         st.setValue("out_dir", self.out_dir)
         st.setValue("fmt", self.fmt_i)
         st.setValue("lufs_i", self.lufs_i)
@@ -233,6 +258,7 @@ class Controller(QObject):
         st.setValue("key_name", "true" if self.key_name else "false")
         st.setValue("xml", "true" if self.xml else "false")
         st.setValue("extras", "true" if self.extras else "false")
+        st.setValue("also_extended", "true" if self.also_ext else "false")
 
     # ------------------------------------------------------------------ propiedades
     def _cur_item(self) -> Item | None:
@@ -277,11 +303,13 @@ class Controller(QObject):
             d["warnings"] += self.result.warnings
         d["preset"] = it.preset or self.default_preset
         d["custom"] = it.custom
+        d["kind"] = R.PRESETS.get(d["preset"], {}).get("kind", "live")
         return d
 
     @Property("QVariantList", constant=True)
     def presets(self):
-        return [{"name": n, "label": l, "desc": d, "icon": i} for n, l, d, i in PRESET_UI]
+        return [{"name": n, "label": l, "desc": d, "icon": i,
+                 "kind": R.PRESETS[n].get("kind", "live")} for n, l, d, i in PRESET_UI]
 
     @Property("QVariantMap", constant=True)
     def choices(self):
@@ -301,7 +329,7 @@ class Controller(QObject):
 
     @Property("QVariantList", notify=resultChanged)
     def sections(self):
-        if not self.result:
+        if not self.result or self._orig_on:
             return []
         out, last = [], None
         for s in self.result.sections:
@@ -317,7 +345,7 @@ class Controller(QObject):
 
     @Property("QVariantList", notify=resultChanged)
     def cues(self):
-        if not self.result:
+        if not self.result or self._orig_on:
             return []
         return [{"kind": k, "name": n, "t": t, "color": CUE_COLORS.get(k, "#305aff")}
                 for k, n, t in self.result.cues]
@@ -328,15 +356,106 @@ class Controller(QObject):
 
     @Property(float, notify=resultChanged)
     def duration(self):
+        if self._orig_on and self.track is not None:
+            return self.track.mix.shape[1] / AU.SR
         return self.result.audio.shape[1] / AU.SR if self.result else 0.0
+
+    @Property(float, notify=resultChanged)
+    def versionDuration(self):
+        return self.result.audio.shape[1] / AU.SR if self.result else 0.0
+
+    @Property(bool, notify=resultChanged)
+    def original(self):
+        return self._orig_on
+
+    def _v2s(self, t: float) -> float:
+        """Tiempo en la versión -> tiempo en la canción original."""
+        for s in self.result.sections:
+            if s.out_start <= t < s.out_start + s.length:
+                return s.src_start + (t - s.out_start)
+        return min(t, self.track.mix.shape[1] / AU.SR)
+
+    def _s2v(self, t: float) -> float:
+        return self._s2v_with(self.result, t)
+
+    @staticmethod
+    def _s2v_with(r: R.Result, t: float) -> float:
+        """Tiempo en el original -> el mismo momento en la versión (o el más cercano)."""
+        secs = r.sections
+        for s in secs:
+            if s.src_start <= t < s.src_end:
+                return s.out_start + (t - s.src_start)
+        if not secs:
+            return 0.0
+        s = min(secs, key=lambda s: min(abs(t - s.src_start), abs(t - s.src_end)))
+        return s.out_start if t < s.src_start else s.out_start + s.length - 0.05
+
+    def _load_audio(self, bands, env, wav: str, pos: float):
+        was = self.playing
+        waveitem.BANDS["data"] = bands
+        self.wave_version += 1
+        self.env = env
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.player.setSource(QUrl.fromLocalFile(wav))
+        self._set_pos(int(max(pos, 0) * 1000))
+        if was:
+            self.player.play()
+
+    _READY = (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia, QMediaPlayer.BufferingMedia)
+
+    def _set_pos(self, ms: int):
+        if self.player.mediaStatus() in self._READY:
+            self._pending_pos = None
+            self.player.setPosition(ms)
+        else:
+            self._pending_pos = ms
+        self.positionChanged.emit()
+
+    def _media_status(self, st):
+        if self._pending_pos is not None and st in self._READY:
+            ms, self._pending_pos = self._pending_pos, None
+            self.player.setPosition(ms)
+            self.positionChanged.emit()
+
+    @Slot(bool)
+    def setOriginal(self, on: bool):
+        """Escuchar la canción original en el mismo punto, para comparar (A/B)."""
+        if on == self._orig_on or not self.result or self.track is None or self._ver is None:
+            return
+        pos = self._pos_ms() / 1000
+        if on:
+            it = self._cur_item()
+            if it.path not in self._orig:
+                import soundfile as sf
+                mix = self.track.mix
+                f = Path(self.tmp.name) / f"original{len(self._orig)}.wav"
+                sf.write(f, mix.T, AU.SR, subtype="PCM_16")
+                self._orig[it.path] = (band_peaks(mix), _envelope(mix), str(f))
+            bands, env, wav = self._orig[it.path]
+            self._orig_on = True
+            self._load_audio(bands, env, wav, self._v2s(pos))
+        else:
+            self._orig_on = False
+            self._load_audio(*self._ver, self._s2v(pos))
+        self.resultChanged.emit()
+        self.curChanged.emit()
+        self.positionChanged.emit()
+
+    @Slot()
+    def toggleOriginal(self):
+        self.setOriginal(not self._orig_on)
+
+    def _pos_ms(self) -> int:
+        return self._pending_pos if self._pending_pos is not None else self.player.position()
 
     @Property(float, notify=positionChanged)
     def position(self):
-        return self.player.position() / 1000
+        return self._pos_ms() / 1000
 
     @Property(str, notify=positionChanged)
     def timeText(self):
-        return f"{fmt(self.player.position() / 1000)} / {fmt(self.duration)}"
+        return f"{fmt(self._pos_ms() / 1000)} / {fmt(self.duration)}"
 
     @Property(bool, notify=playingChanged)
     def playing(self):
@@ -385,7 +504,7 @@ class Controller(QObject):
                 "fmt": self.fmt_i, "formats": [f[1] for f in FORMATS],
                 "lufs": self.lufs_i, "lufsOptions": [l[1] for l in LUFS],
                 "bpmName": self.bpm_name, "keyName": self.key_name, "xml": self.xml,
-                "extras": self.extras}
+                "extras": self.extras, "alsoExt": self.also_ext}
 
     @Property(bool, notify=busyChanged)
     def busy(self):
@@ -468,6 +587,30 @@ class Controller(QObject):
     def revealSong(self, i: int):
         if 0 <= i < len(self.items):
             subprocess.run(["open", "-R", self.items[i].path])
+
+    @Slot(int)
+    def revealExported(self, i: int):
+        if 0 <= i < len(self.items) and os.path.exists(self.items[i].out_file):
+            subprocess.run(["open", "-R", self.items[i].out_file])
+
+    @Slot(int)
+    def step(self, d: int):
+        """Canción anterior / siguiente (flechas)."""
+        if self.items:
+            self.select(max(0, min(len(self.items) - 1, self.idx + d)))
+
+    @Slot(int)
+    def presetAt(self, i: int):
+        """Teclas 1–5: estilos de live mashup en el orden de las tarjetas."""
+        live = [n for n, *_ in PRESET_UI if R.PRESETS[n].get("kind", "live") == "live"]
+        if 0 <= i < len(live):
+            self.setPreset(live[i])
+
+    @Slot()
+    def toggleKind(self):
+        it = self._cur_item()
+        cur = R.PRESETS.get((it.preset if it else None) or self.default_preset, {})
+        self.setKind("live" if cur.get("kind") == "extended" else "extended")
 
     def _remove_where(self, cond):
         if self.exporter is not None and self.exporter.isRunning():
@@ -552,6 +695,7 @@ class Controller(QObject):
         self.player.setSource(QUrl())
         self.idx = i
         self.track, self.result, self.env = None, None, None
+        self._orig_on, self._ver = False, None
         it = self.items[i]
         self.curChanged.emit()
         self.resultChanged.emit()
@@ -575,9 +719,19 @@ class Controller(QObject):
         self._start_render()
 
     @Slot(str)
+    def setKind(self, kind: str):
+        """Live Mashup o Extended: al volver a live se recupera el último estilo live."""
+        if kind == "extended":
+            self.setPreset("Extended")
+        else:
+            self.setPreset(self.last_live)
+
+    @Slot(str)
     def setPreset(self, name: str):
         it = self._cur_item()
         self.default_preset = name
+        if R.PRESETS.get(name, {}).get("kind", "live") == "live":
+            self.last_live = name
         if not it or not self.track:
             self.curChanged.emit()
             return
@@ -705,23 +859,23 @@ class Controller(QObject):
         if gen != self.gen:
             return
         import soundfile as sf
+        was = self.playing
+        pos = self._pos_ms()
+        if self._orig_on and self.result is not None:   # se estaba escuchando el original
+            pos = int(1000 * self._s2v_with(r, pos / 1000))
+            self._orig_on = False
         self.result = r
         waveitem.BANDS["data"] = bands
         self.wave_version += 1
-        hop = int(0.05 * AU.SR)
-        m = r.audio.mean(0)
-        n = len(m) // hop
-        env = np.sqrt((m[:n * hop].reshape(n, hop) ** 2).mean(1))
-        self.env = env / (np.percentile(env, 98) + 1e-9)
-        was = self.playing
-        pos = self.player.position()
+        self.env = _envelope(r.audio)
         self.preview_n += 1
         f = Path(self.tmp.name) / f"preview{self.preview_n % 2}.wav"
         self.player.stop()
         self.player.setSource(QUrl())
         sf.write(f, r.audio.T, AU.SR, subtype="PCM_16")
+        self._ver = (bands, self.env, str(f))
         self.player.setSource(QUrl.fromLocalFile(str(f)))
-        self.player.setPosition(min(pos, int(r.audio.shape[1] / AU.SR * 1000)))
+        self._set_pos(min(pos, int(r.audio.shape[1] / AU.SR * 1000)))
         if was:
             self.player.play()
         self.resultChanged.emit()
@@ -752,7 +906,7 @@ class Controller(QObject):
     def seek(self, t: float):
         if not self.result:
             return
-        self.player.setPosition(int(max(t, 0) * 1000))
+        self._set_pos(int(max(t, 0) * 1000))
         if not self.playing:
             self.player.play()
 
@@ -770,6 +924,7 @@ class Controller(QObject):
         it = self._cur_item()
         if not self.result or not it or not it.params:
             return
+        self.setOriginal(False)          # los botones de escuchar son de la versión
         secs = self.result.sections
         bar = self.result.bar_len
         if where == "drop":
@@ -834,12 +989,15 @@ class Controller(QObject):
         """El golpe de bombo más cercano al cursor pasa a ser el «1» del compás."""
         if not self.track or not self.result:
             return
-        t_out = self.player.position() / 1000
-        s = next((s for s in self.result.sections
-                  if s.out_start <= t_out < s.out_start + s.length), None)
-        if not s:
-            return
-        t_src = snap_to_kick(self.track.stems["drums"], s.src_start + (t_out - s.out_start), 0.07)
+        t_out = self._pos_ms() / 1000
+        if self._orig_on:
+            t_src = snap_to_kick(self.track.stems["drums"], t_out, 0.07)
+        else:
+            s = next((s for s in self.result.sections
+                      if s.out_start <= t_out < s.out_start + s.length), None)
+            if not s:
+                return
+            t_src = snap_to_kick(self.track.stems["drums"], s.src_start + (t_out - s.out_start), 0.07)
         a = self._cur_item().analysis
         self._apply_analysis(a.with_grid(A.Grid(a.grid.bpm, t_src, "manual")))
         self.toast.emit(f"«1» marcado en {fmt(t_src)} de la canción original")
@@ -870,6 +1028,8 @@ class Controller(QObject):
             self.xml = bool(value)
         elif key == "extras":
             self.extras = bool(value)
+        elif key == "alsoExt":
+            self.also_ext = bool(value)
         self.outputChanged.emit()
 
     @Slot()
@@ -880,7 +1040,8 @@ class Controller(QObject):
     def _opts(self) -> X.ExportOptions:
         return X.ExportOptions(out_dir=self.out_dir, ext=FORMATS[self.fmt_i][0],
                                bpm_in_name=self.bpm_name, key_in_name=self.key_name,
-                               write_xml=self.xml, extras=self.extras)
+                               write_xml=self.xml, extras=self.extras,
+                               also_extended=self.also_ext)
 
     def _queue_export(self, jobs):
         if self.busy or not jobs:
@@ -928,6 +1089,7 @@ class Controller(QObject):
         r = self._row(path)
         if r >= 0:
             self.items[r].status = "exportada"
+            self.items[r].out_file = out
             self.model.changed(r)
             self._touch()
 
@@ -938,3 +1100,9 @@ class Controller(QObject):
             where = self.out_dir.replace(str(Path.home()), "~")
             self.toast.emit(f"{n} versión guardada en {where}" if n == 1 else
                             f"{n} versiones guardadas en {where}")
+            # si la app está detrás, el icono del Dock salta para avisar
+            from PySide6.QtGui import QGuiApplication
+            app = QGuiApplication.instance()
+            if app and app.applicationState() != Qt.ApplicationActive:
+                for w in app.topLevelWindows():
+                    w.alert(0)

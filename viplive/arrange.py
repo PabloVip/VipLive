@@ -208,7 +208,14 @@ def make_extended(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
     m, n_out = max(p.intro_bars, 0), max(p.outro_bars, 0)
     secs: list[Section] = []
     song_start = sb if m else 0
-    if m:
+    bars = a.bar_times
+    lev = [level_db(t.stems["drums"], bars[i], bars[i + 1]) for i in range(nb)]
+    ref = float(np.percentile(lev, 90))
+    # Si el original ya tiene esos compases con ritmo antes de la voz (p. ej. ya es una
+    # versión extended), se deja su intro tal cual: suena más natural que un bucle.
+    if m and sb >= m and all(lev[i] > ref - 8 for i in range(sb - m, sb)):
+        secs.append(Section(BEAT_INTRO, sb - m, sb, ("mix",), note="intro original"))
+    elif m:
         bb = beat_bar(t, sb, eb)
         loop = max(1, min(4, nb - bb))
         # 1.er compás: la batería sola; después, el instrumental del tema en bucle
@@ -225,9 +232,6 @@ def make_extended(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
     if n_out:
         # si el original sigue con batería tras la voz, se usa tal cual (sin la voz);
         # si no, el instrumental de los últimos compases en bucle
-        bars = a.bar_times
-        lev = [level_db(t.stems["drums"], bars[i], bars[i + 1]) for i in range(nb)]
-        ref = float(np.percentile(lev, 90))
         follow = 0
         while follow < n_out and eb + follow < nb and lev[eb + follow] > ref - 10:
             follow += 1
