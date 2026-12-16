@@ -2,3 +2,7 @@
 __pycache__/
 *.pyc
 .DS_Store
+
+# ejemplos de audio (solo locales)
+ejemplos/*
+!ejemplos/LEEME.md
