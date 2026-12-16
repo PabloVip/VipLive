@@ -24,26 +24,31 @@ from . import audio as AU
 from . import covers
 from . import export as X
 from . import waveitem
-from .workers import (AnalyzeWorker, ExportWorker, Item, RenderWorker, TrackCache, band_peaks, fmt,
+from .models import DOWNLOAD_PREFIX
+from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, RenderWorker, TrackCache, band_peaks, bar_grid, fmt,
                       resolve_params, snap_to_kick)
 
 AUDIO_EXT = {".mp3", ".wav", ".aiff", ".aif", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
 MODEL = "htdemucs_ft"
 
 PRESET_UI = [
-    ("Hype (con efectos)", "Hype", "Filtro, redoble y golpe", "bolt"),
+    ("Hype (con efectos)", "Hype", "Ritmo que se apaga y redoble", "bolt"),
     ("Live Mashup (como tus ejemplos)", "Clásico", "Como tus live mashups", "wave"),
     ("Extended", "Extended", "Intro y final con ritmo para mezclar", "music"),
+    ("Short Edit", "Corta", "Lo esencial del tema para pinchar más canciones", "music"),
     ("Live Mashup desde el estribillo", "Estribillo", "Entra y acaba en el estribillo",
      "star"),
     ("Solo final a capela", "Solo final", "El tema y un final a capela", "end"),
     ("Solo entrada a capela", "Solo entrada", "Entrada a capela y el tema", "start"),
 ]
 SECTION_COLORS = {R.BEAT_INTRO: "#34d1bf", R.BEAT_OUTRO: "#f5a524", R.INTRO: "#4aa8ff", R.ACAPELLA: "#c084fc", R.FULL: "#e5e7eb",
-                  R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae"}
+                  R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae", R.LAST_HOOK: "#facc15"}
 SECTION_SHORT = {R.BEAT_INTRO: "Intro", R.BEAT_OUTRO: "Final", R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema", R.OUTRO: "Final",
-                 R.TAIL: "Cola"}
-CUE_COLORS = {"beat_intro": "#28e214", "beat_outro": "#ff8c00", "intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b"}
+                 R.TAIL: "Cola", R.LAST_HOOK: "Estribillo"}
+CUE_COLORS = {"beat_intro": "#28e214", "beat_outro": "#ff8c00", "intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b",
+              "last_hook": "#e0c800"}
+KINDS = ["live", "extended", "short"]      # orden del selector (y de la tecla X)
+KIND_PRESET = {"extended": "Extended", "short": "Short Edit"}
 FORMATS = [(".mp3", "MP3"), (".wav", "WAV"), (".aiff", "AIFF"), (".flac", "FLAC")]
 LUFS = [(None, "Original"), (-9.0, "−9 LUFS"), (-11.0, "−11"), (-14.0, "−14")]
 SESSION = Path(os.environ.get("VIPLIVE_SESSION") or
@@ -72,8 +77,8 @@ class SongModel(QAbstractListModel):
         r = self.ROLES[role - Qt.UserRole]
         if r == "path":
             return it.path
-        if r == "title":
-            return it.title or Path(it.path).stem
+        if r == "title":   # sin «[102 Bpm] [1A]» y similares del nombre del archivo
+            return X.clean_stem(it.title or Path(it.path).stem)
         if r == "artist":
             return it.artist
         if r == "status":
@@ -87,6 +92,8 @@ class SongModel(QAbstractListModel):
                 if it.out_file and os.path.exists(it.out_file) else ""
         if r == "subtitle":
             if it.status == "analizando":
+                if it.message.startswith(DOWNLOAD_PREFIX):     # la fila es estrecha
+                    return f"Descargando · {int(it.progress * 100)} %"
                 return it.message or "Analizando…"
             if it.status == "pendiente":
                 return "En cola"
@@ -170,6 +177,7 @@ class Controller(QObject):
         self.also_ext = st.value("also_extended", "false") == "true"
 
         self._orig_on = False          # A/B: escuchando la canción original
+        self._ab_anchor = None         # (tiempo en la versión, tiempo en el original) al saltar
         self._orig = {}                # ruta -> (bandas, envolvente, wav) del original
         self._ver = None               # (bandas, envolvente, wav) de la versión
         self.player = QMediaPlayer()
@@ -281,15 +289,20 @@ class Controller(QObject):
         it = self._cur_item()
         if not it:
             return {"status": "none"}
-        d = {"status": it.status, "title": it.title or Path(it.path).stem,
+        d = {"status": it.status, "path": it.path, "title": X.clean_stem(it.title or Path(it.path).stem),
              "artist": it.artist, "cover": f"image://cover/{covers.cover_id(it.path)}",
              "message": it.message, "progress": float(it.progress),
+             "downloading": it.status == "analizando" and it.message.startswith(DOWNLOAD_PREFIX),
              "palette": covers.palette(it.path), "warnings": []}
         a = it.analysis
         if a:
             d["bpm"] = f"{a.grid.bpm:.2f}".rstrip("0").rstrip(".")
             d["key"] = (f"{a.camelot} · {a.key}" + ("" if a.key_from_tags else " (aprox.)")
                         if a.camelot else "")
+            d["keyFromFile"] = bool(a.key_from_tags)
+            d["keyTip"] = ("Del nombre del archivo" if a.key_source == "nombre" else
+                           "De la etiqueta del archivo" if a.key_from_tags else
+                           "Detectada por VipLive: puede fallar")
             d["duration"] = fmt(a.duration)
             if a.tempo_variable:
                 lo, hi = a.tempo_range or (a.grid.bpm, a.grid.bpm)
@@ -376,25 +389,53 @@ class Controller(QObject):
         return min(t, self.track.mix.shape[1] / AU.SR)
 
     def _s2v(self, t: float) -> float:
-        return self._s2v_with(self.result, t)
+        return self._s2v_with(self.result, t, self._ab_hint(t))
+
+    def _ab_hint(self, t: float) -> float | None:
+        """Dónde «debería» caer en la versión: el punto del que se saltó al original más
+        lo que se ha avanzado desde entonces."""
+        if self._ab_anchor is None:
+            return None
+        v0, s0 = self._ab_anchor
+        return v0 + (t - s0)
 
     @staticmethod
-    def _s2v_with(r: R.Result, t: float) -> float:
-        """Tiempo en el original -> el mismo momento en la versión (o el más cercano)."""
+    def _s2v_with(r: R.Result, t: float, hint: float | None = None) -> float:
+        """Tiempo en el original -> el mismo momento en la versión (o el más cercano).
+        Un mismo trozo del original puede sonar varias veces (la intro reutiliza
+        compases de la parte cantada): se elige el más cercano a `hint`."""
         secs = r.sections
-        for s in secs:
-            if s.src_start <= t < s.src_end:
-                return s.out_start + (t - s.src_start)
+        cands = [s.out_start + (t - s.src_start) for s in secs if s.src_start <= t < s.src_end]
+        if cands:
+            return min(cands, key=lambda v: abs(v - hint)) if hint is not None else cands[0]
         if not secs:
             return 0.0
         s = min(secs, key=lambda s: min(abs(t - s.src_start), abs(t - s.src_end)))
         return s.out_start if t < s.src_start else s.out_start + s.length - 0.05
 
+    def _set_wave(self, bands):
+        """La onda que se ve (versión u original) con su rejilla de compases."""
+        bars = None
+        if self.track is not None:
+            bt = self.track.analysis.bar_times
+            bars = bar_grid(bt, None if self._orig_on or self.result is None else self.result.sections)
+        waveitem.set_wave(bands, PEAK_RATE, bars)
+        self.wave_version += 1
+
+    @Property(float, notify=resultChanged)
+    def barLen(self):
+        """Duración de un compás en lo que se ve (para el zoom de la onda)."""
+        if self._orig_on and self.track is not None:
+            return self.track.analysis.grid.bar
+        return self.result.bar_len if self.result else 2.0
+
     def _load_audio(self, bands, env, wav: str, pos: float):
         was = self.playing
-        waveitem.BANDS["data"] = bands
-        self.wave_version += 1
+        self._set_wave(bands)
         self.env = env
+        # mientras se cambia el audio, la posición es ya la nueva (si no, el cursor y la
+        # vista con zoom saltan un momento al principio)
+        self._pending_pos = int(max(pos, 0) * 1000)
         self.player.stop()
         self.player.setSource(QUrl())
         self.player.setSource(QUrl.fromLocalFile(wav))
@@ -434,7 +475,8 @@ class Controller(QObject):
                 self._orig[it.path] = (band_peaks(mix), _envelope(mix), str(f))
             bands, env, wav = self._orig[it.path]
             self._orig_on = True
-            self._load_audio(bands, env, wav, self._v2s(pos))
+            self._ab_anchor = (pos, self._v2s(pos))
+            self._load_audio(bands, env, wav, self._ab_anchor[1])
         else:
             self._orig_on = False
             self._load_audio(*self._ver, self._s2v(pos))
@@ -495,6 +537,15 @@ class Controller(QObject):
                         f"rekordbox pone el «1» {beats} pulso(s) más tarde") + f" (±{ms:.0f} ms)."
             else:
                 info = f"rekordbox la analizó a {rb.bpm:.2f} BPM."
+        if a.file_bpm:
+            src = "el nombre del archivo" if a.file_bpm_source == "nombre" else "la etiqueta"
+            fb = f"{a.file_bpm:g}"
+            if a.bpm_fix == 2:
+                info += f" Tempo doblado: {src} dice {fb} BPM."
+            elif a.bpm_fix == 0.5:
+                info += f" Tempo a la mitad: {src} dice {fb} BPM."
+            elif A.octave_factor(a.auto_grid.bpm, a.file_bpm) is None:
+                info += f" Ojo: {src} dice {fb} BPM y aquí se miden {a.auto_grid.bpm:.0f}."
         return {"bpm": round(a.grid.bpm, 2), "source": a.grid.source, "options": opts,
                 "info": info}
 
@@ -608,9 +659,10 @@ class Controller(QObject):
 
     @Slot()
     def toggleKind(self):
+        """Tecla X: Live Mashup → Extended → Corta → Live Mashup…"""
         it = self._cur_item()
-        cur = R.PRESETS.get((it.preset if it else None) or self.default_preset, {})
-        self.setKind("live" if cur.get("kind") == "extended" else "extended")
+        cur = R.PRESETS.get((it.preset if it else None) or self.default_preset, {}).get("kind", "live")
+        self.setKind(KINDS[(KINDS.index(cur) + 1) % len(KINDS)] if cur in KINDS else "live")
 
     def _remove_where(self, cond):
         if self.exporter is not None and self.exporter.isRunning():
@@ -647,6 +699,7 @@ class Controller(QObject):
         self.analyzer.progress.connect(self._an_progress)
         self.analyzer.done.connect(self._an_done)
         self.analyzer.failed.connect(self._an_failed)
+        self.analyzer.notice.connect(self.toast)
         self.analyzer.finished.connect(self._next_analysis)
         self.analyzer.start()
 
@@ -675,6 +728,18 @@ class Controller(QObject):
         self.countChanged.emit()
         if r == self.idx:
             self._open(it)
+
+    @Slot()
+    def retryCurrent(self):
+        """Vuelve a poner en cola la canción que falló (p. ej. sin internet)."""
+        it = self._cur_item()
+        if not it or it.status != "error":
+            return
+        it.status, it.message, it.progress = "pendiente", "", 0.0
+        self.model.changed(self.idx)
+        self.curChanged.emit()
+        self.pending.append(it.path)
+        self._next_analysis()
 
     def _an_failed(self, path, msg):
         r = self._row(path)
@@ -720,9 +785,9 @@ class Controller(QObject):
 
     @Slot(str)
     def setKind(self, kind: str):
-        """Live Mashup o Extended: al volver a live se recupera el último estilo live."""
-        if kind == "extended":
-            self.setPreset("Extended")
+        """Live Mashup, Extended o Corta: al volver a live se recupera el último estilo live."""
+        if kind in KIND_PRESET:
+            self.setPreset(KIND_PRESET[kind])
         else:
             self.setPreset(self.last_live)
 
@@ -823,7 +888,8 @@ class Controller(QObject):
             return
         if key == "start_bar":
             value = int(value) - 1
-        elif key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars", "build_bars"):
+        elif key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars", "build_bars",
+                     "drums_out", "choruses", "voice_alone"):
             value = int(value)
         elif key in ("vocal_space", "fx_level"):
             value = float(value)
@@ -862,14 +928,14 @@ class Controller(QObject):
         was = self.playing
         pos = self._pos_ms()
         if self._orig_on and self.result is not None:   # se estaba escuchando el original
-            pos = int(1000 * self._s2v_with(r, pos / 1000))
+            pos = int(1000 * self._s2v_with(r, pos / 1000, self._ab_hint(pos / 1000)))
             self._orig_on = False
         self.result = r
-        waveitem.BANDS["data"] = bands
-        self.wave_version += 1
+        self._set_wave(bands)
         self.env = _envelope(r.audio)
         self.preview_n += 1
         f = Path(self.tmp.name) / f"preview{self.preview_n % 2}.wav"
+        self._pending_pos = min(pos, int(r.audio.shape[1] / AU.SR * 1000))
         self.player.stop()
         self.player.setSource(QUrl())
         sf.write(f, r.audio.T, AU.SR, subtype="PCM_16")
@@ -934,6 +1000,11 @@ class Controller(QObject):
                 self.seek(max(full.out_start - back * bar, 0))
         elif where == "intro":
             self.seek(0)
+        elif where == "cut":
+            # versión corta: 4 compases antes del salto al último estribillo
+            hook = next((s for s in secs if s.kind == R.LAST_HOOK), None)
+            if hook:
+                self.seek(max(hook.out_start - 4 * bar, 0))
         else:
             outs = [s for s in secs if s.kind in (R.OUTRO, R.BEAT_OUTRO)]
             if outs:

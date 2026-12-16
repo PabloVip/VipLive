@@ -14,7 +14,8 @@ desde Launchpad o Spotlight; también vale `VipLive.command`.
 
 Para otro Mac, `tools/build_mac_dmg.sh` crea `dist/VipLive.dmg` con la app completa (no
 necesita esta carpeta ni Python). En ese Mac hace falta ffmpeg (`brew install ffmpeg`) y
-la primera canción tarda más porque se descargan los modelos. Como no está firmada con
+la primera canción tarda más porque se descargan los modelos (unos 430 MB, con su
+porcentaje en la lista; si no hay internet lo dice y se puede reintentar). Como no está firmada con
 una cuenta de Apple, la primera vez hay que abrirla con clic derecho → Abrir.
 
 1. **Suelta canciones** (o carpetas) en la ventana o sobre el icono del Dock. Se preparan
@@ -39,6 +40,15 @@ sigue con el instrumental donde la voz se va y acaba apagándose. Si la canción
 « (Extended)». Con 0 compases se deja la intro o el final original. Con «También la
 versión Extended» (Ajustes → Al exportar) cada live mashup sale también en extended.
 
+**Corta** (short edit, como las de las DJ pools): lo esencial del tema para pinchar más
+canciones por hora, unos 2–2:45 min. 8 compases de intro con ritmo, la 1.ª estrofa y el
+1.er estribillo, un salto al último estribillo y 8 compases de final instrumental: se
+quitan la 2.ª estrofa, el puente y los estribillos repetidos. El salto se hace en una
+línea de compás, en el sitio (entre los inicios de frase de 4 compases) donde menos se
+nota: se compara la armonía de cada pulso para que lo que suena después del salto sea lo
+mismo que venía en el original. En Ajustes se eligen los estribillos (1, 2 o 3) y hay un
+botón para escuchar el salto. Se exporta como « (Short Edit)».
+
 **Volumen de las partes**: la intro, la voz con melodía y el final a capela se suben al
 nivel que tienen en los live mashups hechos a mano (la intro unos 5 dB por debajo del
 tema). Se quita en Ajustes → «Igualar el volumen».
@@ -46,7 +56,12 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 **Efectos** (en Ajustes, cada uno con su botón para escucharlo):
 
 - Intro: batería (en la 2.ª mitad o en toda la intro, sacada del arranque del tema) para
-  cuadrar la mezcla, y melodía filtrada que se abre hasta que entra la voz.
+  cuadrar la mezcla, que al entrar la voz se puede cortar o dejar que siga 1 o 2 compases
+  apagándose con un filtro (como en las Hype Intro), la voz que entra sola 1 o 2 compases
+  (sin melodía ni bajo) y melodía filtrada que se abre hasta que entra la voz.
+- Hype sigue lo medido en tus Hype Intro: intro sin filtrar con batería, que se apaga al
+  entrar la voz mientras esta suena sola un compás, redoble de menos a más y el tema
+  entra limpio, sin golpe de platillo (se pueden activar en Ajustes).
 - Cuando entra el tema: preparación de 1, 2 o 4 compases (redoble de caja sacado de la
   propia canción, subida de ruido, filtro que quita los graves o repetición de la voz),
   silencio en el último pulso y golpe de platillo en el «1». La voz entra siempre seca.
@@ -55,8 +70,8 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 
 - **Espacio**: escuchar / pausa. **G**: hace «1» del compás el golpe de bombo más cercano
   al cursor. **⌘O**: añadir canciones. **⌘E**: exportar. **⇧⌘E**: exportar todas.
-  **↑ / ↓**: canción anterior / siguiente. **1–5**: estilos de live. **X**: Live Mashup ↔
-  Extended. **O**: versión ↔ original. **⌘Z / ⇧⌘Z**: deshacer / rehacer.
+  **↑ / ↓**: canción anterior / siguiente. **1–5**: estilos de live. **X**: Live Mashup →
+  Extended → Corta. **O**: versión ↔ original. **⌘Z / ⇧⌘Z**: deshacer / rehacer.
 - **Comparar con el original** (Versión | Original, junto al botón de escuchar): salta a la
   canción original en el mismo momento musical, y al volver, a ese punto de la versión.
 - **Arrastrar a rekordbox**: una canción ya exportada se arrastra desde la lista a
@@ -107,6 +122,12 @@ VipLive es propio.
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m pytest tests   # pruebas con audio sintético
 ```
-Necesita `ffmpeg` (`brew install ffmpeg`). La primera vez se descargan los modelos (~500 MB).
+Las mismas pruebas corren solas en GitHub Actions (`.github/workflows/tests.yml`, en Linux y
+sin modelos) con cada push y cada PR.
+
+Necesita `ffmpeg` (`brew install ffmpeg`). La primera vez se descargan los modelos (~430 MB,
+ver `viplive/models.py`): Demucs htdemucs_ft de Hugging Face (`~/.cache/huggingface`),
+beat_this en `~/.cache/torch/hub/checkpoints` y All-In-One en `~/.cache/all-in-one-mlx`.
+Después todo funciona sin conexión.
 Las pistas separadas se guardan en `~/Library/Caches/VipLive` (máximo 8 GB; se borran
 solas las menos usadas).

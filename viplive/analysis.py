@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import warnings
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Callable
 
@@ -19,7 +19,7 @@ from .audio import SR
 from .separation import STEMS, cache_dir
 
 ANALYSIS_VERSION = 3
-BPM_MIN, BPM_MAX = 75.0, 150.0   # rango al que se pliega el tempo (88 y no 176, etc.)
+BPM_MIN, BPM_MAX = 76.0, 152.0   # rango al que se pliega el tempo (88 y no 176; 150 y no 75)
 Progress = Callable[[str, float], None]
 
 
@@ -61,11 +61,19 @@ class Analysis:
     vocal_frac: list[float] = field(default_factory=list)
     first_vocal_bar: int = 0
     last_vocal_bar: int = 0
+    # lo que dice el archivo (etiquetas o nombre); se recalcula al cargar, no se guarda
+    key_source: str = ""         # «etiqueta» | «nombre» | «» (detectada)
+    file_bpm: float | None = None
+    file_bpm_source: str = ""
+    bpm_fix: float = 1.0         # ×2 o ×0,5 aplicado a la rejilla según el archivo
+
+    _DERIVED = ("bar_times", "vocal_frac")
+    _TRANSIENT = ("key_source", "file_bpm", "file_bpm_source", "bpm_fix")
 
     # ---- serialización
     def to_json(self) -> str:
         d = asdict(self)
-        for k in ("bar_times", "vocal_frac"):
+        for k in self._DERIVED + self._TRANSIENT:
             d.pop(k)
         return json.dumps(d)
 
@@ -80,7 +88,8 @@ class Analysis:
         d["segments"] = [tuple(x) for x in d["segments"]]
         if d.get("tempo_range"):
             d["tempo_range"] = tuple(d["tempo_range"])
-        a = cls(**d)
+        names = {f.name for f in fields(cls)}
+        a = cls(**{k: v for k, v in d.items() if k in names})
         a.rebuild_bars()
         return a
 
@@ -114,6 +123,8 @@ class Analysis:
 
     def with_grid(self, grid: Grid) -> "Analysis":
         b = Analysis.from_json(self.to_json())
+        for k in self._TRANSIENT:
+            setattr(b, k, getattr(self, k))
         b.grid = grid
         b.rebuild_bars()
         return b
@@ -222,9 +233,12 @@ def run_beat_this(audio: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     try:
         import torch
         from beat_this.inference import Audio2Beats
+
+        from .models import beat_this_checkpoint
         if _beat_model is None:
             dev = "mps" if torch.backends.mps.is_available() else "cpu"
-            _beat_model = Audio2Beats(checkpoint_path="final0", device=dev, dbn=False)
+            _beat_model = Audio2Beats(checkpoint_path=beat_this_checkpoint("final0"), device=dev,
+                                      dbn=False)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             beats, downs = _beat_model(audio.mean(0), SR)
@@ -407,6 +421,9 @@ def parse_key_tag(s: str) -> tuple[str, str] | None:
     """Convierte una etiqueta de tonalidad («Am», «8A», «F#m», «Ebm»…) a (nombre, camelot)."""
     import re
     s = s.strip()
+    m = re.fullmatch(r"(\d{1,2})([dm])", s)        # Open Key (Traktor): 1d = C = 8B
+    if m and 1 <= int(m.group(1)) <= 12:
+        s = f"{(int(m.group(1)) + 6) % 12 + 1}{'A' if m.group(2) == 'm' else 'B'}"
     m = re.fullmatch(r"(\d{1,2})([ABab])", s)
     if m:
         num, letter = int(m.group(1)), m.group(2).upper()
@@ -583,18 +600,79 @@ def analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], model: s
     return a
 
 
+# --------------------------------------------------------------------------- lo que dice el archivo
+
+OCTAVE_TOL = 0.03      # el BPM del archivo tiene que cuadrar (×1, ×2 o ×½) con un 3 %
+
+
+def octave_factor(measured: float, ref: float, tol: float = OCTAVE_TOL) -> float | None:
+    """Por cuánto multiplicar el BPM medido para que coincida con el del archivo: 1, 2
+    o 0,5. None si no cuadra con ninguno (el nombre puede hablar de otra versión)."""
+    if not measured or not ref:
+        return None
+    for f in (1.0, 2.0, 0.5):
+        if abs(measured * f / ref - 1) <= tol:
+            return f
+    return None
+
+
+def _scaled(g: Grid, f: float) -> Grid:
+    # igual que los botones ÷2 / ×2: mismo «1» de compás, otro tempo
+    return Grid(g.bpm * f, g.t0, g.source)
+
+
+def apply_file_hints(a: Analysis, hints) -> Analysis:
+    """Usa la tonalidad y el BPM que trae el archivo (ver filehints). Es barato e
+    idempotente, así que se aplica cada vez que se carga un análisis, también los ya
+    guardados en caché.
+    - Tonalidad: la del archivo sustituye a la detectada (la nuestra es aproximada).
+    - BPM: la rejilla medida (pegada al bombo) no se toca; solo se corrige si está a
+      medio o doble tempo respecto al del archivo. Una rejilla puesta a mano tampoco."""
+    if hints is None:
+        return a
+    if hints.camelot:
+        a.key, a.camelot, a.key_from_tags = hints.key, hints.camelot, True
+        a.key_source = hints.key_source or "etiqueta"
+    for bpm, src in hints.bpms:
+        f = octave_factor(a.auto_grid.bpm, bpm)
+        if f is None:
+            continue
+        a.file_bpm, a.file_bpm_source = bpm, src
+        if f != 1:
+            a.bpm_fix = f
+            a.auto_grid = _scaled(a.auto_grid, f)
+            if a.tempo_range:
+                a.tempo_range = (a.tempo_range[0] * f, a.tempo_range[1] * f)
+        if a.grid.source == "auto":
+            fg = octave_factor(a.grid.bpm, bpm)
+            if fg and fg != 1:
+                a.grid = _scaled(a.grid, fg)
+                a.rebuild_bars()
+        break
+    else:
+        if hints.bpms:              # lo dice el archivo pero no cuadra: solo se informa
+            a.file_bpm, a.file_bpm_source = hints.bpms[0]
+    return a
+
+
 def load_or_analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], model: str,
-                    tag_key: str | None = None, progress: Progress | None = None) -> Analysis:
+                    hints=None, progress: Progress | None = None) -> Analysis:
+    """`hints`: lo que dice el archivo (filehints.FileHints); si es None se lee aquí."""
+    if hints is None:
+        from . import filehints
+        hints = filehints.from_file(path)
     cfile = cache_dir(path, model) / "analysis.json"
+    a = None
     if cfile.exists():
         try:
-            return Analysis.from_json(cfile.read_text())
+            a = Analysis.from_json(cfile.read_text())
         except Exception:
             pass
-    a = analyze(path, audio, stems, model, tag_key, progress)
-    cfile.parent.mkdir(parents=True, exist_ok=True)
-    cfile.write_text(a.to_json())
-    return a
+    if a is None:
+        a = analyze(path, audio, stems, model, None, progress)
+        cfile.parent.mkdir(parents=True, exist_ok=True)
+        cfile.write_text(a.to_json())
+    return apply_file_hints(a, hints)
 
 
 def save_grid(path: str, model: str, a: Analysis) -> None:

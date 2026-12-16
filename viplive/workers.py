@@ -14,6 +14,8 @@ from . import analysis as A
 from . import arrange as R
 from . import audio as AU
 from . import export as X
+from . import models as M
+from . import filehints as FH
 from . import separation as S
 
 
@@ -105,21 +107,38 @@ class AnalyzeWorker(QThread):
     progress = Signal(str, str, float)       # ruta, mensaje, fracción
     done = Signal(str, object)               # ruta, análisis
     failed = Signal(str, str)
+    notice = Signal(str)                     # aviso suelto (p. ej. «se descargan los modelos»)
 
     def __init__(self, paths: list[str], model: str):
         super().__init__()
         self.paths, self.model = paths, model
+        self.warned = False
+
+    def get_models(self, p: str, cb) -> None:
+        """La primera vez faltan los modelos de IA: se descargan aquí, con su porcentaje
+        en la barra de la canción, antes de separar y analizar."""
+        cdir = S.cache_dir(p, self.model)
+        need = M.missing(M.files(self.model, separation=not S.has_stems(cdir),
+                                 analysis=not (cdir / "analysis.json").exists()))
+        if not need:
+            return
+        if not self.warned:
+            self.warned = True
+            self.notice.emit(f"Primera vez: descargando los modelos de IA (unos "
+                             f"{M.total_mb(need)} MB). Solo hace falta una vez")
+        M.download(need, cb)
 
     def run(self):
         for p in self.paths:
             try:
                 cb = lambda m, f, p=p: self.progress.emit(p, m, f)
+                self.get_models(p, cb)
                 cb("Leyendo el audio…", 0.0)
                 mix = AU.decode(p)
                 tags = AU.read_tags(p)
                 stems = S.separate(p, mix, self.model,
                                    lambda m, f: cb(m, 0.05 + 0.75 * f))
-                a = A.load_or_analyze(p, mix, stems, self.model, tags.key,
+                a = A.load_or_analyze(p, mix, stems, self.model, FH.from_file(p, tags),
                                       lambda m, f: cb(m, 0.8 + 0.2 * f))
                 if len(a.bar_times) - 1 < MIN_BARS:
                     raise ValueError(f"Es demasiado corta ({fmt(a.duration)}) para hacer una "
@@ -178,24 +197,49 @@ class ExportWorker(QThread):
         self.finished_all.emit(ok)
 
 
-def band_peaks(audio: np.ndarray, n: int = 2400) -> np.ndarray:
-    """Picos por banda (graves, medios, agudos) para pintar la onda como rekordbox."""
+# La onda se guarda a resolución fina (un pico cada PEAK_HOP muestras a 11 025 Hz, unas
+# 345 columnas por segundo) para poder hacer zoom hasta pocos compases; la vista
+# junta columnas (máximo) según el zoom. Una canción de 6 min ocupa ~1,5 MB.
+PEAK_HOP = 32
+PEAK_RATE = AU.SR / 4 / PEAK_HOP          # columnas por segundo
+
+
+def band_peaks(audio: np.ndarray) -> np.ndarray:
+    """Picos por banda (graves, medios, agudos) para pintar la onda como rekordbox:
+    float32 (3, n) con PEAK_RATE columnas por segundo, en 0..1."""
     from scipy.signal import butter, resample_poly, sosfilt
     y = resample_poly(audio.mean(0), 1, 4)          # 11 025 Hz basta para pintar
     sr = AU.SR / 4
     lo = sosfilt(butter(2, 180, "lowpass", fs=sr, output="sos"), y)
     mid = sosfilt(butter(2, [180, 2500], "bandpass", fs=sr, output="sos"), y)
     hi = sosfilt(butter(2, 2500, "highpass", fs=sr, output="sos"), y)
-    L = len(y) // n * n
-    if L == 0:
-        return np.zeros((3, n))
-    out = np.stack([np.abs(b[:L]).reshape(n, -1).max(1) for b in (lo, mid, hi)])
-    # escala común (como rekordbox): los graves llenan, los agudos quedan dentro
-    ref = np.percentile(out.max(0), 99.5) + 1e-9
+    n = len(y) // PEAK_HOP
+    if n == 0:
+        return np.zeros((3, 1), np.float32)
+    L = n * PEAK_HOP
+    out = np.stack([np.abs(b[:L]).reshape(n, -1).max(1) for b in (lo, mid, hi)]).astype(np.float32)
+    # escala común (como rekordbox): los graves llenan, los agudos quedan dentro. La
+    # referencia sale de la onda vista entera (~2400 columnas), como antes del zoom.
+    k = max(n // 2400, 1)
+    coarse = out[:, :n // k * k].reshape(3, -1, k).max(2).max(0)
+    ref = np.float32(np.percentile(coarse, 99.5) + 1e-9)
     for i, w in enumerate((1.0, 0.85, 0.6)):
         out[i] = np.clip(out[i] / ref * w, 0, 1)
     return out
 
+
+def bar_grid(bar_times, sections=None) -> np.ndarray:
+    """Inicios de compás (segundos) en el audio que se ve: el original tal cual o,
+    en la versión, cada compás del original llevado a donde suena en la salida."""
+    bars = np.asarray(bar_times, float)
+    if sections is None:
+        return bars
+    out = []
+    for s in sections:
+        b = bars[max(s.b0, 0):max(min(s.b1, len(bars)), 0)]
+        t = s.out_start + (b - s.src_start)
+        out.append(t[(t >= s.out_start - 1e-3) & (t < s.out_start + s.length - 1e-3)])
+    return np.concatenate(out) if out else np.zeros(0)
 
 
 def snap_to_kick(drums: np.ndarray, t: float, window: float) -> float:

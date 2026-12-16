@@ -47,11 +47,12 @@ class Tags:
     title: str
     artist: str
     key: str | None = None       # tonalidad escrita en el archivo, si la hay
+    bpm: str | None = None       # BPM escrito en el archivo (texto tal cual), si lo hay
 
 
 def read_tags(path: str) -> Tags:
     stem = Path(path).stem
-    title, artist, key = None, None, None
+    title, artist, key, bpm = None, None, None, None
     try:
         import mutagen
         m = mutagen.File(path, easy=True)
@@ -66,13 +67,19 @@ def read_tags(path: str) -> Tags:
                     v = v.text[0] if hasattr(v, "text") else (v[0] if isinstance(v, list) else v)
                     key = v.decode() if isinstance(v, bytes) else str(v)
                     break
+            for k in ("TBPM", "tmpo", "----:com.apple.iTunes:BPM", "bpm", "BPM"):
+                if k in raw.tags:
+                    v = raw.tags[k]
+                    v = v.text[0] if hasattr(v, "text") else (v[0] if isinstance(v, list) else v)
+                    bpm = v.decode() if isinstance(v, bytes) else str(v)
+                    break
     except Exception:
         pass
     if not title:
         # «Artista - Título» en el nombre del archivo
         parts = stem.split(" - ", 1)
         artist, title = (parts[0], parts[1]) if len(parts) == 2 else (artist or "", stem)
-    return Tags(title=title.strip(), artist=(artist or "").strip(), key=key)
+    return Tags(title=title.strip(), artist=(artist or "").strip(), key=key, bpm=bpm)
 
 
 def safe_name(s: str) -> str:

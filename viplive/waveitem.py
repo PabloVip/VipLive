@@ -1,32 +1,154 @@
-"""La onda por bandas (graves, medios, agudos) como elemento de QML. Se pinta una vez
-en una imagen y solo se repinta si cambian la versión o el tamaño; el cursor, las
-partes y los cues los dibuja QML encima."""
+"""La onda por bandas (graves, medios, agudos) como elemento de QML. Cada WaveImage pinta
+un tramo de la canción [t0, t1] (segundos) en todo su ancho; con zoom, QML le da un
+tramo algo más ancho que lo que se ve y lo desplaza, así moverse no repinta nada: solo
+se repinta al salir del tramo, al cambiar el zoom, la versión o el tamaño. El cursor,
+las partes y los cues los dibuja QML encima.
+
+La imagen se compone con numpy (sin un bucle por columna), así repintar un tramo de
+dos pantallas a resolución Retina cuesta unos milisegundos."""
 
 from __future__ import annotations
 
+from collections import OrderedDict
+
 import numpy as np
-from PySide6.QtCore import Property, QObject, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtCore import Property, Signal
+from PySide6.QtGui import QImage, QPainter
 from PySide6.QtQml import QmlElement
 from PySide6.QtQuick import QQuickPaintedItem
 
 QML_IMPORT_NAME = "VipLive"
 QML_IMPORT_MAJOR_VERSION = 1
 
-BANDS = {"data": None}      # lo rellena el controlador: np.ndarray (3, n)
-COLORS = [QColor(70, 140, 255), QColor(255, 176, 64), QColor(255, 255, 255)]
+# lo rellena el controlador con set_wave: bandas (3, n+1) con una columna de ceros al
+# final, columnas por segundo y los inicios de compás (segundos)
+BANDS = {"data": None, "rate": 1.0, "bars": None}
+# graves, medios, agudos (RGB) y su opacidad
+COLORS = [(70, 140, 255), (255, 176, 64), (255, 255, 255)]
+ALPHAS = [235, 235, 220]
+# a partir de cuántos puntos por compás / por pulso se dibuja la rejilla
+BAR_MIN_PX = 28
+BEAT_MIN_PX = 14
+
+
+def set_wave(bands: np.ndarray | None, rate: float, bars=None) -> None:
+    if bands is not None:
+        bands = np.concatenate([bands.astype(np.float32, copy=False),
+                                np.zeros((3, 1), np.float32)], axis=1)
+    BANDS["data"] = bands
+    BANDS["rate"] = float(rate)
+    BANDS["bars"] = None if bars is None else np.asarray(bars, float)
+    _CACHE.clear()
+
+
+def _lut() -> np.ndarray:
+    """Color (RGBA premultiplicado) por nivel: 0 = vacío, 1..3 = banda."""
+    lut = np.zeros((4, 4), np.uint8)
+    for i, ((r, g, b), a) in enumerate(zip(COLORS, ALPHAS)):
+        lut[i + 1] = [r * a // 255, g * a // 255, b * a // 255, a]
+    return lut
+
+
+LUT32 = _lut().view(np.uint32).ravel()
+
+
+def column_peaks(bands: np.ndarray, rate: float, t0: float, t1: float, w: int) -> np.ndarray:
+    """Máximo de cada banda en las w columnas que cubren [t0, t1]. bands lleva una
+    columna de ceros al final (la usa reduceat como tope). (3, w)"""
+    n = bands.shape[1] - 1
+    edges = t0 + (t1 - t0) * np.arange(w + 1) / w
+    ci = edges * rate
+    idx = np.clip(np.floor(ci), 0, n).astype(np.int64)
+    # el tope del último tramo; donde dos bordes caen en la misma columna, reduceat
+    # devuelve esa columna (al hacer mucho zoom se repite, no se pierde)
+    vals = np.maximum.reduceat(bands, idx, axis=1)[:, :w]
+    out = (ci[:-1] >= n) | (ci[1:] <= 0)
+    vals[:, out] = 0
+    return vals
+
+
+def render_rgba(t0: float, t1: float, w: int, h: int, dpr: float = 1.0) -> np.ndarray | None:
+    """La onda de [t0, t1] en una imagen de w×h píxeles reales: uint32 (h, w) con el
+    color RGBA premultiplicado de cada píxel (en memoria, byte a byte: R G B A)."""
+    bands, rate = BANDS["data"], BANDS["rate"]
+    if bands is None or w <= 0 or h <= 1 or t1 <= t0:
+        return None
+    vals = column_peaks(bands, rate, t0, t1, w)
+    hh = h // 2
+    amp = h / 2 - dpr
+    dist = (np.arange(hh, dtype=np.float32) + 0.5)[:, None]
+    lvl = np.zeros((hh, w), np.uint8)
+    for b in range(3):
+        v = vals[b] * amp
+        v[v < 0.3 * dpr] = -1                   # nada de rayas sueltas de ruido
+        lvl[dist <= v[None, :]] = b + 1         # la banda de encima tapa a la de debajo
+    half = LUT32[lvl]
+    parts = [half[::-1], half] if h % 2 == 0 else [half[::-1], half[:1], half]
+    img = np.ascontiguousarray(np.concatenate(parts, axis=0))
+
+    # rejilla de compases (y pulsos) cuando hay sitio: encima de la onda, para ver si
+    # el golpe del bombo cae en el «1»
+    bars = BANDS["bars"]
+    if bars is not None and len(bars) > 1:
+        px_s = w / dpr / (t1 - t0)                       # puntos por segundo
+        bar = float(np.median(np.diff(bars)))
+        rgba = img.view(np.uint8).reshape(h, w, 4)
+        lw = max(int(round(dpr)), 1)
+
+        def cols(ts):
+            x = np.round((ts - t0) / (t1 - t0) * w).astype(np.int64)
+            x = x[(x >= 0) & (x < w - lw + 1)]
+            return np.unique((x[:, None] + np.arange(lw)[None, :]).ravel())
+
+        def blend(rows, x, alpha):          # blanco con opacidad alpha por encima
+            region = rgba[rows, x].astype(np.uint16)
+            rgba[rows, x] = (region * (255 - alpha) // 255 + alpha).astype(np.uint8)
+
+        if bar * px_s >= BAR_MIN_PX:
+            sel = bars[(bars >= t0 - bar) & (bars <= t1 + bar)]
+            if bar / 4 * px_s >= BEAT_MIN_PX:
+                beats = (sel[:, None] + bar / 4 * np.arange(1, 4)[None, :]).ravel()
+                x = cols(beats)
+                tick = int(round(6 * dpr))
+                blend(slice(0, tick), x, 70)
+                blend(slice(h - tick, h), x, 70)
+            x = cols(sel)
+            if len(x):
+                blend(slice(None), x, 95)
+    return img
+
+
+_CACHE: "OrderedDict[tuple, QImage]" = OrderedDict()   # las dos copias (escuchado y no) comparten
+
+
+def _image(t0: float, t1: float, w: int, h: int, dpr: float, version: int) -> QImage | None:
+    W, H = int(round(w * dpr)), int(round(h * dpr))
+    key = (version, round(t0, 6), round(t1, 6), W, H, dpr)
+    img = _CACHE.get(key)
+    if img is not None:
+        _CACHE.move_to_end(key)
+        return img
+    arr = render_rgba(t0, t1, W, H, dpr)
+    if arr is None:
+        return None
+    img = QImage(arr.data, W, H, W * 4, QImage.Format_RGBA8888_Premultiplied).copy()
+    img.setDevicePixelRatio(dpr)
+    _CACHE[key] = img
+    while len(_CACHE) > 3:
+        _CACHE.popitem(last=False)
+    return img
 
 
 @QmlElement
 class WaveImage(QQuickPaintedItem):
     versionChanged = Signal()
+    rangeChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._version = 0
-        self._img: QImage | None = None
-        self._key = None
-        self.setAntialiasing(True)
+        self._t0 = 0.0
+        self._t1 = 0.0          # 0: toda la canción
 
     def getVersion(self) -> int:
         return self._version
@@ -39,37 +161,22 @@ class WaveImage(QQuickPaintedItem):
 
     version = Property(int, getVersion, setVersion, notify=versionChanged)
 
-    def _render(self, w: int, h: int, dpr: float) -> QImage:
-        img = QImage(int(w * dpr), int(h * dpr), QImage.Format_ARGB32_Premultiplied)
-        img.setDevicePixelRatio(dpr)
-        img.fill(0)
-        bands = BANDS["data"]
-        if bands is None or w <= 0:
-            return img
-        p = QPainter(img)
-        p.setRenderHint(QPainter.Antialiasing, False)
-        n = bands.shape[1]
-        mid = h / 2
-        amp = h / 2 - 1
-        cols = np.clip((np.arange(int(w * dpr)) / (w * dpr) * n).astype(int), 0, n - 1)
-        for b in range(3):
-            c = QColor(COLORS[b])
-            c.setAlpha(235 if b < 2 else 220)
-            p.setPen(QPen(c, 1.0 / dpr))
-            vals = bands[b, cols] * amp
-            for i, v in enumerate(vals):
-                if v > 0.3:
-                    x = i / dpr
-                    p.drawLine(x, mid - v, x, mid + v)
-        p.end()
-        return img
+    def _set(self, name: str, v: float):
+        if getattr(self, name) != v:
+            setattr(self, name, v)
+            self.rangeChanged.emit()
+            self.update()
+
+    t0 = Property(float, lambda s: s._t0, lambda s, v: s._set("_t0", v), notify=rangeChanged)
+    t1 = Property(float, lambda s: s._t1, lambda s, v: s._set("_t1", v), notify=rangeChanged)
 
     def paint(self, painter: QPainter):
-        w, h = int(self.width()), int(self.height())
+        bands = BANDS["data"]
+        if bands is None:
+            return
+        w, h = self.width(), self.height()
         dpr = self.window().devicePixelRatio() if self.window() else 2.0
-        key = (self._version, w, h, dpr)
-        if key != self._key:
-            self._img = self._render(w, h, dpr)
-            self._key = key
-        if self._img is not None:
-            painter.drawImage(0, 0, self._img)
+        t1 = self._t1 if self._t1 > self._t0 else (bands.shape[1] - 1) / BANDS["rate"]
+        img = _image(self._t0, t1, w, h, dpr, self._version)
+        if img is not None:
+            painter.drawImage(0, 0, img)

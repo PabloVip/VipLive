@@ -46,6 +46,10 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+,"; onActivated: sheet.open = !sheet.open }
     Shortcut { sequences: [StandardKey.Undo]; onActivated: vl.undo() }
     Shortcut { sequences: [StandardKey.Redo]; onActivated: vl.redo() }
+    // zoom de la onda
+    Shortcut { sequences: ["+", "=", StandardKey.ZoomIn]; enabled: wave.visible; onActivated: wave.zoomIn() }
+    Shortcut { sequences: ["-", StandardKey.ZoomOut]; enabled: wave.visible; onActivated: wave.zoomOut() }
+    Shortcut { sequences: ["0", "Ctrl+0"]; enabled: wave.visible; onActivated: wave.fit() }
     Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false } }
 
     Backdrop {
@@ -316,8 +320,8 @@ ApplicationWindow {
                 spacing: 8
                 visible: win.ready
                 Chip { text: (win.cur.bpm || "") + " BPM" }
-                Chip { text: win.cur.key || ""; visible: !!win.cur.key }
-                Chip { text: vl.versionDuration > 0 ? (win.cur.kind === "extended" ? "Extended: " : "Live: ") + Math.floor(vl.versionDuration / 60) + ":" + ("0" + Math.floor(vl.versionDuration % 60)).slice(-2) : (win.cur.duration || "") }
+                Chip { text: win.cur.key || ""; tip: win.cur.keyTip || ""; visible: !!win.cur.key }
+                Chip { text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: " }[win.cur.kind] || "Live: ") + Math.floor(vl.versionDuration / 60) + ":" + ("0" + Math.floor(vl.versionDuration % 60)).slice(-2) : (win.cur.duration || "") }
             }
             Repeater {
                 model: win.cur.warnings || []
@@ -347,7 +351,8 @@ ApplicationWindow {
         opacity: win.ready ? 1 : 0.45
         anchors.left: mainArea.left; anchors.right: mainArea.right
         anchors.top: hero.bottom; anchors.topMargin: win.compact ? 18 : 26
-        readonly property bool ext: win.cur.kind === "extended"
+        readonly property bool ext: win.cur.kind === "extended" || win.cur.kind === "short"    // sin tarjetas
+        readonly property var kinds: ["live", "extended", "short"]
         readonly property var livePresets: vl.presets.filter(p => p.kind === "live")
         // tarjetas compactas (solo icono y nombre) si no caben bien con la descripción
         readonly property bool slim: win.compact || (width - 40) / Math.max(livePresets.length, 1) < 165
@@ -359,15 +364,16 @@ ApplicationWindow {
             spacing: 10
             Segmented {
                 anchors.verticalCenter: parent.verticalCenter
-                model: ["Live Mashup", "Extended"]
+                model: ["Live Mashup", "Extended", "Corta"]
                 itemHeight: 30; fontSize: 13
-                currentIndex: styles.ext ? 1 : 0
-                onActivated: (i) => vl.setKind(i === 1 ? "extended" : "live")
+                currentIndex: Math.max(0, styles.kinds.indexOf(win.cur.kind || "live"))
+                onActivated: (i) => vl.setKind(styles.kinds[i])
             }
             Text {
                 visible: styles.ext
                 anchors.verticalCenter: parent.verticalCenter
-                text: "Intro y final instrumentales para mezclar"
+                text: win.cur.kind === "short" ? "Lo esencial del tema: sin 2.ª estrofa ni puente"
+                                               : "Intro y final instrumentales para mezclar"
                 color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
             }
             Rectangle {
@@ -455,6 +461,7 @@ ApplicationWindow {
 
         WaveView {
             id: wave
+            objectName: "wave"
             visible: win.ready && vl.duration > 0
             anchors.left: parent.left; anchors.right: parent.right
             anchors.top: parent.top; anchors.bottom: transport.top
@@ -464,6 +471,10 @@ ApplicationWindow {
             duration: Math.max(vl.duration, 0.001)
             position: vl.position
             version: vl.waveVersion
+            playing: vl.playing
+            barLen: vl.barLen
+            original: vl.original
+            songKey: win.cur.path || ""
             onSeek: (t) => vl.seek(t)
         }
 
@@ -479,7 +490,7 @@ ApplicationWindow {
                 width: parent.width; horizontalAlignment: Text.AlignHCenter
                 text: win.cur.status === "error" ? "No se pudo procesar esta canción"
                     : win.cur.status === "pendiente" ? "En cola…"
-                    : win.ready ? (win.cur.kind === "extended" ? "Montando la versión extended…" : "Montando la versión live…")
+                    : win.ready ? ({ "extended": "Montando la versión extended…", "short": "Montando la versión corta…" }[win.cur.kind] || "Montando la versión live…")
                     : (win.cur.message || "Preparando…")
                 color: "white"; font.pixelSize: 16; font.weight: Font.DemiBold
             }
@@ -487,9 +498,16 @@ ApplicationWindow {
                 width: parent.width; horizontalAlignment: Text.AlignHCenter
                 visible: win.cur.status === "error" || win.cur.status === "analizando"
                 text: win.cur.status === "error" ? (win.cur.message || "")
+                    : win.cur.downloading ? "Solo la primera vez: descargo los modelos de IA que separan las pistas y analizan la canción (unos 430 MB). Después funciona sin conexión."
                     : "La primera vez tarda un poco: separo la voz, la batería, el bajo y la melodía."
                 wrapMode: Text.WordWrap
                 color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
+            }
+            GlassButton {
+                visible: win.cur.status === "error"
+                anchors.horizontalCenter: parent.horizontalCenter
+                size: 34; icon: "reset"; text: "Reintentar"
+                onClicked: vl.retryCurrent()
             }
             Rectangle {
                 visible: win.cur.status === "analizando"
@@ -524,10 +542,19 @@ ApplicationWindow {
             Item { Layout.fillWidth: true }
             Text {
                 text: vl.original ? "Estás escuchando la canción original"
-                                  : "Pulsa una parte o la onda para escucharla"
+                    : wave.zoomed ? "Arrastra o desliza para moverte"
+                    : "Pulsa una parte o la onda para escucharla"
                 color: vl.original ? "#ffd08a" : Qt.rgba(1, 1, 1, 0.45); font.pixelSize: 12
                 elide: Text.ElideRight
                 Layout.fillWidth: true; Layout.maximumWidth: implicitWidth
+            }
+            ZoomControl {
+                label: wave.zoomLabel
+                canIn: wave.canZoomIn
+                canOut: wave.zoomed
+                onZoomIn: wave.zoomIn()
+                onZoomOut: wave.zoomOut()
+                onFit: wave.fit()
             }
             Segmented {
                 id: abSel
