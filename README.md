@@ -40,6 +40,15 @@ sigue con el instrumental donde la voz se va y acaba apagándose. Si la canción
 « (Extended)». Con 0 compases se deja la intro o el final original. Con «También la
 versión Extended» (Ajustes → Al exportar) cada live mashup sale también en extended.
 
+**Corta** (short edit, como las de las DJ pools): lo esencial del tema para pinchar más
+canciones por hora, unos 2–2:45 min. 8 compases de intro con ritmo, la 1.ª estrofa y el
+1.er estribillo, un salto al último estribillo y 8 compases de final instrumental: se
+quitan la 2.ª estrofa, el puente y los estribillos repetidos. El salto se hace en una
+línea de compás, en el sitio (entre los inicios de frase de 4 compases) donde menos se
+nota: se compara la armonía de cada pulso para que lo que suena después del salto sea lo
+mismo que venía en el original. En Ajustes se eligen los estribillos (1, 2 o 3) y hay un
+botón para escuchar el salto. Se exporta como « (Short Edit)».
+
 **Volumen de las partes**: la intro, la voz con melodía y el final a capela se suben al
 nivel que tienen en los live mashups hechos a mano (la intro unos 5 dB por debajo del
 tema). Se quita en Ajustes → «Igualar el volumen».
@@ -58,8 +67,8 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 
 - **Espacio**: escuchar / pausa. **G**: hace «1» del compás el golpe de bombo más cercano
   al cursor. **⌘O**: añadir canciones. **⌘E**: exportar. **⇧⌘E**: exportar todas.
-  **↑ / ↓**: canción anterior / siguiente. **1–5**: estilos de live. **X**: Live Mashup ↔
-  Extended. **O**: versión ↔ original. **⌘Z / ⇧⌘Z**: deshacer / rehacer.
+  **↑ / ↓**: canción anterior / siguiente. **1–5**: estilos de live. **X**: Live Mashup →
+  Extended → Corta. **O**: versión ↔ original. **⌘Z / ⇧⌘Z**: deshacer / rehacer.
 - **Comparar con el original** (Versión | Original, junto al botón de escuchar): salta a la
   canción original en el mismo momento musical, y al volver, a ese punto de la versión.
 - **Arrastrar a rekordbox**: una canción ya exportada se arrastra desde la lista a
