@@ -24,7 +24,7 @@ from . import audio as AU
 from . import covers
 from . import export as X
 from . import waveitem
-from .workers import (AnalyzeWorker, ExportWorker, Item, RenderWorker, TrackCache, band_peaks, fmt,
+from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, RenderWorker, TrackCache, band_peaks, bar_grid, fmt,
                       resolve_params, snap_to_kick)
 
 AUDIO_EXT = {".mp3", ".wav", ".aiff", ".aif", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
@@ -281,7 +281,7 @@ class Controller(QObject):
         it = self._cur_item()
         if not it:
             return {"status": "none"}
-        d = {"status": it.status, "title": it.title or Path(it.path).stem,
+        d = {"status": it.status, "path": it.path, "title": it.title or Path(it.path).stem,
              "artist": it.artist, "cover": f"image://cover/{covers.cover_id(it.path)}",
              "message": it.message, "progress": float(it.progress),
              "palette": covers.palette(it.path), "warnings": []}
@@ -390,11 +390,29 @@ class Controller(QObject):
         s = min(secs, key=lambda s: min(abs(t - s.src_start), abs(t - s.src_end)))
         return s.out_start if t < s.src_start else s.out_start + s.length - 0.05
 
+    def _set_wave(self, bands):
+        """La onda que se ve (versión u original) con su rejilla de compases."""
+        bars = None
+        if self.track is not None:
+            bt = self.track.analysis.bar_times
+            bars = bar_grid(bt, None if self._orig_on or self.result is None else self.result.sections)
+        waveitem.set_wave(bands, PEAK_RATE, bars)
+        self.wave_version += 1
+
+    @Property(float, notify=resultChanged)
+    def barLen(self):
+        """Duración de un compás en lo que se ve (para el zoom de la onda)."""
+        if self._orig_on and self.track is not None:
+            return self.track.analysis.grid.bar
+        return self.result.bar_len if self.result else 2.0
+
     def _load_audio(self, bands, env, wav: str, pos: float):
         was = self.playing
-        waveitem.BANDS["data"] = bands
-        self.wave_version += 1
+        self._set_wave(bands)
         self.env = env
+        # mientras se cambia el audio, la posición es ya la nueva (si no, el cursor y la
+        # vista con zoom saltan un momento al principio)
+        self._pending_pos = int(max(pos, 0) * 1000)
         self.player.stop()
         self.player.setSource(QUrl())
         self.player.setSource(QUrl.fromLocalFile(wav))
@@ -865,11 +883,11 @@ class Controller(QObject):
             pos = int(1000 * self._s2v_with(r, pos / 1000))
             self._orig_on = False
         self.result = r
-        waveitem.BANDS["data"] = bands
-        self.wave_version += 1
+        self._set_wave(bands)
         self.env = _envelope(r.audio)
         self.preview_n += 1
         f = Path(self.tmp.name) / f"preview{self.preview_n % 2}.wav"
+        self._pending_pos = min(pos, int(r.audio.shape[1] / AU.SR * 1000))
         self.player.stop()
         self.player.setSource(QUrl())
         sf.write(f, r.audio.T, AU.SR, subtype="PCM_16")

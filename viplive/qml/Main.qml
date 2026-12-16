@@ -46,6 +46,10 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+,"; onActivated: sheet.open = !sheet.open }
     Shortcut { sequences: [StandardKey.Undo]; onActivated: vl.undo() }
     Shortcut { sequences: [StandardKey.Redo]; onActivated: vl.redo() }
+    // zoom de la onda
+    Shortcut { sequences: ["+", "=", StandardKey.ZoomIn]; enabled: wave.visible; onActivated: wave.zoomIn() }
+    Shortcut { sequences: ["-", StandardKey.ZoomOut]; enabled: wave.visible; onActivated: wave.zoomOut() }
+    Shortcut { sequences: ["0", "Ctrl+0"]; enabled: wave.visible; onActivated: wave.fit() }
     Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false } }
 
     Backdrop {
@@ -455,6 +459,7 @@ ApplicationWindow {
 
         WaveView {
             id: wave
+            objectName: "wave"
             visible: win.ready && vl.duration > 0
             anchors.left: parent.left; anchors.right: parent.right
             anchors.top: parent.top; anchors.bottom: transport.top
@@ -464,6 +469,10 @@ ApplicationWindow {
             duration: Math.max(vl.duration, 0.001)
             position: vl.position
             version: vl.waveVersion
+            playing: vl.playing
+            barLen: vl.barLen
+            original: vl.original
+            songKey: win.cur.path || ""
             onSeek: (t) => vl.seek(t)
         }
 
@@ -524,10 +533,19 @@ ApplicationWindow {
             Item { Layout.fillWidth: true }
             Text {
                 text: vl.original ? "Estás escuchando la canción original"
-                                  : "Pulsa una parte o la onda para escucharla"
+                    : wave.zoomed ? "Arrastra o desliza para moverte"
+                    : "Pulsa una parte o la onda para escucharla"
                 color: vl.original ? "#ffd08a" : Qt.rgba(1, 1, 1, 0.45); font.pixelSize: 12
                 elide: Text.ElideRight
                 Layout.fillWidth: true; Layout.maximumWidth: implicitWidth
+            }
+            ZoomControl {
+                label: wave.zoomLabel
+                canIn: wave.canZoomIn
+                canOut: wave.zoomed
+                onZoomIn: wave.zoomIn()
+                onZoomOut: wave.zoomOut()
+                onFit: wave.fit()
             }
             Segmented {
                 id: abSel
