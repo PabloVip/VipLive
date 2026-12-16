@@ -150,6 +150,7 @@ class Controller(QObject):
         self.bpm_name = st.value("bpm_name", "true") == "true"
         self.key_name = st.value("key_name", "false") == "true"
         self.xml = st.value("xml", "true") == "true"
+        self.extras = st.value("extras", "false") == "true"
 
         self.player = QMediaPlayer()
         self.audio_out = QAudioOutput()
@@ -230,6 +231,7 @@ class Controller(QObject):
         st.setValue("bpm_name", "true" if self.bpm_name else "false")
         st.setValue("key_name", "true" if self.key_name else "false")
         st.setValue("xml", "true" if self.xml else "false")
+        st.setValue("extras", "true" if self.extras else "false")
 
     # ------------------------------------------------------------------ propiedades
     def _cur_item(self) -> Item | None:
@@ -381,7 +383,8 @@ class Controller(QObject):
         return {"dir": self.out_dir, "dirShort": self.out_dir.replace(str(Path.home()), "~"),
                 "fmt": self.fmt_i, "formats": [f[1] for f in FORMATS],
                 "lufs": self.lufs_i, "lufsOptions": [l[1] for l in LUFS],
-                "bpmName": self.bpm_name, "keyName": self.key_name, "xml": self.xml}
+                "bpmName": self.bpm_name, "keyName": self.key_name, "xml": self.xml,
+                "extras": self.extras}
 
     @Property(bool, notify=busyChanged)
     def busy(self):
@@ -861,6 +864,8 @@ class Controller(QObject):
             self.key_name = bool(value)
         elif key == "xml":
             self.xml = bool(value)
+        elif key == "extras":
+            self.extras = bool(value)
         self.outputChanged.emit()
 
     @Slot()
@@ -871,7 +876,7 @@ class Controller(QObject):
     def _opts(self) -> X.ExportOptions:
         return X.ExportOptions(out_dir=self.out_dir, ext=FORMATS[self.fmt_i][0],
                                bpm_in_name=self.bpm_name, key_in_name=self.key_name,
-                               write_xml=self.xml)
+                               write_xml=self.xml, extras=self.extras)
 
     def _queue_export(self, jobs):
         if self.busy or not jobs:

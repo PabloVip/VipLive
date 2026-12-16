@@ -9,7 +9,8 @@ from pathlib import Path
 
 from . import rekordbox
 from .arrange import LiveParams, Result, Track, render
-from .audio import SR, encode, measure_lag, safe_name, unique_path
+from .audio import (SR, encode, measure_lag, normalize_lufs, safe_name, true_peak_limit,
+                    unique_path)
 
 SUFFIX = " (Live Mashup)"
 XML_NAME = "VipLive_rekordbox.xml"
@@ -23,6 +24,7 @@ class ExportOptions:
     key_in_name: bool = False
     write_xml: bool = True
     overwrite: bool = False
+    extras: bool = False          # también el a capela y el instrumental de la canción
 
 
 def clean_stem(stem: str) -> str:
@@ -34,9 +36,12 @@ def clean_stem(stem: str) -> str:
     return stem.strip() or "cancion"
 
 
-def out_name(t: Track, o: ExportOptions) -> str:
+EXTRAS = {"acapella": " (Acapella)", "instrumental": " (Instrumental)"}
+
+
+def out_name(t: Track, o: ExportOptions, suffix: str = SUFFIX) -> str:
     a = t.analysis
-    name = clean_stem(Path(t.path).stem) + SUFFIX
+    name = clean_stem(Path(t.path).stem) + suffix
     if o.bpm_in_name:
         bpm = a.grid.bpm
         name += f" [{round(bpm) if abs(bpm - round(bpm)) < 0.05 else round(bpm, 1)}]"
@@ -61,4 +66,40 @@ def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = No
             title=(t.title or Path(t.path).stem) + SUFFIX, artist=t.artist, bpm=a.grid.bpm,
             first_downbeat=lag, cues=[(k, n, s + lag) for k, n, s in r.cues],
             total_time=r.audio.shape[1] / SR, key=a.key)
+    if o.extras:
+        export_extras(t, p, o)
     return out
+
+
+def extras_audio(t: Track, p: LiveParams) -> dict[str, "np.ndarray"]:
+    """La canción entera solo con la voz (limpia) y sin la voz, con el mismo volumen
+    final que la versión live."""
+    import numpy as np
+    voc = t.clean_vocals() if p.clean_vocals else t.stems["vocals"]
+    inst = t.stems["drums"] + t.stems["bass"] + t.stems["other"]
+    out = {}
+    for kind, x in (("acapella", voc), ("instrumental", inst)):
+        x = x.astype(np.float32, copy=True)
+        if p.lufs is not None:
+            x = normalize_lufs(x, p.lufs)
+        out[kind] = true_peak_limit(x, -1.0)
+    return out
+
+
+def export_extras(t: Track, p: LiveParams, o: ExportOptions) -> list[Path]:
+    a = t.analysis
+    first = next((b for b in a.bar_times if b >= 0), 0.0)
+    done = []
+    for kind, x in extras_audio(t, p).items():
+        out = Path(o.out_dir) / out_name(t, o, EXTRAS[kind])
+        if not o.overwrite:
+            out = unique_path(out)
+        title = (t.title or Path(t.path).stem) + EXTRAS[kind]
+        encode(x, out, source=t.path, title=title, bpm=a.grid.bpm, key=a.key)
+        if o.write_xml:
+            lag = measure_lag(x, str(out))
+            rekordbox.write_xml(str(Path(o.out_dir) / XML_NAME), str(out), title=title,
+                                artist=t.artist, bpm=a.grid.bpm, first_downbeat=first + lag,
+                                cues=[], total_time=x.shape[1] / SR, key=a.key)
+        done.append(out)
+    return done

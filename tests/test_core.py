@@ -291,3 +291,23 @@ def test_instrumental_and_short_songs():
     t = make_track(synth_song(bars=3, vocal_bars=(0, 2), drums_from=1))
     r = R.render(t, R.default_params(t, "Hype (con efectos)"))
     assert r.audio.shape[1] > 0 and np.isfinite(r.audio).all()
+
+
+def test_export_extras(song, tmp_path):
+    """A capela e instrumental: la canción entera, cada uno con su parte y en el XML."""
+    from viplive import export as X
+    t = make_track(song)
+    p = R.default_params(t, "Hype (con efectos)")
+    ex = X.extras_audio(t, p)
+    mix = song[0]
+    assert ex["acapella"].shape == ex["instrumental"].shape == mix.shape
+    # la voz solo está en los compases 8-40: antes, el a capela está en silencio
+    pre = int((song[3] + 4 * 4 * song[2]) * SR)
+    assert np.abs(ex["acapella"][:, :pre]).max() < 1e-3
+    assert np.abs(ex["instrumental"][:, :pre]).max() > 0.05
+    o = X.ExportOptions(out_dir=str(tmp_path), ext=".wav", extras=True)
+    X.export(t, p, o)
+    names = sorted(f.name for f in tmp_path.iterdir())
+    assert any("(Acapella)" in n for n in names) and any("(Instrumental)" in n for n in names)
+    root = ET.parse(tmp_path / X.XML_NAME).getroot()
+    assert len(root.find("COLLECTION").findall("TRACK")) == 3

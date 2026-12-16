@@ -254,6 +254,10 @@ Glass {
                     Toggle { checked: sheet.out.keyName; onToggled: (on) => vl.setOutput("keyName", on) }
                 }
                 SettingRow {
+                    label: "También a capela e instrumental"; hint: "La canción entera solo con la voz y sin ella"
+                    Toggle { checked: !!sheet.out.extras; onToggled: (on) => vl.setOutput("extras", on) }
+                }
+                SettingRow {
                     label: "Archivo para rekordbox"; hint: "Con los cues y la rejilla (XML)"
                     Toggle { checked: sheet.out.xml; onToggled: (on) => vl.setOutput("xml", on) }
                 }
