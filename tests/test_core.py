@@ -547,3 +547,45 @@ def test_cached_analysis_gets_file_hints(tmp_path, monkeypatch):
     cfile.write_text(_plain_analysis(75.0, source="manual").to_json())
     a = A.load_or_analyze(str(f), None, None, "m")
     assert (a.grid.bpm, a.grid.source, a.auto_grid.bpm) == (75, "manual", 150)
+
+
+def test_drums_out_after_vocal_entry(song):
+    """Hype: la batería de la intro sigue al entrar la voz y se apaga en 2 compases con un
+    paso bajo (los agudos se van antes que el bombo), sin mover las partes ni hacer clics."""
+    t = make_track(song)
+    p = R.default_params(t, "Hype (con efectos)")
+    assert p.drums_out == 2 and not p.intro_filter
+    p = R.replace(p, build="none", impact=False)
+    on = R.render(t, p, master=False)
+    off = R.render(t, R.replace(p, drums_out=0), master=False)
+    assert [(s.kind, s.b0, s.b1) for s in on.sections] == [(s.kind, s.b0, s.b1) for s in off.sections]
+    ac = next(s for s in on.sections if s.kind == R.ACAPELLA)
+    o, bar = int(ac.out_start * SR), int(on.bar_len * SR)
+    low = lambda x: _rms_db(fx.lowpass(x, 120))
+    extra = on.audio - off.audio                        # solo la batería que sigue
+    np.testing.assert_allclose(on.audio[:, :o - 2048], off.audio[:, :o - 2048], atol=1e-5)
+    b1, b2 = extra[:, o:o + bar], extra[:, o + bar:o + 2 * bar]
+    assert low(b1) > low(off.audio[:, o:o + bar]) + 6          # el bombo sigue sonando
+    assert low(b1) > low(b2) + 4                               # y se va apagando
+    assert np.abs(extra[:, o + 2 * bar + 1024:]).max() < 1e-4  # a los 2 compases, nada
+    hi = lambda x: _rms_db(fx.highpass(x, 3000))
+    assert hi(b2) - low(b2) < hi(b1) - low(b1) - 6             # se cierra un paso bajo
+    from scipy.signal import butter, sosfilt
+    e = np.abs(sosfilt(butter(4, 6000, "highpass", fs=SR, output="sos"), on.audio.mean(0)))
+    for j in (o, o + 2 * bar):
+        near = e[j - 300:j + 300].max()
+        ctx = np.percentile(e[max(j - SR, 0):j + SR], 99.5) + 1e-6
+        assert near / ctx < 2.5, f"clic en {j / SR:.2f} s ({near / ctx:.1f}×)"
+    # con una parte a capela corta, la batería no llega a la preparación del tema
+    short = R.replace(p, acapella_bars=2)
+    secs, _ = R.make_sections(t, short)
+    assert R.drums_out_bars(secs, short) == 1
+
+
+def test_roll_crescendo():
+    """El redoble casi no se oye al principio y crece al final, como en las referencias."""
+    drums = synth_song()[1]["drums"]
+    beat, n = 0.6, int(8 * 0.6 * SR)
+    r = fx.drum_roll(drums[:, int(0.3 * SR):int(0.3 * SR) + n], beat, n)
+    q = n // 4
+    assert _rms_db(r[:, -q:]) > _rms_db(r[:, :2 * q]) + 15
