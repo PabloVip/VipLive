@@ -22,6 +22,8 @@ Item {
     MouseArea {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        onClicked: { t.checked = !t.checked; t.toggled(t.checked) }
+        // no se cambia `checked` aquí: eso rompería el enlace con el ajuste y el interruptor
+        // dejaría de seguirlo (al cambiar de canción, con ⌘Z…); lo pone el controlador
+        onClicked: t.toggled(!t.checked)
     }
 }

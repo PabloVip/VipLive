@@ -36,6 +36,22 @@ def has_stems(cdir: Path) -> bool:
     return all((cdir / f"{s}.flac").exists() for s in STEMS)
 
 
+def load_cached(cdir: Path) -> dict[str, np.ndarray] | None:
+    """Las pistas guardadas en la caché, o None si alguna no se puede leer (a medio
+    escribir, disco con errores…): entonces se borran para volver a separar."""
+    import soundfile as sf
+    try:
+        out = {}
+        for s in STEMS:
+            data, _ = sf.read(cdir / f"{s}.flac", dtype="float32", always_2d=True)
+            out[s] = np.ascontiguousarray(data.T)
+        return out
+    except Exception:
+        for s in STEMS:
+            (cdir / f"{s}.flac").unlink(missing_ok=True)
+        return None
+
+
 def _device() -> str:
     import torch
     if torch.backends.mps.is_available():
@@ -54,14 +70,11 @@ def separate(path: str, audio: np.ndarray, model_name: str = "htdemucs_ft",
 
     progress = progress or (lambda m, p: None)
     cdir = cache_dir(path, model_name)
-    if has_stems(cdir):
+    cached = load_cached(cdir) if has_stems(cdir) else None
+    if cached is not None:
         progress("Pistas en caché", 1.0)
         (cdir / "last_used").touch()
-        out = {}
-        for s in STEMS:
-            data, _ = sf.read(cdir / f"{s}.flac", dtype="float32", always_2d=True)
-            out[s] = np.ascontiguousarray(data.T)
-        return out
+        return cached
 
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
     import torch
@@ -120,7 +133,14 @@ def separate(path: str, audio: np.ndarray, model_name: str = "htdemucs_ft",
              for i, name in enumerate(model.sources)}
     cdir.mkdir(parents=True, exist_ok=True)
     for s in STEMS:
-        sf.write(cdir / f"{s}.flac", stems[s].T, SR, subtype="PCM_24")
+        # a un temporal y luego al nombre final: nunca queda una pista a medias con el
+        # nombre que da la caché por buena
+        tmp = cdir / f".{s}.{os.getpid()}.part.flac"
+        try:
+            sf.write(tmp, stems[s].T, SR, subtype="PCM_24")
+            os.replace(tmp, cdir / f"{s}.flac")
+        finally:
+            tmp.unlink(missing_ok=True)
     (cdir / "source.txt").write_text(str(path))
     (cdir / "last_used").touch()
     progress("Separación terminada", 1.0)

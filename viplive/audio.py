@@ -82,8 +82,27 @@ def read_tags(path: str) -> Tags:
     return Tags(title=title.strip(), artist=(artist or "").strip(), key=key, bpm=bpm)
 
 
+# macOS admite nombres de hasta 255 bytes (UTF-8); se deja sitio para « (12)» de
+# unique_path
+NAME_BYTES = 240
+
+
 def safe_name(s: str) -> str:
-    return re.sub(r'[<>:"/\\|?*]', "_", s).strip()
+    """Nombre de archivo válido: sin «/:*?"<>|\\» ni caracteres de control, sin espacios
+    ni puntos al principio (un «.» delante lo ocultaría en el Finder) ni al final."""
+    s = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", s)
+    return s.strip().lstrip(".").strip().rstrip(".").strip()
+
+
+def fit_name(base: str, tail: str, ext: str, limit: int = NAME_BYTES) -> str:
+    """safe_name(base + tail) + ext sin pasar de limit bytes: si no cabe se acorta base
+    (el nombre de la canción) y se conservan tail («(Live Mashup) [94] [4A]») y ext."""
+    base, tail = safe_name(base), safe_name(" " + tail) if tail.strip() else ""
+    room = limit - len(ext.encode()) - len((" " + tail if tail else "").encode())
+    while base and len(base.encode()) > room:
+        base = base[:-1]
+    base = base.rstrip(" .-_,(") or "cancion"
+    return (f"{base} {tail}" if tail else base) + ext
 
 
 def unique_path(path: Path) -> Path:
@@ -98,46 +117,157 @@ def unique_path(path: Path) -> Path:
 
 # --------------------------------------------------------------------------- exportar
 
+class ExportError(RuntimeError):
+    """Error al exportar con un mensaje para el DJ (en español, sin jerga)."""
+
+
+class FolderError(ExportError):
+    """La carpeta de destino no vale (no existe, sin permiso, disco desconectado): las
+    demás canciones de la tanda fallarían igual."""
+
+
+def _tilde(path: str) -> str:
+    return str(path).replace(str(Path.home()), "~", 1)
+
+
+def os_error_message(e: BaseException, where: str) -> str:
+    """Mensaje claro para un fallo de disco al exportar en la carpeta where."""
+    import errno
+    w = _tilde(where)
+    code = getattr(e, "errno", None)
+    text = str(e).lower()
+    if code == errno.ENOSPC or "no space left" in text:
+        return f"No queda espacio en el disco de «{w}». Libera espacio o elige otra carpeta."
+    if code == errno.EROFS or "read-only file system" in text:
+        return f"La carpeta «{w}» es de solo lectura. Elige otra carpeta para exportar."
+    if code in (errno.EACCES, errno.EPERM) or "permission denied" in text or \
+            "operation not permitted" in text:
+        return f"No hay permiso para escribir en «{w}». Elige otra carpeta para exportar."
+    if code == errno.ENOENT or "no such file or directory" in text:
+        return (f"La carpeta «{w}» no existe o no está disponible (¿está conectado el disco?)."
+                " Elige otra carpeta para exportar.")
+    if code == errno.ENAMETOOLONG or "name too long" in text:
+        return f"El nombre del archivo es demasiado largo para «{w}»."
+    return f"No se pudo guardar en «{w}»: {e}"
+
+
+def ensure_dir(d: str | os.PathLike) -> None:
+    """Crea la carpeta de destino o explica por qué no se puede. Una carpeta en un disco
+    externo que no está conectado (/Volumes/…) no se crea: se avisa."""
+    d = Path(d)
+    if d.is_dir():
+        if not os.access(d, os.W_OK):
+            raise FolderError(os_error_message(PermissionError(13, "Permission denied"), str(d)))
+        return
+    parts = d.parts
+    if len(parts) >= 3 and parts[1] == "Volumes" and not Path(*parts[:3]).is_dir():
+        raise FolderError(f"El disco «{parts[2]}» no está conectado: no se puede exportar en "
+                          f"«{_tilde(str(d))}». Conéctalo o elige otra carpeta.")
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise FolderError(os_error_message(e, str(d))) from e
+
+
+# etiquetas del original que ya no valen para la versión: duración, datos de gapless y
+# de volumen de iTunes, ReplayGain (el volumen cambia), BPM y tono escritos con otro
+# nombre y datos de la grabación WAV/M4A original
+STALE_TAGS = ("TLEN", "LENGTH", "iTunSMPB", "iTunNORM", "iTunPGAP",
+              "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN",
+              "REPLAYGAIN_ALBUM_PEAK", "REPLAYGAIN_REFERENCE_LOUDNESS",
+              "time_reference", "umid", "coding_history", "major_brand", "minor_version",
+              "compatible_brands", "creation_time")
+
+
 def encode(audio: np.ndarray, out_path: str | os.PathLike, source: str | None = None,
            title: str | None = None, bpm: float | None = None, key: str | None = None,
-           artist: str | None = None) -> None:
+           artist: str | None = None, drop: tuple[str, ...] = ()) -> None:
     """Escribe (2, N) float32. El formato sale de la extensión. Conserva etiquetas y
-    carátula del original (MP3 y FLAC)."""
+    carátula del original (MP3, AIFF y FLAC), sin las que ya no valen (STALE_TAGS ni
+    las de drop).
+
+    Se escribe a un archivo temporal en la misma carpeta y luego se cambia de nombre:
+    si falla (disco lleno, se desconecta el USB…) no queda un archivo a medias y, al
+    reemplazar, el anterior sigue entero."""
     out_path = str(out_path)
     ext = Path(out_path).suffix.lower()
+    if ext not in (".mp3", ".wav", ".aiff", ".flac"):
+        raise ValueError(f"Formato no soportado: {ext}")
+    import uuid
+    tmp = str(Path(out_path).with_name(f".viplive-{uuid.uuid4().hex[:8]}{ext}"))
+    try:
+        err = _encode_to(audio, tmp, ext, source, title, bpm, key, artist, drop)
+        if err is not None and source:
+            # carátula rara o metadatos que el formato no admite: reintenta sin ellos
+            err = _encode_to(audio, tmp, ext, None, title, bpm, key, artist, drop)
+        if err is not None:
+            low = err.lower()
+            if any(m in low for m in ("no space left", "permission denied", "read-only",
+                                      "operation not permitted", "no such file")):
+                raise ExportError(os_error_message(OSError(err), str(Path(out_path).parent)))
+            raise RuntimeError(err[-500:])
+        try:
+            os.replace(tmp, out_path)
+        except OSError as e:
+            raise ExportError(os_error_message(e, str(Path(out_path).parent))) from e
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _encode_to(audio, out_path: str, ext: str, source, title, bpm, key, artist,
+               drop=()) -> str | None:
+    """Una pasada de ffmpeg. Devuelve None si fue bien o el error de ffmpeg."""
     codec = {".mp3": ["-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3",
                       # sin cabecera Xing: todos los reproductores (y rekordbox) ven el
                       # mismo arranque, así los cues del XML caen exactos
                       "-write_xing", "0"],
              ".wav": ["-c:a", "pcm_s24le"],
              ".aiff": ["-c:a", "pcm_s24be", "-write_id3v2", "1"],
-             ".flac": ["-c:a", "flac", "-sample_fmt", "s32"]}.get(ext)
-    if codec is None:
-        raise ValueError(f"Formato no soportado: {ext}")
+             ".flac": ["-c:a", "flac", "-sample_fmt", "s32"]}[ext]
     cmd = [_ffmpeg(), "-v", "error", "-nostdin", "-y",
            "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-"]
     if source:
         cmd += ["-i", str(source), "-map", "0:a", "-map_metadata", "1"]
-        if ext in (".mp3", ".flac"):
+        if ext in (".mp3", ".flac", ".aiff"):
             cmd += ["-map", "1:v?", "-c:v", "copy", "-disposition:v", "attached_pic"]
+        for k in STALE_TAGS + tuple(drop):
+            cmd += ["-metadata", f"{k}="]          # vacío = se quita
     else:
         cmd += ["-map", "0:a"]
     if title:
         cmd += ["-metadata", f"title={title}"]
     if artist:
         cmd += ["-metadata", f"artist={artist}"]
+    # BPM y tono: en ID3 (MP3, AIFF) son TBPM y TKEY; en FLAC (Vorbis) BPM e INITIALKEY,
+    # los nombres que leen rekordbox, Serato, Traktor y Mixed In Key. Las claves de
+    # ffmpeg no distinguen mayúsculas: «BPM=» quita también un «bpm» del original.
+    bpm_k, key_k, other = ("BPM", "INITIALKEY", ("TBPM", "TKEY", "KEY")) if ext == ".flac" \
+        else ("TBPM", "TKEY", ("BPM", "INITIALKEY", "KEY"))
     if bpm:
-        cmd += ["-metadata", f"TBPM={round(bpm)}"]
+        cmd += ["-metadata", f"{other[0]}=", "-metadata", f"{bpm_k}={round(bpm)}"]
     if key:
-        cmd += ["-metadata", f"TKEY={key}"]
-    cmd += codec + [out_path]
+        cmd += ["-metadata", f"{other[1]}=", "-metadata", f"{other[2]}=",
+                "-metadata", f"{key_k}={key}"]
+    cmd += codec + ["-f", {".mp3": "mp3", ".wav": "wav", ".aiff": "aiff",
+                           ".flac": "flac"}[ext], out_path]
     data = np.ascontiguousarray(np.clip(audio, -1, 1).T, dtype=np.float32).tobytes()
-    r = subprocess.run(cmd, input=data, capture_output=True)
-    if r.returncode != 0 and source:
-        # carátula rara o metadatos que el formato no admite: reintenta sin ellos
-        encode(audio, out_path, None, title, bpm, key, artist)
-    elif r.returncode != 0:
-        raise RuntimeError(r.stderr.decode(errors="ignore")[-500:])
+    try:
+        r = subprocess.run(cmd, input=data, capture_output=True)
+    except BrokenPipeError:
+        return "ffmpeg se cerró antes de tiempo"
+    if r.returncode != 0:
+        return r.stderr.decode(errors="ignore") or f"ffmpeg terminó con código {r.returncode}"
+    return None
+
+
+# Retardo del MP3 sin cabecera Xing tal como lo decodifican ffmpeg y rekordbox: el de
+# LAME (576 muestras) más el del decodificador (529). Medido igual en todas las
+# versiones exportadas; se usa si no se puede medir (audio muy corto o silencioso).
+MP3_LAG = (576 + 529) / SR
 
 
 def measure_lag(rendered: np.ndarray, exported: str) -> float:
@@ -150,17 +280,24 @@ def measure_lag(rendered: np.ndarray, exported: str) -> float:
         ref = rendered.mean(0)
         win, hop = 4 * SR, SR // 2
         if len(ref) < win + 8000:
-            return 0.0
+            return MP3_LAG
         e = [np.sum(ref[i:i + win] ** 2) for i in range(0, len(ref) - win, hop)]
         i0 = int(np.argmax(e)) * hop
         a = ref[i0:i0 + win]
         b = dec[i0:i0 + win + 6000]
+        if not np.any(a):
+            return MP3_LAG
         n = 1 << int(np.ceil(np.log2(len(a) + len(b))))
         xc = np.fft.irfft(np.fft.rfft(b, n) * np.conj(np.fft.rfft(a, n)), n)
         lag = int(np.argmax(xc[:6000]))
+        # un tono muy repetitivo puede dar el máximo un periodo más allá: si el retardo
+        # conocido correla casi igual de bien, es ese
+        k = int(round(MP3_LAG * SR))
+        if lag != k and xc[k] >= 0.98 * xc[lag]:
+            lag = k
         return lag / SR
     except Exception:
-        return 0.0
+        return MP3_LAG
 
 
 # --------------------------------------------------------------------------- volumen

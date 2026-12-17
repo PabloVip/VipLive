@@ -158,6 +158,24 @@ def cached_analysis(path: str, model: str, hints) -> A.Analysis | None:
     return A.apply_file_hints(a, hints)
 
 
+MISSING = "No encuentro el archivo: se ha movido o borrado, o está en un disco desconectado"
+
+
+def failure_text(e: Exception, path: str | None = None) -> str:
+    """El porqué de un fallo al preparar una canción, para enseñarlo en la ventana."""
+    import os
+    import subprocess
+    if path is not None and not os.path.exists(path):
+        return MISSING
+    if isinstance(e, subprocess.CalledProcessError):
+        # ffmpeg no puede leerlo (archivo dañado, a medio descargar o que no es audio)
+        return "No se puede leer el audio: el archivo está dañado o no es de audio"
+    # los avisos propios (ffmpeg, canción corta…) ya vienen explicados
+    if isinstance(e, (ValueError, RuntimeError)) and str(e):
+        return str(e)
+    return f"{type(e).__name__}: {e}"
+
+
 class AnalyzeWorker(QThread):
     progress = Signal(str, str, float)       # ruta, mensaje, fracción
     done = Signal(str, object)               # ruta, análisis
@@ -207,9 +225,7 @@ class AnalyzeWorker(QThread):
                 self.done.emit(p, (a, tags, mix, stems))
             except Exception as e:
                 traceback.print_exc()
-                # los avisos propios (ffmpeg, canción corta…) ya vienen explicados
-                own = isinstance(e, (ValueError, RuntimeError)) and str(e)
-                self.failed.emit(p, str(e) if own else f"{type(e).__name__}: {e}")
+                self.failed.emit(p, failure_text(e, p))
 
 
 def envelope(audio: np.ndarray) -> np.ndarray:
@@ -252,7 +268,7 @@ class LoadWorker(QThread):
             self.done.emit(self.path, self.cache.get(self.item, self.model))
         except Exception as e:
             traceback.print_exc()
-            self.failed.emit(self.path, str(e) or type(e).__name__)
+            self.failed.emit(self.path, failure_text(e, self.path))
         finally:
             self.item = None
 
@@ -370,6 +386,10 @@ class ExportWorker(QThread):
                 out = X.export(t, params, self.opts, last_result(t, params))
                 self.item_done.emit(it.path, str(out))
                 ok += 1
+            except AU.FolderError as e:
+                # la carpeta no vale: las demás fallarían igual, un solo aviso
+                self.failed.emit(it.path, str(e))
+                break
             except Exception as e:
                 traceback.print_exc()
                 self.failed.emit(it.path, str(e))

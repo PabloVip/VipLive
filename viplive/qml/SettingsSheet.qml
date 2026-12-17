@@ -344,10 +344,7 @@ Glass {
                     Toggle {
                         id: watchToggle
                         checked: !!sheet.w.on
-                        onToggled: (on) => {
-                            vl.setWatch(on)
-                            watchToggle.checked = Qt.binding(() => !!sheet.w.on)   // por si se cancela
-                        }
+                        onToggled: (on) => vl.setWatch(on)
                     }
                 }
                 SettingRow {

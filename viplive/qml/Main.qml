@@ -23,6 +23,14 @@ ApplicationWindow {
     readonly property real gap: 28
 
     function toast(msg) { toastText.text = msg; toastBox.shown = true; toastTimer.restart() }
+    // cerrar (o ⌘Q) mientras se exporta: el archivo se quedaría a medias
+    property bool quitAnyway: false
+    onClosing: (close) => {
+        if (vl.busy && !quitAnyway) {
+            close.accepted = false
+            quitAsk.shown = true
+        }
+    }
     Connections {
         target: vl
         function onToast(msg) { win.toast(msg) }
@@ -59,7 +67,7 @@ ApplicationWindow {
         Text { id: lbl; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
     }
 
-    Shortcut { sequence: "Space"; enabled: !overwrite.shown; onActivated: vl.togglePlay() }
+    Shortcut { sequence: "Space"; enabled: !overwrite.shown && !quitAsk.shown; onActivated: vl.togglePlay() }
     Shortcut { sequence: "G"; onActivated: vl.markOne() }
     Shortcut { sequences: [StandardKey.Open]; onActivated: vl.openFiles() }
     Shortcut { sequence: "Ctrl+E"; onActivated: vl.exportCurrent() }
@@ -81,7 +89,7 @@ ApplicationWindow {
     Shortcut { sequences: ["-", StandardKey.ZoomOut]; enabled: wave.visible; onActivated: wave.zoomOut() }
     Shortcut { sequences: ["0", "Ctrl+0"]; enabled: wave.visible; onActivated: wave.fit() }
     Shortcut { sequence: "M"; enabled: vl.count > 1; onActivated: vl.mix.state === "idle" ? vl.mixWithNext(-1) : vl.stopMix() }
-    Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false; vl.stopMix() } }
+    Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false; quitAsk.shown = false; vl.stopMix() } }
 
     Backdrop {
         id: backdrop
@@ -283,7 +291,7 @@ ApplicationWindow {
                     Icon { anchors.centerIn: parent; name: "warn"; size: 16; color: "#ffb340"; visible: row.status === "error" && !rowMa.containsMouse }
                     GlassButton {
                         anchors.centerIn: parent
-                        visible: rowMa.containsMouse && row.status !== "analizando"
+                        visible: rowMa.containsMouse
                         icon: "close"; size: 22; iconSize: 11
                         onClicked: vl.removeAt(row.index)
                     }
@@ -448,7 +456,10 @@ ApplicationWindow {
         visible: win.hasSong
         anchors.left: mainArea.left; anchors.right: mainArea.right
         anchors.top: parent.top; anchors.topMargin: win.compact ? 34 : 44
-        height: win.coverSize
+        // con varios avisos, los datos ocupan más que la carátula: la cabecera crece
+        // (si no, el título se sube bajo los botones de la ventana y los avisos tapan
+        // lo de debajo)
+        height: Math.max(win.coverSize, info.implicitHeight)
 
         RectangularShadow {
             anchors.fill: bigCover
@@ -461,9 +472,10 @@ ApplicationWindow {
             sourceSize: Qt.size(296, 296)
         }
         Column {
+            id: info
             anchors.left: bigCover.right; anchors.leftMargin: 26
             anchors.right: settingsBtn.left; anchors.rightMargin: 16
-            anchors.verticalCenter: bigCover.verticalCenter
+            anchors.verticalCenter: parent.verticalCenter
             spacing: 6
             Text {
                 width: parent.width
@@ -508,9 +520,21 @@ ApplicationWindow {
                 model: win.cur.warnings || []
                 Row {
                     required property string modelData
+                    width: info.width
                     spacing: 6
-                    Icon { name: "warn"; size: 14; color: "#ffb340"; anchors.verticalCenter: parent.verticalCenter }
-                    Text { text: modelData; color: "#ffd08a"; font.pixelSize: 12 }
+                    Icon { id: warnIcon; name: "warn"; size: 14; color: "#ffb340"; anchors.verticalCenter: parent.verticalCenter }
+                    Text {
+                        id: warnTxt
+                        // los largos no pasan por debajo de «Ajustes»: se cortan y se leen enteros al pasar el ratón
+                        width: parent.width - warnIcon.width - parent.spacing
+                        text: modelData; color: "#ffd08a"; font.pixelSize: 12
+                        elide: Text.ElideRight
+                        HoverHandler { id: warnHover }
+                        ToolTipLite {
+                            anchors.horizontalCenter: undefined; x: 0
+                            text: warnTxt.text; show: warnHover.hovered && warnTxt.truncated
+                        }
+                    }
                 }
             }
         }
@@ -763,11 +787,13 @@ ApplicationWindow {
             anchors.centerIn: parent
             spacing: 14
             width: Math.min(parent.width - 80, 420)
-            Spinner { anchors.horizontalCenter: parent.horizontalCenter; size: 28; visible: win.cur.status !== "error" }
-            Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "warn"; size: 30; color: "#ffb340"; visible: win.cur.status === "error" }
+            readonly property bool failed: win.cur.status === "error" || (win.ready && !!win.cur.renderError)
+            Spinner { anchors.horizontalCenter: parent.horizontalCenter; size: 28; visible: !parent.failed }
+            Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "warn"; size: 30; color: "#ffb340"; visible: parent.failed }
             Text {
                 width: parent.width; horizontalAlignment: Text.AlignHCenter
                 text: win.cur.status === "error" ? "No se pudo procesar esta canción"
+                    : win.ready && win.cur.renderError ? "No se pudo montar la versión"
                     : win.cur.status === "pendiente" ? "En cola…"
                     : win.ready ? ({ "extended": "Montando la versión extended…", "short": "Montando la versión corta…", "mashup": "Montando el mashup…" }[win.cur.kind] || "Montando la versión live…")
                     : (win.cur.message || "Preparando…")
@@ -775,8 +801,9 @@ ApplicationWindow {
             }
             Text {
                 width: parent.width; horizontalAlignment: Text.AlignHCenter
-                visible: win.cur.status === "error" || win.cur.status === "analizando"
+                visible: win.cur.status === "error" || win.cur.status === "analizando" || (win.ready && !!win.cur.renderError)
                 text: win.cur.status === "error" ? (win.cur.message || "")
+                    : win.ready && win.cur.renderError ? win.cur.renderError + ". Prueba con otro estilo o con otros ajustes."
                     : win.cur.downloading ? "Solo la primera vez: descargo los modelos de IA que separan las pistas y analizan la canción (unos 430 MB). Después funciona sin conexión."
                     : "La primera vez tarda un poco: separo la voz, la batería, el bajo y la melodía."
                 wrapMode: Text.WordWrap
@@ -1117,6 +1144,45 @@ ApplicationWindow {
                 GlassButton { text: "Cancelar"; size: 36; onClicked: { overwrite.shown = false; vl.confirmOverwrite(0) } }
                 GlassButton { text: "Guardar copia"; size: 36; onClicked: { overwrite.shown = false; vl.confirmOverwrite(2) } }
                 GlassButton { text: "Reemplazar"; accent: true; size: 36; onClicked: { overwrite.shown = false; vl.confirmOverwrite(1) } }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ ¿salir exportando?
+    Item {
+        id: quitAsk
+        objectName: "quitAsk"
+        property bool shown: false
+        anchors.fill: parent
+        z: 91
+        visible: opacity > 0
+        opacity: shown ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Connections {                // si termina mientras se pregunta, se sale
+            target: vl
+            function onBusyChanged() { if (quitAsk.shown && !vl.busy) { win.quitAnyway = true; Qt.quit() } }
+        }
+        Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.35) }
+        MouseArea { anchors.fill: parent }
+        Glass {
+            backdrop: backdrop
+            anchors.centerIn: parent
+            width: 440; height: 196
+            radius: 28; tint: 0.12
+            scale: quitAsk.shown ? 1 : 0.94
+            Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+            Column {
+                x: 26; y: 24; width: parent.width - 52
+                spacing: 8
+                Text { text: "Se está exportando"; color: "white"; font.pixelSize: 18; font.weight: Font.Bold }
+                Text { width: parent.width; wrapMode: Text.WordWrap; text: "Si sales ahora, la versión que se está guardando se queda a medias. Si esperas, la app se cierra sola al terminar."; color: Qt.rgba(1, 1, 1, 0.7); font.pixelSize: 13 }
+            }
+            Row {
+                anchors.right: parent.right; anchors.rightMargin: 22
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 22
+                spacing: 10
+                GlassButton { text: "No salir"; size: 36; onClicked: quitAsk.shown = false }
+                GlassButton { text: "Salir ya"; accent: true; size: 36; onClicked: { win.quitAnyway = true; Qt.quit() } }
             }
         }
     }

@@ -63,4 +63,10 @@ def main():
         ctl.add_paths(files)
     rc = app.exec()
     del engine          # la interfaz se cierra antes que el controlador
+    if not ctl.shutdown():
+        # algo sigue en marcha (p. ej. separando una canción): la sesión y los ajustes
+        # ya están guardados; se sale sin destruir los hilos, que haría abortar a Qt
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(rc)
     sys.exit(rc)
