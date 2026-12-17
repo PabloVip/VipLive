@@ -23,11 +23,13 @@ from . import arrange as R
 from . import audio as AU
 from . import covers
 from . import export as X
+from . import mixpreview as MP
 from . import waveitem
 from .models import DOWNLOAD_PREFIX
-from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, RenderWorker, TrackCache, band_peaks, bar_grid, fmt,
-                      resolve_params, snap_to_kick)
+from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, MixWorker, RenderWorker, TrackCache, band_peaks,
+                      bar_grid, fmt, resolve_params, snap_to_kick)
 
+READY = ("lista", "exportada")
 AUDIO_EXT = {".mp3", ".wav", ".aiff", ".aif", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
 MODEL = "htdemucs_ft"
 
@@ -58,7 +60,7 @@ SESSION = Path(os.environ.get("VIPLIVE_SESSION") or
 # --------------------------------------------------------------------------- lista
 
 class SongModel(QAbstractListModel):
-    ROLES = ["path", "title", "artist", "subtitle", "status", "progress", "cover", "outFile"]
+    ROLES = ["path", "title", "artist", "subtitle", "status", "progress", "cover", "outFile", "mix"]
 
     def __init__(self, ctl: "Controller"):
         super().__init__()
@@ -87,6 +89,12 @@ class SongModel(QAbstractListModel):
             return float(it.progress)
         if r == "cover":
             return f"image://cover/{covers.cover_id(it.path)}"
+        if r == "mix":       # 0 = es la última, 1 = la mezcla con la siguiente aún no, 2 = sí
+            items = self.ctl.items
+            if index.row() + 1 >= len(items):
+                return 0
+            return 2 if all(x.status in READY and x.analysis
+                            for x in (it, items[index.row() + 1])) else 1
         if r == "outFile":   # URL de la versión exportada, si aún existe
             return QUrl.fromLocalFile(it.out_file).toString() \
                 if it.out_file and os.path.exists(it.out_file) else ""
@@ -104,8 +112,9 @@ class SongModel(QAbstractListModel):
         return None
 
     def changed(self, row: int):
+        # la fila de antes también: su botón de mezcla depende de esta
         i = self.index(row)
-        self.dataChanged.emit(i, i)
+        self.dataChanged.emit(self.index(max(row - 1, 0)), i)
 
     def reset(self):
         self.beginResetModel()
@@ -136,6 +145,8 @@ class Controller(QObject):
     busyChanged = Signal()
     toast = Signal(str)
     askOverwrite = Signal(int)
+    mixChanged = Signal()
+    mixPositionChanged = Signal()
 
     def __init__(self):
         super().__init__()
@@ -189,6 +200,20 @@ class Controller(QObject):
         self.player.mediaStatusChanged.connect(self._media_status)
         self.player.positionChanged.connect(lambda _: self.positionChanged.emit())
         self.player.playbackStateChanged.connect(lambda _: self.playingChanged.emit())
+        # «Escuchar la mezcla»: un reproductor aparte, para no tocar el de la canción
+        self._mix = {"state": "idle"}
+        self.mix_gen = 0
+        self.mix_n = 0
+        self.mix_worker: MixWorker | None = None
+        self._mix_env = None
+        self._mix_renders: dict = {}          # ruta -> (análisis, ajustes, Result) de la última
+        self._result_params = None            # ajustes con los que se montó self.result
+        self.mix_player = QMediaPlayer()
+        self.mix_out = QAudioOutput()
+        self.mix_player.setAudioOutput(self.mix_out)
+        self.mix_player.positionChanged.connect(lambda _: self.mixPositionChanged.emit())
+        self.mix_player.playbackStateChanged.connect(lambda _: self.mixChanged.emit())
+        self.mix_player.mediaStatusChanged.connect(self._mix_status)
         self.level_timer = QTimer(interval=33)
         self.level_timer.timeout.connect(self._tick_level)
         self.level_timer.start()
@@ -595,6 +620,8 @@ class Controller(QObject):
             it.title = AU.read_tags(p).title
             self.items.append(it)
         self.model.endInsertRows()
+        if len(self.items) > len(new):
+            self.model.changed(len(self.items) - len(new) - 1)   # ya tiene siguiente
         self.countChanged.emit()
         if self.idx < 0 and select:
             self.select(len(self.items) - len(new))
@@ -614,9 +641,13 @@ class Controller(QObject):
         if not (0 <= i < len(self.items)) or self.items[i].status == "analizando":
             return
         p = self.items[i].path
+        if self._mix["state"] != "idle" and p in (self._mix.get("pathA"), self._mix.get("pathB")):
+            self.stopMix()
         self.model.beginRemoveRows(QModelIndex(), i, i)
         self.items.pop(i)
         self.model.endRemoveRows()
+        if i > 0:
+            self.model.changed(i - 1)
         if p in self.pending:
             self.pending.remove(p)
         self.countChanged.emit()
@@ -910,6 +941,7 @@ class Controller(QObject):
         if not self.track or not it or not it.params:
             return
         self.gen += 1
+        self._gen_params = (self.gen, it.path, it.analysis, it.params)
         w = RenderWorker(self.gen, self.track, it.params)
         w.done.connect(self._rendered)
         w.failed.connect(self._render_failed)
@@ -931,6 +963,8 @@ class Controller(QObject):
             pos = int(1000 * self._s2v_with(r, pos / 1000, self._ab_hint(pos / 1000)))
             self._orig_on = False
         self.result = r
+        g = getattr(self, "_gen_params", None)
+        self._result_params = g[1:] if g and g[0] == gen else None
         self._set_wave(bands)
         self.env = _envelope(r.audio)
         self.preview_n += 1
@@ -950,10 +984,14 @@ class Controller(QObject):
 
     def _tick_level(self):
         target = 0.0
-        if self.playing and self.env is not None:
-            i = int(self.player.position() / 50)
-            if 0 <= i < len(self.env):
-                target = float(min(self.env[i], 1.4))
+        if self.mix_player.playbackState() == QMediaPlayer.PlayingState and self._mix_env is not None:
+            env, pos = self._mix_env, self.mix_player.position()
+        else:
+            env, pos = (self.env, self.player.position()) if self.playing else (None, 0)
+        if env is not None:
+            i = int(pos / 50)
+            if 0 <= i < len(env):
+                target = float(min(env[i], 1.4))
         lv = self._level + (target - self._level) * (0.5 if target > self._level else 0.12)
         if abs(lv - self._level) > 1e-3:
             self._level = lv
@@ -961,6 +999,9 @@ class Controller(QObject):
 
     @Slot()
     def togglePlay(self):
+        if self._mix["state"] != "idle":
+            self.toggleMix()
+            return
         if not self.result:
             return
         if self.playing:
@@ -972,6 +1013,7 @@ class Controller(QObject):
     def seek(self, t: float):
         if not self.result:
             return
+        self.stopMix()                       # se vuelve a la canción
         self._set_pos(int(max(t, 0) * 1000))
         if not self.playing:
             self.player.play()
@@ -1012,6 +1054,144 @@ class Controller(QObject):
                 t = outs[0].out_start - 2 * bar if outs[0].kind == R.BEAT_OUTRO else \
                     outs[-1].out_start + outs[-1].length - 3 * bar
                 self.seek(max(t, 0))
+
+    # ------------------------------------------------------------------ escuchar la mezcla
+    # El final de una versión y la intro de la siguiente a la vez, cuadradas a compás y
+    # frase, con el cambio de graves en la mitad (mixpreview). Suena en un reproductor
+    # aparte: al cerrarla, la canción sigue donde estaba.
+    @Property("QVariantMap", notify=mixChanged)
+    def mix(self):
+        d = dict(self._mix)
+        d["playing"] = self.mix_player.playbackState() == QMediaPlayer.PlayingState
+        return d
+
+    @Property(float, notify=mixPositionChanged)
+    def mixPosition(self):
+        return self.mix_player.position() / 1000
+
+    @staticmethod
+    def mix_info(a: A.Analysis, b: A.Analysis) -> dict:
+        """Lo que se enseña de una pareja: tempos, si casan los tonos y avisos."""
+        ba, bb = a.grid.bpm, b.grid.bpm
+        tm = MP.tempo_match(ba, bb)
+        d = {"bpm": f"{ba:.0f} → {bb:.0f} BPM", "tempoNote": MP.tempo_note(ba, bb),
+             "tempoFar": tm.far, "keyLevel": MP.key_match(a.camelot, b.camelot)}
+        d["key"] = MP.KEY_LABELS.get(d["keyLevel"], "")
+        d["keyText"] = f"{a.camelot} → {b.camelot}" if d["key"] else ""
+        st = tm.semitones
+        if tm.octave != 1:
+            tip = "Una va al doble de tempo que la otra: se cuadran contando el doble."
+        elif abs(tm.rate - 1) < 0.002:
+            tip = "Mismo tempo: suena tal cual."
+        else:
+            num = lambda v: f"{v:.1f}".replace(".", ",")
+            tip = (f"Para igualar el tempo, la 2.ª suena un {num(abs(tm.rate - 1) * 100)} % más "
+                   f"{'rápida' if tm.rate > 1 else 'lenta'}")
+            tip += (f" y su tono {'sube' if st > 0 else 'baja'} {num(abs(st))} semitonos "
+                    "(en rekordbox, con Master Tempo, no cambia)." if abs(st) >= 0.3 else ".")
+        d["bpmTip"] = tip
+        return d
+
+    @Slot(int)
+    def mixWithNext(self, row: int):
+        """Escuchar cómo pasa la canción de la fila `row` (−1: la abierta) a la siguiente."""
+        row = self.idx if row < 0 else row
+        if not (0 <= row < len(self.items) - 1):
+            if self.items:
+                self.toast.emit("Es la última de la lista: no tiene siguiente")
+            return
+        a, b = self.items[row], self.items[row + 1]
+        if not all(x.status in READY and x.analysis for x in (a, b)):
+            self.toast.emit("Espera a que estén listas las dos canciones")
+            return
+        if self._mix["state"] != "idle" and self._mix.get("row") == row and \
+                self._mix.get("pathA") == a.path and self._mix.get("pathB") == b.path:
+            self.toggleMix()
+            return
+        self.stopMix()
+        if self.playing:
+            self.player.pause()
+        name = lambda it: X.clean_stem(it.title or Path(it.path).stem)
+        self._mix = {"state": "loading", "row": row, "pathA": a.path, "pathB": b.path,
+                     "from": name(a), "to": name(b),
+                     "coverA": f"image://cover/{covers.cover_id(a.path)}",
+                     "coverB": f"image://cover/{covers.cover_id(b.path)}",
+                     **self.mix_info(a.analysis, b.analysis)}
+        self.mixChanged.emit()
+        known = {p: v for p, v in self._mix_renders.items() if p in (a.path, b.path)}
+        cur = self._cur_item()
+        if cur is not None and self.result is not None and self._result_params and \
+                self._result_params[0] == cur.path and not self._orig_on:
+            known[cur.path] = (self._result_params[1], self._result_params[2], self.result)
+        self.mix_gen += 1
+        w = MixWorker(self.mix_gen, [a, b], self.cache, MODEL, self.default_preset,
+                      LUFS[self.lufs_i][0], known)
+        w.done.connect(self._mix_done)
+        w.failed.connect(self._mix_failed)
+        self.renderers.add(w)
+        w.finished.connect(lambda w=w: self.renderers.discard(w))
+        self.mix_worker = w
+        w.start()
+
+    def _mix_done(self, gen, payload):
+        if gen != self.mix_gen or self._mix["state"] != "loading":
+            return
+        import soundfile as sf
+        mp, used = payload
+        self._mix_renders = used
+        self.mix_n += 1
+        f = Path(self.tmp.name) / f"mezcla{self.mix_n % 2}.wav"
+        self.mix_player.setSource(QUrl())
+        sf.write(f, mp.audio.T, AU.SR, subtype="PCM_16")
+        self._mix_env = _envelope(mp.audio)
+        dur = max(mp.duration, 1e-6)
+        self._mix.update(state="ready", duration=dur, inFrac=mp.overlap_start / dur,
+                         swapFrac=mp.swap / dur, outFrac=mp.overlap_end / dur, bars=mp.bars)
+        self.mix_player.setSource(QUrl.fromLocalFile(str(f)))
+        if self.playing:
+            self.player.pause()
+        self.mix_player.play()
+        self.mixChanged.emit()
+
+    def _mix_failed(self, gen, msg):
+        if gen == self.mix_gen:
+            self.stopMix()
+            self.toast.emit(f"No se pudo preparar la mezcla: {msg}")
+
+    def _mix_status(self, st):
+        if st == QMediaPlayer.EndOfMedia:
+            self.stopMix()                     # al acabar, todo como estaba
+
+    @Slot()
+    def stopMix(self):
+        if self._mix["state"] == "idle":
+            return
+        self.mix_gen += 1                      # si se estaba preparando, se descarta
+        self._mix = {"state": "idle"}
+        self._mix_env = None
+        self.mix_player.stop()
+        self.mix_player.setSource(QUrl())
+        self.mixChanged.emit()
+        self.mixPositionChanged.emit()
+
+    @Slot()
+    def toggleMix(self):
+        if self._mix["state"] != "ready":
+            return
+        if self.mix_player.playbackState() == QMediaPlayer.PlayingState:
+            self.mix_player.pause()
+        else:
+            if self.playing:
+                self.player.pause()
+            self.mix_player.play()
+
+    @Slot(float)
+    def seekMix(self, frac: float):
+        if self._mix["state"] != "ready":
+            return
+        self.mix_player.setPosition(int(np.clip(frac, 0, 1) * self._mix["duration"] * 1000))
+        if self.mix_player.playbackState() != QMediaPlayer.PlayingState:
+            self.mix_player.play()
 
     # ------------------------------------------------------------------ ritmo
     def _apply_analysis(self, a: A.Analysis):
