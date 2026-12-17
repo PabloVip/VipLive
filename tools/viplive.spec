@@ -7,7 +7,8 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas = [(os.path.join(ROOT, "viplive", "qml"), "viplive/qml"),
          (os.path.join(ROOT, "viplive", "assets"), "viplive/assets")]
 binaries, hidden = [], ["viplive.waveitem", "viplive.covers", "viplive.selftest",
-                        "viplive.models"]
+                        "viplive.models", "viplive.voice", "viplive.mbr",
+                        "viplive.mbr.mel_band_roformer", "viplive.mbr.attend", "packaging"]
 for pkg in ("demucs", "beat_this", "allin1_mlx", "mlx", "natten_mlx", "mlx_audio_io",
             "mlx_spectro", "librosa", "pyloudnorm", "soundfile", "mutagen", "einops",
             "rotary_embedding_torch", "julius", "openunmix", "dora", "torchaudio",

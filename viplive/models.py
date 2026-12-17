@@ -1,4 +1,4 @@
-"""Modelos de IA que se descargan la primera vez (unos 430 MB en total).
+"""Modelos de IA que se descargan la primera vez (unos 1,35 GB en total).
 
 Los bajamos nosotros, con avance en la interfaz, al mismo sitio donde los buscan las
 librerías, para que luego los encuentren sin conectarse:
@@ -6,6 +6,9 @@ librerías, para que luego los encuentren sin conectarse:
 - Separación (Demucs htdemucs_ft): 4 × 84 MB (.safetensors) y un .yaml del repositorio
   adefossez/HTDemucs-ft de Hugging Face → caché de Hugging Face
   (~/.cache/huggingface/hub, o HF_HOME / HF_HUB_CACHE).
+- Voz limpia (Mel-Band RoFormer «Kim Vocal 2», voice.py): 913 MB del repositorio
+  KimberleyJSN/melbandroformer, fijado a la revisión en la que pasó a licencia MIT →
+  caché de Hugging Face. Opcional: sin él la voz sale de Demucs, como antes.
 - Pulsos y «1» del compás (beat_this, final0): 81 MB desde cloud.cp.jku.at →
   caché de torch hub (~/.cache/torch/hub/checkpoints/beat_this-final0.ckpt, o TORCH_HOME).
 - Partes de la canción (All-In-One MLX, harmonix-fold0…7): 8 × 1,3 MB (.npz + .yaml)
@@ -81,18 +84,19 @@ class ModelFile:
     filename: str = ""         # …y archivo
     sha256: str = ""
     required: bool = True
+    revision: str | None = None    # Hugging Face: versión fija (None = la última)
 
     def local(self) -> Path | None:
         """El archivo ya descargado, o None si falta."""
         if self.repo:
-            p = _hf_cached(self.repo, self.filename)
+            p = _hf_cached(self.repo, self.filename, self.revision)
             return Path(p) if p else None
         return self.dest if self.dest is not None and self.dest.is_file() else None
 
     def fetch(self, report: Callable[[int, int], None]) -> None:
         """Lo descarga llamando a report(bytes hechos, bytes totales) de vez en cuando."""
         if self.repo:
-            _hf_download(self.repo, self.filename, report)
+            _hf_download(self.repo, self.filename, report, self.revision)
         else:
             _fetch_url(self.url, self.dest, report, self.sha256)
 
@@ -100,15 +104,17 @@ class ModelFile:
 HF_CACHE: str | None = None     # None = la caché normal de Hugging Face (las pruebas la cambian)
 
 
-def _hf_cached(repo: str, filename: str) -> str | None:
+def _hf_cached(repo: str, filename: str, revision: str | None = None) -> str | None:
     from huggingface_hub import try_to_load_from_cache
-    p = try_to_load_from_cache(repo, filename, cache_dir=HF_CACHE)
+    p = try_to_load_from_cache(repo, filename, cache_dir=HF_CACHE, revision=revision)
     return p if isinstance(p, str) and os.path.isfile(p) else None
 
 
-def _hf_download(repo: str, filename: str, report: Callable[[int, int], None]) -> None:
+def _hf_download(repo: str, filename: str, report: Callable[[int, int], None],
+                 revision: str | None = None) -> None:
     from huggingface_hub import hf_hub_download
-    hf_hub_download(repo, filename, cache_dir=HF_CACHE, tqdm_class=_bar_class(report))
+    hf_hub_download(repo, filename, cache_dir=HF_CACHE, revision=revision,
+                    tqdm_class=_bar_class(report))
 
 
 def _bar_class(report: Callable[[int, int], None]):
@@ -193,6 +199,18 @@ def _fetch_url(url: str, dest: Path, report: Callable[[int, int], None], sha256:
 
 # --------------------------------------------------------------------------- qué hace falta
 
+KIM_REPO = "KimberleyJSN/melbandroformer"
+KIM_REVISION = "ac9b0614ab3cd7f77219e18ba494dfd93956c348"     # 22-4-2026: licencia MIT
+KIM_SIZE = 913_106_900
+
+
+def kim_file() -> ModelFile:
+    """Los pesos del modelo de voz (voice.py). Opcional: sin ellos, la voz de Demucs."""
+    return ModelFile("voz", f"https://huggingface.co/{KIM_REPO}/resolve/{KIM_REVISION}/"
+                     "MelBandRoformer.ckpt", KIM_SIZE, repo=KIM_REPO,
+                     filename="MelBandRoformer.ckpt", required=False, revision=KIM_REVISION)
+
+
 def demucs_files(name: str) -> list[ModelFile]:
     """El .yaml y los pesos de Demucs, tal y como los pide demucs.hf.get_hf_model."""
     from demucs.hf import DEFAULT_NAMESPACE, hf_repo_name
@@ -251,11 +269,15 @@ def allin1_files(model: str = "harmonix-all") -> list[ModelFile]:
     return out
 
 
-def files(model: str, separation: bool = True, analysis: bool = True) -> list[ModelFile]:
-    """Los archivos que hacen falta para separar (Demucs) y/o analizar (beat_this y
-    All-In-One). Si una librería no está, se omite (el análisis ya sigue sin ella)."""
+def files(model: str, separation: bool = True, analysis: bool = True,
+          voice: bool | None = None) -> list[ModelFile]:
+    """Los archivos que hacen falta para separar (Demucs y la voz) y/o analizar
+    (beat_this y All-In-One). Si una librería no está, se omite (el análisis ya sigue
+    sin ella). `voice`: el modelo de voz (por defecto, si se separa)."""
     out: list[ModelFile] = []
+    voice = separation if voice is None else voice
     groups = ([lambda: demucs_files(model)] if separation else []) + \
+             ([lambda: [kim_file()]] if voice else []) + \
              ([beat_this_files, allin1_files] if analysis else [])
     for g in groups:
         try:

@@ -135,6 +135,9 @@ def render_cached(t: R.Track, p: R.LiveParams) -> R.Result:
 # --------------------------------------------------------------------------- hilos
 
 MIN_BARS = 16          # menos que esto no da para intro, voz, tema y final
+# El modelo de voz no se ha podido descargar en esta sesión (sin red…): las canciones ya
+# separadas con Demucs se usan tal cual en vez de intentarlo con cada una.
+VOICE_UNAVAILABLE = False
 
 
 def cached_analysis(path: str, model: str, hints) -> A.Analysis | None:
@@ -145,6 +148,8 @@ def cached_analysis(path: str, model: str, hints) -> A.Analysis | None:
     f = cdir / "analysis.json"
     if not (S.has_stems(cdir) and f.exists()):
         return None
+    if not S.vocals_ok(cdir) and not VOICE_UNAVAILABLE:
+        return None              # separada antes del modelo de voz: se rehace la voz
     try:
         a = A.Analysis.from_json(f.read_text())
     except Exception:
@@ -190,16 +195,24 @@ class AnalyzeWorker(QThread):
     def get_models(self, p: str, cb) -> None:
         """La primera vez faltan los modelos de IA: se descargan aquí, con su porcentaje
         en la barra de la canción, antes de separar y analizar."""
+        global VOICE_UNAVAILABLE
         cdir = S.cache_dir(p, self.model)
         need = M.missing(M.files(self.model, separation=not S.has_stems(cdir),
-                                 analysis=not (cdir / "analysis.json").exists()))
+                                 analysis=not (cdir / "analysis.json").exists(),
+                                 voice=not S.vocals_ok(cdir) and not VOICE_UNAVAILABLE))
         if not need:
             return
         if not self.warned:
             self.warned = True
-            self.notice.emit(f"Primera vez: descargando los modelos de IA (unos "
-                             f"{M.total_mb(need)} MB). Solo hace falta una vez")
-        M.download(need, cb)
+            only_voice = all(f.label == "voz" for f in need)
+            self.notice.emit(
+                f"Descargando el modelo de voz limpia (unos {M.total_mb(need)} MB). Solo "
+                "hace falta una vez" if only_voice else
+                f"Primera vez: descargando los modelos de IA (unos {M.total_mb(need)} MB). "
+                "Solo hace falta una vez")
+        failed = M.download(need, cb)
+        if any(f.label == "voz" for f in failed):
+            VOICE_UNAVAILABLE = True
 
     def run(self):
         for p in self.paths:

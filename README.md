@@ -14,7 +14,7 @@ desde Launchpad o Spotlight; también vale `VipLive.command`.
 
 Para otro Mac, `tools/build_mac_dmg.sh` crea `dist/VipLive.dmg` con la app completa (no
 necesita esta carpeta ni Python). En ese Mac hace falta ffmpeg (`brew install ffmpeg`) y
-la primera canción tarda más porque se descargan los modelos (unos 430 MB, con su
+la primera canción tarda más porque se descargan los modelos (unos 1,35 GB, con su
 porcentaje en la lista; si no hay internet lo dice y se puede reintentar). Como no está firmada con
 una cuenta de Apple, la primera vez hay que abrirla con clic derecho → Abrir.
 
@@ -131,7 +131,8 @@ colores de la carátula de la canción.
 
 | Paso | Herramienta |
 |---|---|
-| Separar voz, batería, bajo y melodía | [Demucs](https://github.com/facebookresearch/demucs) (`htdemucs_ft`), en la GPU del Mac |
+| Separar la voz | Mel-Band RoFormer «Kim Vocal 2» ([pesos](https://huggingface.co/KimberleyJSN/melbandroformer), MIT; código de [ZFTurbo](https://github.com/ZFTurbo/Music-Source-Separation-Training), MIT), en la GPU del Mac: a capelas con muchos menos restos de instrumentos (SDR de la voz 11,0 dB frente a 8,3 de Demucs en el banco Multisong de MVSEP) |
+| Separar batería, bajo y melodía | [Demucs](https://github.com/facebookresearch/demucs) (`htdemucs_ft`) sobre el instrumental; la melodía es lo que queda, así las cuatro pistas suman la canción |
 | Tempo | rejilla de tempo fijo ajustada a los golpes de batería y bajo, y después a donde empieza el golpe del bombo (±1 ms; en los bombos con barrido de tono, como los 808, el grave llega 10–40 ms más tarde y la línea no se va con él). Si la canción se tocó sin claqueta y el tempo se mueve (≥ 13 ms de deriva), la rejilla sigue los pulsos reales de beat_this pegados al bombo, compás a compás |
 | «1» del compás | votación entre [beat_this](https://github.com/CPJKU/beat_this), [All-In-One](https://github.com/ssmall256/all-in-one-mlx) y una heurística propia (bombo, cambios de acorde, entradas de instrumentos) |
 | Partes de la canción y estribillo | All-In-One (versión para Apple Silicon), con respaldo propio por repetición |
@@ -161,8 +162,9 @@ VipLive es propio.
 Las mismas pruebas corren solas en GitHub Actions (`.github/workflows/tests.yml`, en Linux y
 sin modelos) con cada push y cada PR.
 
-Necesita `ffmpeg` (`brew install ffmpeg`). La primera vez se descargan los modelos (~430 MB,
-ver `viplive/models.py`): Demucs htdemucs_ft de Hugging Face (`~/.cache/huggingface`),
+Necesita `ffmpeg` (`brew install ffmpeg`). La primera vez se descargan los modelos (~1,35 GB,
+ver `viplive/models.py`): el modelo de voz (913 MB, fijado a la revisión con licencia MIT) y
+Demucs htdemucs_ft de Hugging Face (`~/.cache/huggingface`),
 beat_this en `~/.cache/torch/hub/checkpoints` y All-In-One en `~/.cache/all-in-one-mlx`.
 Después todo funciona sin conexión.
 Las pistas separadas se guardan en `~/Library/Caches/VipLive` (máximo 8 GB; se borran
