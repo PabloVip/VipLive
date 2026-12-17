@@ -350,7 +350,10 @@ class Controller(QObject):
                 last["length"] += s.length
                 last["bars"] += s.b1 - s.b0
                 continue
-            last = {"kind": s.kind, "label": R.SECTION_NAMES[s.kind],
+            label = R.SECTION_NAMES[s.kind]
+            if s.kind == R.FULL and any(x.kind == R.LAST_HOOK for x in self.result.sections):
+                label = "Estrofa y estribillo"      # la corta: hasta el salto al último
+            last = {"kind": s.kind, "label": label,
                     "short": SECTION_SHORT[s.kind], "start": s.out_start,
                     "length": s.length, "bars": s.b1 - s.b0, "color": SECTION_COLORS[s.kind]}
             out.append(last)
