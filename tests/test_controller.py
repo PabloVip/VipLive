@@ -287,3 +287,20 @@ def test_undo_in_mashup(ctl, tmp_path, monkeypatch):
     ctl.redo()
     assert m.mash["a"].path == b and m.mash["params"].ending == "a"
     assert ctl.cur["mash"]["voice"] == "b"
+
+
+def test_session_keeps_songs_whose_file_is_missing(ctl, tmp_path, monkeypatch):
+    """Una canción de un disco externo sin conectar no desaparece de la sesión: sale con
+    su aviso (y «Reintentar»). Antes se quitaba y, al guardar, se perdía para siempre."""
+    from viplive import controller as C
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    a, b = ready_songs(ctl, tmp_path, "a.mp3", "b.mp3")
+    ctl.makeMashup(0, 1)
+    ctl.save_session()
+    os.remove(b)
+    c2 = C.Controller()
+    c2.restore_session()
+    assert [it.path for it in c2.items if not it.mash] == [a, b]
+    assert any(it.mash for it in c2.items)
+    c2.level_timer.stop()
+    assert W.failure_text(FileNotFoundError(b), b) == W.MISSING

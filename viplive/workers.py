@@ -112,9 +112,15 @@ class TrackCache:
 MIN_BARS = 16          # menos que esto no da para intro, voz, tema y final
 
 
-def failure_text(e: Exception) -> str:
+MISSING = "No encuentro el archivo: se ha movido o borrado, o está en un disco desconectado"
+
+
+def failure_text(e: Exception, path: str | None = None) -> str:
     """El porqué de un fallo al preparar una canción, para enseñarlo en la ventana."""
+    import os
     import subprocess
+    if path is not None and not os.path.exists(path):
+        return MISSING
     if isinstance(e, subprocess.CalledProcessError):
         # ffmpeg no puede leerlo (archivo dañado, a medio descargar o que no es audio)
         return "No se puede leer el audio: el archivo está dañado o no es de audio"
@@ -167,7 +173,7 @@ class AnalyzeWorker(QThread):
                 self.done.emit(p, (a, tags, mix, stems))
             except Exception as e:
                 traceback.print_exc()
-                self.failed.emit(p, failure_text(e))
+                self.failed.emit(p, failure_text(e, p))
 
 
 class RenderWorker(QThread):

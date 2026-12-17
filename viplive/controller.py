@@ -364,8 +364,9 @@ class Controller(QObject):
             data = json.loads(SESSION.read_text())
         except (OSError, ValueError):
             return
-        songs = [e for e in data.get("items", []) if not e.get("mash")
-                 and os.path.exists(e.get("path", ""))]
+        # también las que no están ahora (un disco externo sin conectar): salen con el
+        # aviso y «Reintentar»; si se quitasen, al guardar la sesión se perderían
+        songs = [e for e in data.get("items", []) if not e.get("mash") and e.get("path")]
         known = {e["path"] for e in songs}
         mashes = [e for e in data.get("items", []) if e.get("mash")
                   and e["mash"].get("a") in known and e["mash"].get("b") in known]
