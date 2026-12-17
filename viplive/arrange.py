@@ -341,14 +341,18 @@ def _own_intro(t: Track, kind: str, b0: int, b1: int, stems: tuple[str, ...]
     compás 0 suele empezar antes que el archivo, o el archivo empieza con un silencio),
     en su lugar va el que está 4 compases después (el mismo sitio de la frase): si no,
     la versión empezaría con uno o dos segundos de silencio."""
-    a = t.analysis
-    if b1 - b0 > 4:
-        x = _source(t, stems, False, int(round(a.bar_times[b0] * SR)),
-                    int(round(a.bar_times[b0 + 1] * SR)))
-        if _silent_head(x) >= x.shape[1] // 2:
-            return [Section(kind, b0 + 4, b0 + 5, stems, note="intro original"),
-                    Section(kind, b0 + 1, b1, stems, note="intro original")]
+    if b1 - b0 > 4 and _mostly_silent(t, stems, b0):
+        return [Section(kind, b0 + 4, b0 + 5, stems, note="intro original"),
+                Section(kind, b0 + 1, b1, stems, note="intro original")]
     return [Section(kind, b0, b1, stems, note="intro original")]
+
+
+def _mostly_silent(t: Track, stems: tuple[str, ...], b: int) -> bool:
+    """¿Más de medio compás b sin sonar desde su inicio?"""
+    a = t.analysis
+    x = _source(t, stems, False, int(round(a.bar_times[b] * SR)),
+                int(round(a.bar_times[b + 1] * SR)))
+    return _silent_head(x) >= x.shape[1] // 2
 
 
 def _beat_intro(t: Track, sb: int, eb: int, m: int) -> list[Section]:
@@ -671,10 +675,14 @@ def make_sections(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
             secs += _own_intro(t, INTRO, sb - m, sb, ("other",))
         else:
             loop = max(1, min(m, max(drop - sb, 4), 8, nb - sb))
+            # si la voz entra ya en el compás 0 (que suele empezar antes que el archivo) y
+            # ahí no suena la melodía, el bucle sale de 4 compases después (misma frase):
+            # si no, la versión empezaría en silencio
+            ls = sb + 4 if sb + 4 + loop <= nb and _mostly_silent(t, ("other",), sb) else sb
             done = 0
             while done < m:
                 n = min(loop, m - done)
-                secs.append(Section(INTRO, sb, sb + n, ("other",), note="melodía en bucle"))
+                secs.append(Section(INTRO, ls, ls + n, ("other",), note="melodía en bucle"))
                 done += n
         if p.intro_filter:
             for s in secs:

@@ -957,3 +957,26 @@ def test_far_tempo_warning_uses_comma():
     assert w and w[0].startswith("112,64 BPM queda muy lejos"), w
     w = R.tempo_warnings(a, R.LiveParams(target_bpm=120.0))
     assert w[0].startswith("120 BPM"), w
+
+
+def test_melody_loop_intro_does_not_start_silent(song):
+    """Si la voz entra ya en el primer compás y ahí la melodía no suena (el compás 0
+    suele empezar antes que el archivo), la intro «melodía en bucle» sale de 4 compases
+    después: la versión no empieza en silencio."""
+    t = make_track(song)
+    bt = t.analysis.bar_times
+    sb = t.analysis.first_vocal_bar
+    t.stems = {k: v.copy() for k, v in t.stems.items()}
+    t.stems["other"][:, int(bt[sb] * SR):int(bt[sb + 1] * SR)] = 0
+    t.mix = sum(t.stems.values())
+    p = R.replace(R.default_params(t, "Live Mashup (como tus ejemplos)"), intro_drums="none")
+    secs, _ = R.make_sections(t, R.replace(p, start_bar=sb))
+    intro = [s for s in secs if s.kind == R.INTRO]
+    if intro[0].note == "intro original":          # (con intro propia no aplica)
+        p = R.replace(p, intro_bars=sb + 1)
+        secs, _ = R.make_sections(t, p)
+        intro = [s for s in secs if s.kind == R.INTRO]
+    assert intro[0].note == "melodía en bucle" and intro[0].b0 == sb + 4
+    r = R.render(t, p, master=False)
+    beat = int(t.analysis.grid.beat * SR)
+    assert _rms_db(r.audio[:, 400:2 * beat]) > -45
