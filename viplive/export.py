@@ -74,6 +74,7 @@ def _xml(o: ExportOptions, track: Path, **kw) -> None:
 
 
 def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = None) -> Path:
+    t = t.pinned()          # la rejilla de este momento, aunque la interfaz la cambie a la vez
     r = result or render(t, p)
     sfx = suffix_for(p)
     ensure_dir(o.out_dir)
@@ -127,6 +128,7 @@ def extras_audio(t: Track, p: LiveParams) -> dict[str, "np.ndarray"]:
 
 def export_extras(t: Track, p: LiveParams, o: ExportOptions) -> list[Path]:
     import numpy as np
+    t = t.pinned()
     from . import stretch as ST
     a = t.analysis
     # con otro tempo, la rejilla del original llega antes (t / rate), como el audio
