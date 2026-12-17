@@ -471,8 +471,11 @@ class Controller(QObject):
             num = lambda v: f"{v:.1f}".replace(".", ",")
             pct = (tp.rate - 1) * 100
             if p.tempo == "a":
-                tempo = ("Mismo tempo" if abs(pct) < 0.2 else
-                         f"Base {'+' if pct < 0 else '−'}{num(abs(pct))} %")
+                # la base va al tempo de la voz: su cambio es 1/rate (no −pct: con
+                # 128 → 88 a doble tempo, la base sube un 37,5 %, no un 27,3 %)
+                pb = (1 / tp.rate - 1) * 100
+                tempo = ("Mismo tempo" if abs(pb) < 0.2 else
+                         f"Base {'+' if pb > 0 else '−'}{num(abs(pb))} %")
             else:
                 tempo = ("Mismo tempo" if abs(pct) < 0.2 else
                          f"Voz {'+' if pct > 0 else '−'}{num(abs(pct))} %")

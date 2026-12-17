@@ -128,18 +128,21 @@ def test_remove_song_being_analysed(ctl, tmp_path):
     assert ctl.count == 0 and ctl.cur["status"] == "none"
 
 
-def ready_songs(ctl, tmp_path, *names):
-    """Canciones ya «preparadas» (sin audio: solo para la lista)."""
+def analysis(bpm=100.0, cam="8A"):
     from viplive import analysis as A
-    g = A.Grid(bpm=100.0, t0=0.0)
-    an = A.Analysis(version=A.ANALYSIS_VERSION, duration=60, grid=g, auto_grid=g,
-                    rb_grid=None, rb_dynamic=False, key=None, camelot="8A",
-                    key_from_tags=True, tempo_variable=False, tempo_range=None,
-                    segments=[], hooks=[], vocal_env=[])
+    g = A.Grid(bpm=bpm, t0=0.0)
+    return A.Analysis(version=A.ANALYSIS_VERSION, duration=60, grid=g, auto_grid=g,
+                      rb_grid=None, rb_dynamic=False, key=None, camelot=cam,
+                      key_from_tags=True, tempo_variable=False, tempo_range=None,
+                      segments=[], hooks=[], vocal_env=[])
+
+
+def ready_songs(ctl, tmp_path, *names, bpms=None):
+    """Canciones ya «preparadas» (sin audio: solo para la lista)."""
     paths = songs(tmp_path, *names)
     ctl.add_paths(paths, select=False)
-    for it in ctl.items:
-        it.status, it.analysis = "lista", an
+    for i, it in enumerate(ctl.items):
+        it.status, it.analysis = "lista", analysis(bpms[i] if bpms else 100.0)
     return paths
 
 
@@ -204,3 +207,17 @@ def test_apply_to_all_refreshes_list(ctl, tmp_path, monkeypatch):
     assert subtitle(ctl, 1) == "100 → 104 BPM"
     assert all(any(a <= i <= b for a, b in changed) for i in range(ctl.count))
     assert ctl.items[2].mash and ctl.items[2].params is None
+
+
+def test_mashup_tempo_label_when_base_follows_voice(ctl, tmp_path, monkeypatch):
+    """Con «Tempo: el de la voz», lo que cambia es la base: de 128 a 176 (88 contado
+    al doble) es +37,5 %, no el +27,3 % que se restaba a la voz."""
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    ready_songs(ctl, tmp_path, "voz.mp3", "base.mp3", bpms=[88.0, 128.0])
+    ctl.makeMashup(0, 1)
+    ctl.idx = 1
+    monkeypatch.setattr(ctl.render_timer, "start", lambda *a: None)
+    assert ctl.cur["mash"]["tempo"].startswith("Voz −27,3 %")
+    ctl.setMashParam("tempo", "a")
+    assert ctl.cur["mash"]["tempo"].startswith("Base +37,5 %")
+    assert ctl.cur["bpm"] == "176"
