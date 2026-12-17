@@ -153,6 +153,7 @@ def export_extras(t: Track, p: LiveParams, o: ExportOptions) -> list[Path]:
 # --------------------------------------------------------------------------- mashup
 
 MASHUP_SUFFIX = " (Mashup)"
+MASHUP_DROP = ("TSRC", "ISRC", "BARCODE", "UPC", "album_artist")
 
 
 def song_name(title: str, path: str) -> str:
@@ -201,8 +202,10 @@ def export_mashup(ta: Track, tb: Track, p, o: ExportOptions, result=None) -> Pat
         out = unique_path(out)
     title = mashup_title(ta, tb) + MASHUP_SUFFIX
     artist = mashup_artist(ta, tb)
+    # con la carátula y el álbum de la canción de la voz, pero no su código ISRC ni de
+    # barras ni su artista del álbum: el mashup no es esa grabación
     encode(r.audio, out, source=ta.path, title=title, bpm=r.bpm, key=r.key,
-           artist=artist)
+           artist=artist, drop=MASHUP_DROP)
     if o.write_xml:
         lag = measure_lag(r.audio, str(out))
         tempos = rekordbox.tempo_marks(r.bar_times, lag) if r.variable and r.bar_times else None

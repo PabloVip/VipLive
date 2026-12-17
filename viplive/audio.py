@@ -150,11 +150,22 @@ def ensure_dir(d: str | os.PathLike) -> None:
         raise FolderError(os_error_message(e, str(d))) from e
 
 
+# etiquetas del original que ya no valen para la versión: duración, datos de gapless y
+# de volumen de iTunes, ReplayGain (el volumen cambia), BPM y tono escritos con otro
+# nombre y datos de la grabación WAV/M4A original
+STALE_TAGS = ("TLEN", "LENGTH", "iTunSMPB", "iTunNORM", "iTunPGAP",
+              "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN",
+              "REPLAYGAIN_ALBUM_PEAK", "REPLAYGAIN_REFERENCE_LOUDNESS",
+              "time_reference", "umid", "coding_history", "major_brand", "minor_version",
+              "compatible_brands", "creation_time")
+
+
 def encode(audio: np.ndarray, out_path: str | os.PathLike, source: str | None = None,
            title: str | None = None, bpm: float | None = None, key: str | None = None,
-           artist: str | None = None) -> None:
+           artist: str | None = None, drop: tuple[str, ...] = ()) -> None:
     """Escribe (2, N) float32. El formato sale de la extensión. Conserva etiquetas y
-    carátula del original (MP3 y FLAC).
+    carátula del original (MP3, AIFF y FLAC), sin las que ya no valen (STALE_TAGS ni
+    las de drop).
 
     Se escribe a un archivo temporal en la misma carpeta y luego se cambia de nombre:
     si falla (disco lleno, se desconecta el USB…) no queda un archivo a medias y, al
@@ -166,10 +177,10 @@ def encode(audio: np.ndarray, out_path: str | os.PathLike, source: str | None = 
     import uuid
     tmp = str(Path(out_path).with_name(f".viplive-{uuid.uuid4().hex[:8]}{ext}"))
     try:
-        err = _encode_to(audio, tmp, ext, source, title, bpm, key, artist)
+        err = _encode_to(audio, tmp, ext, source, title, bpm, key, artist, drop)
         if err is not None and source:
             # carátula rara o metadatos que el formato no admite: reintenta sin ellos
-            err = _encode_to(audio, tmp, ext, None, title, bpm, key, artist)
+            err = _encode_to(audio, tmp, ext, None, title, bpm, key, artist, drop)
         if err is not None:
             low = err.lower()
             if any(m in low for m in ("no space left", "permission denied", "read-only",
@@ -188,7 +199,8 @@ def encode(audio: np.ndarray, out_path: str | os.PathLike, source: str | None = 
                 pass
 
 
-def _encode_to(audio, out_path: str, ext: str, source, title, bpm, key, artist) -> str | None:
+def _encode_to(audio, out_path: str, ext: str, source, title, bpm, key, artist,
+               drop=()) -> str | None:
     """Una pasada de ffmpeg. Devuelve None si fue bien o el error de ffmpeg."""
     codec = {".mp3": ["-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3",
                       # sin cabecera Xing: todos los reproductores (y rekordbox) ven el
@@ -201,18 +213,26 @@ def _encode_to(audio, out_path: str, ext: str, source, title, bpm, key, artist) 
            "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-"]
     if source:
         cmd += ["-i", str(source), "-map", "0:a", "-map_metadata", "1"]
-        if ext in (".mp3", ".flac"):
+        if ext in (".mp3", ".flac", ".aiff"):
             cmd += ["-map", "1:v?", "-c:v", "copy", "-disposition:v", "attached_pic"]
+        for k in STALE_TAGS + tuple(drop):
+            cmd += ["-metadata", f"{k}="]          # vacío = se quita
     else:
         cmd += ["-map", "0:a"]
     if title:
         cmd += ["-metadata", f"title={title}"]
     if artist:
         cmd += ["-metadata", f"artist={artist}"]
+    # BPM y tono: en ID3 (MP3, AIFF) son TBPM y TKEY; en FLAC (Vorbis) BPM e INITIALKEY,
+    # los nombres que leen rekordbox, Serato, Traktor y Mixed In Key. Las claves de
+    # ffmpeg no distinguen mayúsculas: «BPM=» quita también un «bpm» del original.
+    bpm_k, key_k, other = ("BPM", "INITIALKEY", ("TBPM", "TKEY", "KEY")) if ext == ".flac" \
+        else ("TBPM", "TKEY", ("BPM", "INITIALKEY", "KEY"))
     if bpm:
-        cmd += ["-metadata", f"TBPM={round(bpm)}"]
+        cmd += ["-metadata", f"{other[0]}=", "-metadata", f"{bpm_k}={round(bpm)}"]
     if key:
-        cmd += ["-metadata", f"TKEY={key}"]
+        cmd += ["-metadata", f"{other[1]}=", "-metadata", f"{other[2]}=",
+                "-metadata", f"{key_k}={key}"]
     cmd += codec + ["-f", {".mp3": "mp3", ".wav": "wav", ".aiff": "aiff",
                            ".flac": "flac"}[ext], out_path]
     data = np.ascontiguousarray(np.clip(audio, -1, 1).T, dtype=np.float32).tobytes()
