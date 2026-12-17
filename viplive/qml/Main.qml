@@ -1237,7 +1237,8 @@ ApplicationWindow {
                 x: 26; y: 24; width: parent.width - 52
                 spacing: 8
                 Text { text: overwrite.count === 1 ? "Ya existe ese archivo" : "Ya existen " + overwrite.count + " archivos"; color: "white"; font.pixelSize: 18; font.weight: Font.Bold }
-                Text { width: parent.width; wrapMode: Text.WordWrap; text: "En la carpeta de salida ya hay una versión con el mismo nombre. ¿Qué hago?"; color: Qt.rgba(1, 1, 1, 0.7); font.pixelSize: 13 }
+                Text { width: parent.width; wrapMode: Text.WordWrap; text: (overwrite.count === 1 ? "En la carpeta de salida ya hay una versión con el mismo nombre."
+                                                                                 : "En la carpeta de salida ya hay versiones con esos nombres.") + " ¿Qué hago?"; color: Qt.rgba(1, 1, 1, 0.7); font.pixelSize: 13 }
             }
             Row {
                 anchors.right: parent.right; anchors.rightMargin: 22
