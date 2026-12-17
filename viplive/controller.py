@@ -256,6 +256,7 @@ class Controller(QObject):
         self.exporter: ExportWorker | None = None
         self.pending_jobs = None
         self.pending: list[str] = []
+        self._models_warned = False
         self.export_wait: list = []        # exportaciones a la espera de la que está en marcha
         self.auto: set[str] = set()        # llegadas de la carpeta vigilada, sin exportar aún
         self.tmp = tempfile.TemporaryDirectory(prefix="viplive-")
@@ -1153,12 +1154,18 @@ class Controller(QObject):
         if r == self.idx:
             self.curChanged.emit()
         self.analyzer = AnalyzeWorker([p], MODEL)
+        # el aviso de «descargando los modelos» una sola vez, no una por canción
+        self.analyzer.warned = self._models_warned
         self.analyzer.progress.connect(self._an_progress)
         self.analyzer.done.connect(self._an_done)
         self.analyzer.failed.connect(self._an_failed)
-        self.analyzer.notice.connect(self.toast)
+        self.analyzer.notice.connect(self._an_notice)
         self.analyzer.finished.connect(self._next_analysis)
         self.analyzer.start()
+
+    def _an_notice(self, msg):
+        self._models_warned = True
+        self.toast.emit(msg)
 
     def _an_progress(self, path, msg, frac):
         r = self._row(path)

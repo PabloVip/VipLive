@@ -355,3 +355,16 @@ def test_shutdown_reports_running_threads(ctl):
     assert ctl.shutdown(wait_ms=50) is False
     assert ctl.shutdown(wait_ms=3000) is True
     t.wait()
+
+
+def test_models_notice_once_for_the_queue(ctl, tmp_path):
+    """Con la cola de una en una, el aviso de la primera descarga de modelos sale una
+    vez y no con cada canción."""
+    toasts = []
+    ctl.toast.connect(toasts.append)
+    ctl.add_paths(songs(tmp_path, "a.mp3", "b.mp3"))
+    w = FakeAnalyzer.made[0]
+    assert w.warned is False
+    w.notice.emit("Primera vez: descargando…")
+    w.end()
+    assert FakeAnalyzer.made[1].warned is True and toasts == ["Primera vez: descargando…"]
