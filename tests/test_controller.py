@@ -335,3 +335,23 @@ def test_mix_row_follows_list_changes(ctl, tmp_path, monkeypatch):
 def C_MixWorker():
     from viplive import controller as C
     return C.MixWorker
+
+
+def test_shutdown_reports_running_threads(ctl):
+    """Al cerrar con algo en marcha, shutdown() lo dice para no destruir hilos vivos
+    (Qt aborta: «QThread: Destroyed while thread is still running»)."""
+    import time
+    from PySide6.QtCore import QThread
+
+    class Slow(QThread):
+        def run(self):
+            while not self.isInterruptionRequested():
+                time.sleep(0.01)
+            time.sleep(0.3)
+
+    t = Slow()
+    ctl.renderers.add(t)
+    t.start()
+    assert ctl.shutdown(wait_ms=50) is False
+    assert ctl.shutdown(wait_ms=3000) is True
+    t.wait()

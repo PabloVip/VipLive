@@ -425,6 +425,25 @@ class Controller(QObject):
         st.setValue("also_extended", "true" if self.also_ext else "false")
         st.setValue("watch_dir", self.watch_dir)
         st.setValue("watch_on", "true" if self.watch_on else "false")
+        st.sync()                             # al disco ya (al salir puede no destruirse)
+
+    def shutdown(self, wait_ms: int = 3000) -> bool:
+        """Al cerrar la app: para la escucha y espera un poco a lo que esté en marcha
+        (análisis, montajes, exportación). Devuelve False si algo sigue: entonces no se
+        puede dejar que Python destruya esos hilos (Qt aborta y macOS dice que la app
+        «se cerró inesperadamente»)."""
+        for t in (self.level_timer, self.render_timer, self.session_timer):
+            t.stop()
+        self.watcher.stop()
+        self.player.stop()
+        self.mix_player.stop()
+        threads = [t for t in (self.analyzer, self.exporter, self.mix_worker, *self.renderers)
+                   if t is not None and t.isRunning()]
+        end = time.monotonic() + wait_ms / 1000
+        for t in threads:
+            t.requestInterruption()
+            t.wait(max(0, int((end - time.monotonic()) * 1000)))
+        return not any(t.isRunning() for t in threads)
 
     # ------------------------------------------------------------------ propiedades
     def _cur_item(self) -> Item | None:
