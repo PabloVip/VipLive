@@ -79,6 +79,10 @@ class LiveParams:
     trim_start: int | None = None  # compases que se quitan al principio (None = ninguno)
     trim_end: int | None = None    # compases que se quitan al final, contados desde el final
                                    # de la última parte (0 = solo la cola; None = nada)
+    # Versión corta: compás del original (exclusivo) donde acaba lo cantado antes del final
+    # instrumental (se arrastra el borde del último estribillo en la vista de pistas).
+    # None = automático (el final del último estribillo). Es de cada canción.
+    body_end: int | None = None
 
 
 PRESETS: dict[str, dict] = {
@@ -759,6 +763,9 @@ def make_short(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
     plan = plan_short(t, p)
     m, n_out = max(p.intro_bars, 0), max(p.outro_bars, 0)
     s0, x, y, end = plan["start"], plan["x"], plan["y"], plan["end"]
+    if p.body_end is not None:          # el final de lo cantado, a mano (al menos 1 compás)
+        nb = len(a.bar_times) - 1
+        end = int(np.clip(p.body_end, (y if y is not None else s0) + 1, nb))
     secs = _beat_intro(t, s0, end, m)
     if x is not None:
         secs.append(Section(FULL, s0, x, ("mix",)))

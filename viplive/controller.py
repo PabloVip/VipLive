@@ -30,6 +30,7 @@ from . import separation as _sep
 from . import stretch as ST
 from . import tmpfiles
 from . import lanes as LN
+from . import partdrag as PD
 from . import waveitem
 from .watch import FolderWatcher
 from .models import DOWNLOAD_PREFIX
@@ -676,6 +677,61 @@ class Controller(QObject):
                  LN.lanes_for(self.result, p, SECTION_COLORS))
             self._lanes_cache = c
         return c[2]
+
+    # ---- alargar y acortar las partes arrastrando sus bordes (partdrag)
+    def _edges(self) -> list:
+        """Los bordes que se pueden arrastrar en la versión que se ve (con los ajustes y
+        el análisis con que se montó: lo que se ve en pantalla)."""
+        it = self._cur_item()
+        if not self.result or self._orig_on or not it or not self._result_params \
+                or self._result_params[0] != it.path:
+            return []
+        c = getattr(self, "_edges_cache", None)
+        if c is not None and c[0]() is self.result and c[1] is self._result_params:
+            return c[2]
+        _, an, p = self._result_params
+        if it.mash:
+            e = PD.edges(self.result, p, it.mash["b"].analysis, it.mash["a"].analysis)
+        else:
+            e = PD.edges(self.result, p, an or it.analysis)
+        self._edges_cache = (weakref.ref(self.result), self._result_params, e)
+        return e
+
+    @Property("QVariantList", notify=resultChanged)
+    def partEdges(self):
+        """Los bordes de las partes que se arrastran (vista de pistas y cinta de la onda)."""
+        return [e.to_dict() for e in self._edges()]
+
+    @Slot(str, int, result=bool)
+    def dragPart(self, edge: str, delta: int) -> bool:
+        """Mueve el borde `edge` delta compases de la versión (se cuadra a sus límites) y
+        vuelve a montar. Cada arrastre se deshace con ⌘Z. Devuelve si ha cambiado algo."""
+        it = self._cur_item()
+        e = PD.find(self._edges(), edge)
+        if not it or e is None:
+            return False
+        if it.mash:
+            cur = it.mash["params"]
+        elif it.params is not None:
+            cur = it.params
+        else:
+            return False
+        ch = {k: v for k, v in e.apply(int(delta)).items() if getattr(cur, k, None) != v}
+        if not ch:
+            return False
+        if it.mash:
+            self._snapshot_mash(it)
+            it.mash["params"] = replace(cur, **ch)
+            self.model.changed(self.idx)
+        else:
+            self._snapshot(it)
+            it.params = replace(cur, **ch)
+            it.custom = True
+            self.paramsChanged.emit()
+        self._touch()
+        self.curChanged.emit()
+        self.render_timer.start()
+        return True
 
     viewChanged = Signal()
 
@@ -1525,7 +1581,8 @@ class Controller(QObject):
 
     # Lo que es de cada canción (dónde canta, dónde entra la batería, su tono) no se copia.
     # El tempo sí: «todas a 100» (las que estén lejos de 100 se quedan como están).
-    SONG_SPECIFIC = ("start_bar", "end_bar", "acapella_bars", "lufs", "semitones", *TRIM_KEYS)
+    SONG_SPECIFIC = ("start_bar", "end_bar", "acapella_bars", "body_end", "lufs", "semitones",
+                     *TRIM_KEYS)
 
     @Slot()
     def applyToAll(self):
@@ -1571,7 +1628,10 @@ class Controller(QObject):
                      "impact", "gap", "balance"):
             value = bool(value)
         self._snapshot(it, key)
-        it.params = replace(it.params, **{key: value})
+        extra = {}
+        if key == "choruses" and it.params.body_end is not None:
+            extra["body_end"] = None    # otros estribillos: el final arrastrado ya no vale
+        it.params = replace(it.params, **{key: value}, **extra)
         it.custom = True
         self._touch()
         self.paramsChanged.emit()

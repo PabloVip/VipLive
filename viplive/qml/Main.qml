@@ -798,6 +798,9 @@ ApplicationWindow {
             onStartAt: (t) => vl.setTrimStart(t)
             onEndAt: (t) => vl.setTrimEnd(t)
             onClearTrim: vl.clearTrim()
+            // los bordes de las partes se arrastran (también en la vista de pistas)
+            edges: vl.partEdges
+            onDragPart: (id, d) => { if (!vl.dragPart(id, d)) clearDrag() }
             // con la vista de pistas, la onda sigue debajo (lleva el zoom, el cursor y el
             // imán del Inicio y el Fin)
             opacity: lanes.visible ? 0 : 1
@@ -817,6 +820,8 @@ ApplicationWindow {
             compact: win.compact
             onSeek: (t) => vl.seek(t)
             onStemsToggled: (on) => vl.setLanesStems(on)
+            edges: vl.partEdges
+            onDragPart: (id, d) => { if (!vl.dragPart(id, d)) clearDrag() }
         }
 
         // preparando la canción / montando la versión
