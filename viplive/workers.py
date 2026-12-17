@@ -16,6 +16,7 @@ from . import audio as AU
 from . import export as X
 from . import models as M
 from . import filehints as FH
+from . import mixpreview as MP
 from . import separation as S
 
 
@@ -163,6 +164,41 @@ class RenderWorker(QThread):
         try:
             r = R.render(self.track, self.params)
             self.done.emit(self.gen, r, band_peaks(r.audio))
+        except Exception as e:
+            traceback.print_exc()
+            self.failed.emit(self.gen, str(e) or type(e).__name__)
+
+
+class MixWorker(QThread):
+    """«Escuchar la mezcla»: monta (si hace falta) las versiones de dos canciones seguidas
+    y la prueba de cómo pasa una a la otra."""
+    done = Signal(int, object)               # generación, (MixPreview, montajes usados)
+    failed = Signal(int, str)
+
+    def __init__(self, gen: int, items: list[Item], cache: TrackCache, model: str,
+                 preset: str, lufs, known: dict):
+        super().__init__()
+        self.gen, self.items, self.cache, self.model = gen, items, cache, model
+        self.preset, self.lufs = preset, lufs
+        self.known = known                  # ruta -> (análisis, ajustes, Result) ya montados
+
+    def run(self):
+        try:
+            used = {}
+            for it in self.items:
+                k = self.known.get(it.path)
+                if k and k[0] is it.analysis and it.params is not None and k[1] == it.params:
+                    used[it.path] = k                   # ya montada con estos ajustes
+                    continue
+                t = self.cache.get(it, self.model)
+                p = resolve_params(it, t, self.preset, self.lufs)
+                if k and k[0] is it.analysis and k[1] == p:
+                    used[it.path] = k
+                    continue
+                used[it.path] = (it.analysis, p, R.render(t, p))
+            ra, rb = (used[it.path][2] for it in self.items)
+            mp = MP.build(ra.audio, ra.sections, ra.bar_len, rb.audio, rb.sections, rb.bar_len)
+            self.done.emit(self.gen, (mp, used))
         except Exception as e:
             traceback.print_exc()
             self.failed.emit(self.gen, str(e) or type(e).__name__)
