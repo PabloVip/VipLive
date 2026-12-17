@@ -95,23 +95,40 @@ def _parse_anlz_header(path: Path) -> tuple[str | None, None]:
     return None, None
 
 
+# rekordbox busca la cabecera Xing/Info solo al principio del archivo: con una carátula
+# muy grande en la etiqueta ID3 no la ve (medido: 252 KB sí, 501 KB no; se toma 256 KiB)
+RB_XING_WINDOW = 256 * 1024
+
+
 def mp3_decoder_offset(path: str) -> float:
-    """rekordbox no recorta el retardo del codificador de los MP3 con cabecera LAME/Xing
-    y ffmpeg sí: devuelve cuántos segundos hay que restar a los tiempos de rekordbox."""
+    """Cuántos segundos van por delante los tiempos de rekordbox respecto a los de ffmpeg
+    (lo que hay que restar a los de rekordbox) en un MP3.
+
+    Medido con la onda que guarda rekordbox (PWV3, 150 por segundo) contra la de ffmpeg
+    en ~40 archivos de la biblioteca: rekordbox no recorta el retardo del códec que
+    apunta la cabecera LAME (retardo + 529 muestras, ~25 ms) y ffmpeg sí. Además, si
+    rekordbox no reconoce la cabecera (MP3 en joint stereo, o la cabecera queda lejos
+    del principio por una carátula enorme) decodifica ese primer marco como audio: 1152
+    muestras de silencio más. Sin cabecera, los dos empiezan igual."""
     if not path.lower().endswith(".mp3"):
         return 0.0
     try:
         with open(path, "rb") as f:
-            data = f.read(256 * 1024)
-        pos = 0
-        if data[:3] == b"ID3":
-            size = 0
-            for b in data[6:10]:
-                size = (size << 7) | (b & 0x7F)
-            pos = 10 + size
-        while pos < len(data) - 4 and not (data[pos] == 0xFF and (data[pos + 1] & 0xE0) == 0xE0):
-            pos += 1
-        frame = data[pos:pos + 400]
+            head = f.read(10)
+            pos = 0
+            if head[:3] == b"ID3" and len(head) == 10:
+                size = 0
+                for b in head[6:10]:
+                    size = (size << 7) | (b & 0x7F)
+                pos = 10 + size + (10 if head[5] & 0x10 else 0)   # con pie de página
+            f.seek(pos)
+            data = f.read(64 * 1024)
+        k = 0
+        while k < len(data) - 4 and not (data[k] == 0xFF and (data[k + 1] & 0xE0) == 0xE0):
+            k += 1
+        frame = data[k:k + 400]
+        if len(frame) < 4:
+            return 0.0
         for tag in (b"Xing", b"Info"):
             i = frame.find(tag)
             if i != -1:
@@ -123,10 +140,12 @@ def mp3_decoder_offset(path: str) -> float:
             (100 if flags & 4 else 0) + (4 if flags & 8 else 0)
         enc = frame[o:o + 4]
         if enc not in (b"LAME", b"Lavf", b"Lavc"):
-            return 0.0
+            return 0.0          # sin retardo apuntado: ffmpeg tampoco recorta
         d = frame[o + 21:o + 24]
         delay = (d[0] << 4) | (d[1] >> 4)
-        return (1152 + delay + 529) / 44100.0
+        mode = frame[3] >> 6                         # 0 estéreo, 1 joint, 2 dual, 3 mono
+        seen = mode in (0, 3) and pos + k + i + 4 <= RB_XING_WINDOW
+        return ((0 if seen else 1152) + delay + 529) / 44100.0
     except Exception:
         return 0.0
 
