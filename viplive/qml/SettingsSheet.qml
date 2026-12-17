@@ -313,7 +313,7 @@ Glass {
                 }
                 SettingRow {
                     label: "Tonalidad en el nombre"
-                    hint: vl.cur.keyFromFile ? "La que trae el archivo" : "La detección es aproximada"
+                    hint: !sheet.out.keyName ? "Apagado: solo los Live con la tonalidad del archivo" : vl.cur.keyFromFile ? "La que trae el archivo" : "La detección es aproximada"
                     Toggle { checked: sheet.out.keyName; onToggled: (on) => vl.setOutput("keyName", on) }
                 }
                 SettingRow {

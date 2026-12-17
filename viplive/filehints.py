@@ -131,3 +131,80 @@ def from_file(path: str, tags=None) -> FileHints:
         from .audio import read_tags
         tags = read_tags(path)
     return gather(path, getattr(tags, "key", None), getattr(tags, "bpm", None))
+
+
+# --------------------------------------------------------------------------- limpiar nombres
+# Lo que añaden las DJ pools y las herramientas de renombrar al nombre del archivo y que
+# no vale para la versión nueva (contado en una biblioteca real de ~5.600 pistas):
+# «[None]», géneros entre corchetes («[Reggaeton]», «[(35)House]»), rangos de BPM
+# («[89-123]»), «(Boxremixes)», «[LOW-QL]», la tonalidad delante («4A - ») o detrás
+# («- 9A»), el número de pista («085 - Artista - …») y el BPM dentro del texto
+# («(… Live Mashup 88Bpm)»). Lo que es del título («(Remix)», «(feat. X)», «(Original
+# Mix)», «A x B») se queda.
+_GENRE_WORDS = (
+    "reggaeton", "reggaetoon", "reggaeton lento", "reggaeton old school", "trap",
+    "trap latino", "latin trap", "dembow", "afro", "afro house", "afrobeat", "house",
+    "tech house", "techno", "latin", "latin pop", "latin house", "electro latino",
+    "electro", "funk", "bachata", "salsa", "merengue", "cumbia", "pop", "dance", "edm",
+    "moombahton", "urbano", "urban", "remember", "otros", "other", "desconocido",
+    "unknown", "none", "null")
+_B = r"[\[(]"                               # abre corchete o paréntesis
+_E = r"[\])]"                               # y lo cierra
+_JUNK = [
+    # [None], [], [Reggaeton], [(35)House], [LOW-QL], [Best Quality]
+    re.compile(r"\[\s*(?:\(\d+\)\s*)?(?:" + "|".join(_GENRE_WORDS) + r")?\s*\]", re.I),
+    re.compile(r"\[\s*(?:low[\s-]?ql|low[\s-]?quality|best\s+quality|hq|hd)\s*\]", re.I),
+    # (Boxremixes), [www.algo.com], (prodjpool.com)
+    re.compile(rf"{_B}\s*(?:www\.)?box\s*remixes(?:\.com)?\s*{_E}", re.I),
+    re.compile(rf"{_B}[^\[\]()]*(?:www\.|https?://|\.(?:com|net|org|biz|es|info)\b)[^\[\]()]*{_E}",
+               re.I),
+    # rangos de BPM y BPM o kbps entre corchetes, en cualquier sitio: [89-123], (100-110 Bpm)
+    re.compile(rf"{_B}\s*\d{{2,3}}(?:\s*[-–—]\s*\d{{1,3}})+\s*(?:bpm)?\s*{_E}", re.I),
+    re.compile(rf"{_B}\s*{_NUM}(?:\s*(?:o|or|y|and|/)\s*{_NUM})?\s*bpm\s*{_E}", re.I),
+    re.compile(rf"{_B}\s*\d{{2,3}}\s*kbps\s*{_E}", re.I),
+    # BPM o tonalidad entre corchetes en medio: «… [88] [7A] V2»
+    re.compile(rf"\[\s*(?:{_NUM}|(?:1[0-2]|0?[1-9])[ABab])\s*\]"),
+    # BPM dentro del texto: «(Live Mashup 88Bpm)», «… 100-110 Bpm»
+    re.compile(rf"\s*(?<![\w.,]){_NUM}(?:\s*(?:[-–—/]|o|or|y|and)\s*{_NUM})?\s*bpm\b", re.I),
+    # tonalidad al final de una etiqueta con palabras: «(Live 2B)» → «(Live)»
+    re.compile(r"(?<=[A-Za-z])\s+(?:1[0-2]|0?[1-9])[AB](?=\s*\))"),
+    # usuario de redes del que lo subió: «@manrique.dj»
+    re.compile(r"(?<!\S)@[\w.]+"),
+]
+# BPM suelto al final, detrás de un paréntesis: «(… Mashup) 105» (como lee name_bpm)
+_TRAIL_BPM = re.compile(r"(?<=[\])])\s*-?\s*(\d{2,3})\s*$")
+# delante: «4A - », «(4A) - », «8A - 128 - » (Mixed In Key)
+_LEAD_KEY = re.compile(r"^\s*\(?(?:1[0-2]|0?[1-9])[ABab]\)?\s*-\s*(?:\d{2,3}\s*-\s*)?")
+# detrás: «… - 9A»
+_TRAIL_KEY = re.compile(r"\s+-\s*(?:1[0-2]|0?[1-9])[ABab]\s*$")
+# número de pista delante solo si después sigue «Artista - Título» (no rompe «311 - Amber»)
+_LEAD_TRACKNO = re.compile(r"^\s*\d{1,3}\s*[-.]\s+(?=\S.*\s-\s)")
+# las etiquetas de BPM y tonalidad del principio o del final: «[81] [10B]», «(12B)»
+_TAG = r"[\[\(]\s*(\d{2,3}(\.\d+)?\s*(bpm)?|\d{1,2}[ab])\s*[\]\)]"
+
+
+def clean_name(stem: str) -> str:
+    """El nombre de la canción sin lo que añaden las pools y los renombradores (ver
+    arriba) ni las etiquetas de BPM y tonalidad del original, que ya no valen para la
+    versión nueva. Si no queda nada, «cancion»."""
+    s = re.sub(r"\s+", " ", stem.replace("_", " ")).strip()
+    prev = None
+    while s != prev:
+        prev = s
+        for rx in _JUNK:
+            s = rx.sub("", s)
+        s = _LEAD_KEY.sub("", s)
+        s = _LEAD_TRACKNO.sub("", s)
+        s = _TRAIL_KEY.sub("", s)
+        m = _TRAIL_BPM.search(s)
+        if m and NAME_BPM[0] <= int(m.group(1)) <= NAME_BPM[1]:
+            s = s[:m.start()]
+        s = re.sub(rf"^(\s*{_TAG})+\s*", "", s, flags=re.I)
+        s = re.sub(rf"(\s*{_TAG})+\s*$", "", s, flags=re.I)
+        # lo que queda suelto: «( )», espacios antes de «)», guiones colgando
+        s = re.sub(r"[\[(]\s*[\])]", "", s)
+        s = re.sub(r"\(\s+", "(", s)
+        s = re.sub(r"\s+\)", ")", s)
+        s = re.sub(r"\s+-(?:\s+-)+\s+", " - ", s)
+        s = re.sub(r"\s{2,}", " ", s).strip(" -–")
+    return s or "cancion"
