@@ -29,8 +29,10 @@ from . import stretch as ST
 from . import waveitem
 from .watch import FolderWatcher
 from .models import DOWNLOAD_PREFIX
-from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, MashWorker, MixWorker, RenderWorker,
-                      TrackCache, band_peaks, bar_grid, fmt, resolve_params, snap_to_kick)
+from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, LoadWorker, MashWorker,
+                      MixWorker, RenderWorker, TrackCache, band_peaks, bar_grid, fmt,
+                      resolve_params, snap_to_kick)
+from .workers import envelope as _envelope
 
 READY = ("lista", "exportada")
 AUDIO_EXT = {".mp3", ".wav", ".aiff", ".aif", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
@@ -202,15 +204,6 @@ class SongModel(QAbstractListModel):
         self.endResetModel()
 
 
-def _envelope(audio: np.ndarray) -> np.ndarray:
-    """Nivel cada 50 ms (para el brillo que sigue a la música)."""
-    hop = int(0.05 * AU.SR)
-    m = audio.mean(0)
-    n = len(m) // hop
-    env = np.sqrt((m[:n * hop].reshape(n, hop) ** 2).mean(1))
-    return env / (np.percentile(env, 98) + 1e-9)
-
-
 # --------------------------------------------------------------------------- controlador
 
 class Controller(QObject):
@@ -242,6 +235,7 @@ class Controller(QObject):
         self._level = 0.0
         self.gen = 0
         self.renderers: set = set()
+        self._loading: set[str] = set()     # canciones que se están leyendo del disco
         self.analyzer: AnalyzeWorker | None = None
         self.exporter: ExportWorker | None = None
         self.pending_jobs = None
@@ -250,6 +244,7 @@ class Controller(QObject):
         self.auto: set[str] = set()        # llegadas de la carpeta vigilada, sin exportar aún
         self.tmp = tempfile.TemporaryDirectory(prefix="viplive-")
         self.preview_n = 0
+        self._last_wav = None              # el WAV de la última versión montada
         self.wave_version = 0
 
         st = QSettings("VipLive", "VipLive")
@@ -295,6 +290,7 @@ class Controller(QObject):
         self._mix = {"state": "idle"}
         self.mix_gen = 0
         self.mix_n = 0
+        self._mix_wav = None
         self.mix_worker: MixWorker | None = None
         self._mix_env = None
         self._mix_renders: dict = {}          # ruta -> (análisis, ajustes, Result) de la última
@@ -1144,11 +1140,9 @@ class Controller(QObject):
             self.rhythmChanged.emit()
             self._start_render()
             return
-        try:
-            self.track = self.cache.get(it, MODEL)
-        except Exception as e:
-            it.status, it.message = "error", str(e)
-            self.curChanged.emit()
+        self.track = self.cache.cached(it)
+        if self.track is None:
+            self._load(it)          # leer audio y pistas del disco, fuera del hilo principal
             return
         if it.params is None:
             it.params = resolve_params(it, self.track, self.default_preset, LUFS[self.lufs_i][0])
@@ -1158,6 +1152,34 @@ class Controller(QObject):
         self.paramsChanged.emit()
         self.rhythmChanged.emit()
         self._start_render()
+
+    def _load(self, it: Item):
+        if it.path in self._loading:
+            return
+        self._loading.add(it.path)
+        w = LoadWorker(it, self.cache, MODEL)
+        w.done.connect(self._loaded)
+        w.failed.connect(self._load_failed)
+        self.renderers.add(w)
+        w.finished.connect(self._reap)
+        w.start()
+
+    def _loaded(self, path, _track):
+        self._loading.discard(path)
+        it = self._cur_item()
+        if it is not None and it.path == path and self.track is None and it.status in READY:
+            self._open(it)
+
+    def _load_failed(self, path, msg):
+        self._loading.discard(path)
+        r = self._row(path)
+        if r < 0:
+            return
+        it = self.items[r]
+        it.status, it.message = "error", msg
+        self.model.changed(r)
+        if r == self.idx:
+            self.curChanged.emit()
 
     @Slot(str)
     def setKind(self, kind: str):
@@ -1352,7 +1374,7 @@ class Controller(QObject):
                 return
             self.gen += 1
             self._gen_params = (self.gen, it.path, None, it.mash["params"])
-            w = MashWorker(self.gen, it, self.cache, MODEL)
+            w = MashWorker(self.gen, it, self.cache, MODEL, self._wav_name("preview"))
             w.done.connect(self._rendered)
             w.failed.connect(self._render_failed)
             self.renderers.add(w)
@@ -1363,7 +1385,7 @@ class Controller(QObject):
             return
         self.gen += 1
         self._gen_params = (self.gen, it.path, it.analysis, it.params)
-        w = RenderWorker(self.gen, self.track, it.params)
+        w = RenderWorker(self.gen, self.track, it.params, self._wav_name("preview"))
         w.done.connect(self._rendered)
         w.failed.connect(self._render_failed)
         self.renderers.add(w)
@@ -1378,10 +1400,24 @@ class Controller(QObject):
         if gen == self.gen:
             self.toast.emit(f"No se pudo montar la versión: {msg}")
 
-    def _rendered(self, gen, r: R.Result, bands):
+    def _wav_name(self, kind: str) -> str:
+        """Un WAV temporal nuevo para cada montaje (lo escribe el hilo de trabajo)."""
+        self.preview_n += 1
+        return str(Path(self.tmp.name) / f"{kind}{self.preview_n}.wav")
+
+    @staticmethod
+    def _drop_wav(path: str | None):
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def _rendered(self, gen, r: R.Result, ready):
+        bands, env, wav = ready
         if gen != self.gen:
+            self._drop_wav(wav)            # un montaje que ya no vale
             return
-        import soundfile as sf
         was = self.playing
         pos = self._pos_ms()
         if self._orig_on and self.result is not None:   # se estaba escuchando el original
@@ -1391,15 +1427,16 @@ class Controller(QObject):
         g = getattr(self, "_gen_params", None)
         self._result_params = g[1:] if g and g[0] == gen else None
         self._set_wave(bands)
-        self.env = _envelope(r.audio)
-        self.preview_n += 1
-        f = Path(self.tmp.name) / f"preview{self.preview_n % 2}.wav"
+        self.env = env
         self._pending_pos = min(pos, int(r.audio.shape[1] / AU.SR * 1000))
         self.player.stop()
         self.player.setSource(QUrl())
-        sf.write(f, r.audio.T, AU.SR, subtype="PCM_16")
-        self._ver = (bands, self.env, str(f))
-        self.player.setSource(QUrl.fromLocalFile(str(f)))
+        old = self._last_wav
+        self._ver = (bands, self.env, wav)
+        self._last_wav = wav
+        self.player.setSource(QUrl.fromLocalFile(wav))
+        if old != wav:
+            self._drop_wav(old)
         self._set_pos(min(pos, int(r.audio.shape[1] / AU.SR * 1000)))
         if was:
             self.player.play()
@@ -1571,7 +1608,7 @@ class Controller(QObject):
             known[cur.path] = (self._result_params[1], self._result_params[2], self.result)
         self.mix_gen += 1
         w = MixWorker(self.mix_gen, [a, b], self.cache, MODEL, self.default_preset,
-                      LUFS[self.lufs_i][0], known)
+                      LUFS[self.lufs_i][0], known, self._wav_name("mezcla"))
         w.done.connect(self._mix_done)
         w.failed.connect(self._mix_failed)
         self.renderers.add(w)
@@ -1580,16 +1617,16 @@ class Controller(QObject):
         w.start()
 
     def _mix_done(self, gen, payload):
+        mp, used, env, f = payload
         if gen != self.mix_gen or self._mix["state"] != "loading":
+            self._drop_wav(f)
             return
-        import soundfile as sf
-        mp, used = payload
         self._mix_renders = used
         self.mix_n += 1
-        f = Path(self.tmp.name) / f"mezcla{self.mix_n % 2}.wav"
         self.mix_player.setSource(QUrl())
-        sf.write(f, mp.audio.T, AU.SR, subtype="PCM_16")
-        self._mix_env = _envelope(mp.audio)
+        self._drop_wav(self._mix_wav)
+        self._mix_wav = f
+        self._mix_env = env
         dur = max(mp.duration, 1e-6)
         self._mix.update(state="ready", duration=dur, inFrac=mp.overlap_start / dur,
                          swapFrac=mp.swap / dur, outFrac=mp.overlap_end / dur, bars=mp.bars)

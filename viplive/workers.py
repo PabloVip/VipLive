@@ -93,13 +93,20 @@ class TrackCache:
             while len(self.d) > self.n:
                 self.d.popitem(last=False)
 
-    def get(self, it: Item, model: str) -> R.Track:
+    def cached(self, it: Item) -> R.Track | None:
+        """La pista si ya está en memoria (sin leer nada del disco); si no, None."""
         with self.lock:
             if it.path in self.d:
                 t = self.d.pop(it.path)
                 t.analysis = it.analysis
                 self.d[it.path] = t
                 return t
+        return None
+
+    def get(self, it: Item, model: str) -> R.Track:
+        t = self.cached(it)
+        if t is not None:
+            return t
         mix = AU.decode(it.path)
         stems = S.separate(it.path, mix, model)
         t = R.Track(it.path, mix, stems, it.analysis, it.title, it.artist)
@@ -160,18 +167,63 @@ class AnalyzeWorker(QThread):
                 self.failed.emit(p, str(e) if own else f"{type(e).__name__}: {e}")
 
 
+def envelope(audio: np.ndarray) -> np.ndarray:
+    """Nivel cada 50 ms (para el brillo que sigue a la música)."""
+    hop = int(0.05 * AU.SR)
+    m = audio.mean(0)
+    n = len(m) // hop
+    env = np.sqrt((m[:n * hop].reshape(n, hop) ** 2).mean(1))
+    return env / (np.percentile(env, 98) + 1e-9)
+
+
+def write_wav(audio: np.ndarray, path: str) -> None:
+    """El WAV temporal que escucha el reproductor (16 bits)."""
+    import soundfile as sf
+    sf.write(path, audio.T, AU.SR, subtype="PCM_16")
+
+
+def listen(audio: np.ndarray, wav: str | None):
+    """Lo que necesita la interfaz para escuchar y ver un audio: (bandas, envolvente,
+    WAV). Se prepara en el hilo de trabajo para no parar la ventana (~100–250 ms)."""
+    bands = band_peaks(audio)
+    if wav is None:          # sin archivo: solo las bandas (como antes)
+        return bands
+    env = envelope(audio)
+    write_wav(audio, wav)
+    return bands, env, wav
+
+
+class LoadWorker(QThread):
+    """Carga en memoria una canción ya preparada (audio y pistas, ~0,7–1,5 s)."""
+    done = Signal(str, object)               # ruta, Track
+    failed = Signal(str, str)
+
+    def __init__(self, item: Item, cache: TrackCache, model: str):
+        super().__init__()
+        self.item, self.path, self.cache, self.model = item, item.path, cache, model
+
+    def run(self):
+        try:
+            self.done.emit(self.path, self.cache.get(self.item, self.model))
+        except Exception as e:
+            traceback.print_exc()
+            self.failed.emit(self.path, str(e) or type(e).__name__)
+        finally:
+            self.item = None
+
+
 class RenderWorker(QThread):
-    done = Signal(int, object, object)       # generación, resultado, bandas
+    done = Signal(int, object, object)       # generación, resultado, listen()
     failed = Signal(int, str)
 
-    def __init__(self, gen: int, track: R.Track, params: R.LiveParams):
+    def __init__(self, gen: int, track: R.Track, params: R.LiveParams, wav: str | None = None):
         super().__init__()
-        self.gen, self.track, self.params = gen, track, params
+        self.gen, self.track, self.params, self.wav = gen, track, params, wav
 
     def run(self):
         try:
             r = R.render(self.track, self.params)
-            self.done.emit(self.gen, r, band_peaks(r.audio))
+            self.done.emit(self.gen, r, listen(r.audio, self.wav))
         except Exception as e:
             traceback.print_exc()
             self.failed.emit(self.gen, str(e) or type(e).__name__)
@@ -186,11 +238,12 @@ class MixWorker(QThread):
     failed = Signal(int, str)
 
     def __init__(self, gen: int, items: list[Item], cache: TrackCache, model: str,
-                 preset: str, lufs, known: dict):
+                 preset: str, lufs, known: dict, wav: str | None = None):
         super().__init__()
         self.gen, self.items, self.cache, self.model = gen, items, cache, model
         self.preset, self.lufs = preset, lufs
         self.known = known                  # ruta -> (análisis, ajustes, Result) ya montados
+        self.wav = wav                      # dónde dejar el WAV de la prueba
 
     def run(self):
         try:
@@ -208,7 +261,9 @@ class MixWorker(QThread):
                 used[it.path] = (it.analysis, p, R.render(t, p))
             ra, rb = (used[it.path][2] for it in self.items)
             mp = MP.build(ra.audio, ra.sections, ra.bar_len, rb.audio, rb.sections, rb.bar_len)
-            self.done.emit(self.gen, (mp, used))
+            if self.wav:
+                write_wav(mp.audio, self.wav)
+            self.done.emit(self.gen, (mp, used, envelope(mp.audio), self.wav))
         except Exception as e:
             traceback.print_exc()
             self.failed.emit(self.gen, str(e) or type(e).__name__)
@@ -221,17 +276,19 @@ class MashWorker(QThread):
     done = Signal(int, object, object)       # generación, resultado, bandas
     failed = Signal(int, str)
 
-    def __init__(self, gen: int, item: Item, cache: TrackCache, model: str):
+    def __init__(self, gen: int, item: Item, cache: TrackCache, model: str,
+                 wav: str | None = None):
         super().__init__()
         self.gen, self.item, self.cache, self.model = gen, item, cache, model
         self.params = item.mash["params"]
+        self.wav = wav
 
     def run(self):
         try:
             ta, tb = self.item.mash_tracks(self.cache, self.model)
             r = MX.render(ta, tb, self.params,
                           names=(X.song_name(ta.title, ta.path), X.song_name(tb.title, tb.path)))
-            self.done.emit(self.gen, r, band_peaks(r.audio))
+            self.done.emit(self.gen, r, listen(r.audio, self.wav))
         except Exception as e:
             traceback.print_exc()
             self.failed.emit(self.gen, str(e) or type(e).__name__)
