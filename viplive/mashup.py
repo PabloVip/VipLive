@@ -548,7 +548,7 @@ def render(ta: R.Track, tb: R.Track, p: MashParams, master: bool = True,
         fo = min(int(0.05 * SR), stop)
         out = out[:, :stop]
         out[:, stop - fo:] *= np.linspace(1, 0, fo, dtype=np.float32)
-    fi = min(F, out.shape[1])
+    fi = min(R.FADE_IN, out.shape[1])          # corto: no se come el ataque del 1.er golpe
     out[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
     out = np.nan_to_num(out).astype(np.float32)
     if master:

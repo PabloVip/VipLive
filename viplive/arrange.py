@@ -764,6 +764,10 @@ def _loudness(t: Track, secs: list[Section], clean: bool) -> float:
     return t._loud[key]
 
 
+FADE_IN = 32        # fundido al empezar la versión (0,7 ms): la línea del compás 1 cae en el
+                    # inicio del ataque del bombo, así que ahí la señal ya parte de casi 0
+
+
 def drums_out_bars(secs: list[Section], p: LiveParams) -> int:
     """Compases que la batería de la intro sigue bajo la voz (como mucho, la mitad de la
     parte a capela: el resto queda limpio para la preparación del tema)."""
@@ -820,7 +824,9 @@ def intro_drum_layer(t: Track, secs: list[Section], p: LiveParams,
         if pre:
             seg[:, :pre] *= np.linspace(0, 1, pre, dtype=np.float32)
         else:
-            seg[:, :f] *= np.linspace(0, 1, f, dtype=np.float32)
+            # el 1.er golpe: la línea está en el inicio del ataque del bombo; un fundido
+            # de 6 ms se comería la pegada, basta con 0,7 ms para que no haga clic
+            seg[:, :FADE_IN] *= np.linspace(0, 1, FADE_IN, dtype=np.float32)
         seg[:, -f:] *= np.linspace(1, 0, f, dtype=np.float32)
         p0 = o0 - (c if o0 > 0 else 0) - pre
         m = min(seg.shape[1], total - p0)
@@ -1246,9 +1252,10 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
         else:
             warn = warn + ["Falta python-stretch: no se cambia el tempo ni el tono"]
 
-    fi = min(256, out.shape[1])
+    fi = min(FADE_IN, out.shape[1])         # (corto: no se come el ataque del 1.er golpe)
     out[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
-    out[:, -fi:] *= np.linspace(1, 0, fi, dtype=np.float32)    # y sin clic al acabar
+    fo = min(256, out.shape[1])
+    out[:, -fo:] *= np.linspace(1, 0, fo, dtype=np.float32)    # y sin clic al acabar
     if master:
         if p.lufs is not None:
             out = normalize_lufs(out, p.lufs)

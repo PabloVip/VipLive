@@ -933,3 +933,18 @@ def test_voice_alone_bar_without_melody_fill(song):
     alone = band(r.audio[:, o + 1500:o + 2 * b - 400])
     assert alone < intro - 20, (intro, alone)                  # la melodía ya no suena
     assert _rms_db(r.audio[:, o + 400:o + 2 * b - 400]) > -35  # pero no hay hueco (batería)
+
+
+def test_first_kick_keeps_its_attack(song):
+    """El compás 1 empieza en el inicio del ataque del bombo: el fundido del principio es
+    de 0,7 ms y no le quita pegada al primer golpe (con 6 ms perdía unos 3,5 dB en sus
+    primeros 6 ms)."""
+    t = make_track(song)
+    r = R.render(t, R.default_params(t, "Extended"), master=False)
+    s0 = r.sections[0]
+    assert s0.stems == ("drums",)                        # «batería sola»: el golpe tal cual
+    a = int(round(s0.src_start * SR))
+    ref = _rms_db(t.stems["drums"][:, a:a + 256])
+    first = _rms_db(r.audio[:, :256])
+    assert first > ref - 0.5, (first, ref)
+    assert np.abs(r.audio[:, 0]).max() < 1e-3             # y empieza desde 0 (sin clic)
