@@ -391,6 +391,7 @@ class MashWorker(QThread):
 class ExportWorker(QThread):
     progress = Signal(str, str)               # ruta, mensaje
     item_done = Signal(str, str)              # ruta, archivo exportado
+    stems_done = Signal(str, str)             # ruta, carpeta con sus pistas separadas
     failed = Signal(str, str)
     finished_all = Signal(int)
 
@@ -399,12 +400,22 @@ class ExportWorker(QThread):
         super().__init__()
         self.jobs, self.cache, self.model, self.opts = jobs, cache, model, opts
         self.preset, self.lufs = preset, lufs
+        self.n_stems = 0                      # de ellas, solo pistas separadas
+        self.stems_dir = ""
 
     def run(self):
         ok = 0
-        for it, params in self.jobs:
+        for it, params, *mode in self.jobs:
             try:
                 self.progress.emit(it.path, "Exportando…")
+                if mode == ["stems"]:
+                    t = self.cache.get(it, self.model)
+                    outs = X.export_stems(t, params, self.opts)
+                    self.stems_dir = str(outs[0].parent)
+                    self.stems_done.emit(it.path, self.stems_dir)
+                    ok += 1
+                    self.n_stems += 1
+                    continue
                 if it.mash:
                     ta, tb = it.mash_tracks(self.cache, self.model)
                     out = X.export_mashup(ta, tb, params or it.mash["params"], self.opts)

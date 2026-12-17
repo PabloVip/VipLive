@@ -140,6 +140,7 @@ ApplicationWindow {
             property bool hasOut: false
             property bool hasNext: false
             property bool canMash: false
+            property bool canSplit: false
             property bool isMash: false
             property Item at: null
             property real px: 0
@@ -147,6 +148,7 @@ ApplicationWindow {
             width: 270
             actions: (canMash ? [{key: "mashup", label: "Mashup con…"}] : [])
                      .concat(hasNext ? [{key: "mix", label: "Escuchar la mezcla con la siguiente"}] : [])
+                     .concat(canSplit ? [{key: "stems", label: "Separar en pistas"}] : [])
                      .concat(hasOut ? [{key: "out", label: isMash ? "Mostrar el mashup exportado" : "Mostrar la versión exportada"}] : [])
                      .concat([{key: "finder", label: isMash ? "Mostrar la canción de la voz en el Finder" : "Mostrar el original en el Finder"},
                               {key: "remove", label: "Quitar de la lista", danger: true}])
@@ -156,6 +158,7 @@ ApplicationWindow {
                     mashMenu.actions = vl.mashCandidates(row).map(c => ({key: String(c.row), label: c.title}))
                     mashMenu.showAt(at, px, py)
                 } else if (k === "mix") vl.mixWithNext(row)
+                else if (k === "stems") vl.separateAt(row)
                 else if (k === "out") vl.revealExported(row)
                 else if (k === "finder") vl.revealSong(row)
                 else vl.removeAt(row)
@@ -335,6 +338,7 @@ ApplicationWindow {
                             rowMenu.hasNext = row.mix > 0
                             rowMenu.isMash = row.mashup
                             rowMenu.canMash = !row.mashup && vl.mashCandidates(row.index).length > 0
+                            rowMenu.canSplit = !row.mashup && (row.status === "lista" || row.status === "exportada")
                             rowMenu.at = row; rowMenu.px = ev.x; rowMenu.py = ev.y
                             rowMenu.showAt(row, ev.x, ev.y)
                         } else vl.select(row.index)
