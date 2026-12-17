@@ -128,6 +128,14 @@ def test_output_folder_errors(tmp_path):
         ro.chmod(0o700)
 
 
+def test_measure_lag_short_audio(tmp_path):
+    """Con audio demasiado corto para medir, el retardo conocido del MP3 (no 0)."""
+    x = np.random.default_rng(1).standard_normal((2, SR)).astype(np.float32) * 0.1
+    out = tmp_path / "c.mp3"
+    AU.encode(x, out)
+    assert AU.measure_lag(x, str(out)) == pytest.approx(AU.MP3_LAG)
+
+
 # --------------------------------------------------------------------------- de punta a punta
 
 @pytest.fixture(scope="module")

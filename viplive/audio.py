@@ -264,6 +264,12 @@ def _encode_to(audio, out_path: str, ext: str, source, title, bpm, key, artist,
     return None
 
 
+# Retardo del MP3 sin cabecera Xing tal como lo decodifican ffmpeg y rekordbox: el de
+# LAME (576 muestras) más el del decodificador (529). Medido igual en todas las
+# versiones exportadas; se usa si no se puede medir (audio muy corto o silencioso).
+MP3_LAG = (576 + 529) / SR
+
+
 def measure_lag(rendered: np.ndarray, exported: str) -> float:
     """Segundos de retardo que añade el códec (el MP3 mete ~25 ms de silencio al
     principio). Se mide correlando el archivo exportado con el audio original."""
@@ -274,17 +280,24 @@ def measure_lag(rendered: np.ndarray, exported: str) -> float:
         ref = rendered.mean(0)
         win, hop = 4 * SR, SR // 2
         if len(ref) < win + 8000:
-            return 0.0
+            return MP3_LAG
         e = [np.sum(ref[i:i + win] ** 2) for i in range(0, len(ref) - win, hop)]
         i0 = int(np.argmax(e)) * hop
         a = ref[i0:i0 + win]
         b = dec[i0:i0 + win + 6000]
+        if not np.any(a):
+            return MP3_LAG
         n = 1 << int(np.ceil(np.log2(len(a) + len(b))))
         xc = np.fft.irfft(np.fft.rfft(b, n) * np.conj(np.fft.rfft(a, n)), n)
         lag = int(np.argmax(xc[:6000]))
+        # un tono muy repetitivo puede dar el máximo un periodo más allá: si el retardo
+        # conocido correla casi igual de bien, es ese
+        k = int(round(MP3_LAG * SR))
+        if lag != k and xc[k] >= 0.98 * xc[lag]:
+            lag = k
         return lag / SR
     except Exception:
-        return 0.0
+        return MP3_LAG
 
 
 # --------------------------------------------------------------------------- volumen
