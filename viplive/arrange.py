@@ -974,6 +974,10 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
         gap += c
         if prev.kind == INTRO and s.kind == ACAPELLA:
             intro_gap = gap - c             # tras la línea de compás donde entra la voz
+            if s.stems == ("vocals",) and p.intro_drums in ("half", "all"):
+                # «voz sola»: la melodía se va en la línea de compás; lo que sigue hasta
+                # que canta es la batería de la intro (drums_out, o intro_gap si no hay)
+                continue
         fo = min(gap // 2, int(0.03 * SR))
         if prev.kind in (INTRO, BEAT_INTRO) and prev.b1 - prev.b0 >= 1:
             # la intro va en bucle: sigue el bucle (repite su último compás), que la

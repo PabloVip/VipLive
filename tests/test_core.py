@@ -907,3 +907,29 @@ def test_voice_alone_at_entry(song):
     assert all(s.stems != ("vocals",) for s in secs0 if s.kind == R.ACAPELLA)
     r = R.render(t, p, master=False)
     assert np.isfinite(r.audio).all()
+
+
+def test_voice_alone_bar_without_melody_fill(song):
+    """Hype («voz sola»): si la voz empieza tarde en su compás, el relleno de huecos no
+    deja la melodía de la intro sonando hasta que canta (en la voz sola la melodía se
+    va en la línea de compás); lo que sigue es la batería de drums_out, sin hueco."""
+    from scipy.signal import butter, sosfilt
+    t = make_track(song)
+    bt = t.analysis.bar_times
+    beat = t.analysis.grid.beat
+    v0 = bt[t.analysis.first_vocal_bar]
+    a0, a1 = int(v0 * SR), int((v0 + 2 * beat) * SR)
+    t.stems = {k: v.copy() for k, v in t.stems.items()}
+    for k in ("vocals", "other"):
+        t.stems[k][:, a0:a1] = 0
+    t.mix = sum(t.stems.values())
+    p = R.default_params(t, "Hype (con efectos)")
+    assert p.voice_alone == 1 and p.drums_out > 0
+    r = R.render(t, p, master=False)
+    s = next(s for s in r.sections if s.stems == ("vocals",))
+    o, b = int(s.out_start * SR), int(beat * SR)
+    band = lambda x: _rms_db(sosfilt(butter(4, [180, 400], "bandpass", fs=SR, output="sos"), x))
+    intro = band(r.audio[:, o - 2 * b:o - 400])
+    alone = band(r.audio[:, o + 1500:o + 2 * b - 400])
+    assert alone < intro - 20, (intro, alone)                  # la melodía ya no suena
+    assert _rms_db(r.audio[:, o + 400:o + 2 * b - 400]) > -35  # pero no hay hueco (batería)
