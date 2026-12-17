@@ -175,6 +175,8 @@ class RenderWorker(QThread):
         except Exception as e:
             traceback.print_exc()
             self.failed.emit(self.gen, str(e) or type(e).__name__)
+        finally:
+            self.track = None          # que el hilo ya acabado no retenga la canción (~500 MB)
 
 
 class MixWorker(QThread):
@@ -210,6 +212,8 @@ class MixWorker(QThread):
         except Exception as e:
             traceback.print_exc()
             self.failed.emit(self.gen, str(e) or type(e).__name__)
+        finally:
+            self.known = None
 
 
 class MashWorker(QThread):
@@ -231,6 +235,8 @@ class MashWorker(QThread):
         except Exception as e:
             traceback.print_exc()
             self.failed.emit(self.gen, str(e) or type(e).__name__)
+        finally:
+            self.item = None
 
 
 class ExportWorker(QThread):

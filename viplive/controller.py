@@ -1356,7 +1356,7 @@ class Controller(QObject):
             w.done.connect(self._rendered)
             w.failed.connect(self._render_failed)
             self.renderers.add(w)
-            w.finished.connect(lambda w=w: self.renderers.discard(w))
+            w.finished.connect(self._reap)
             w.start()
             return
         if not self.track or not it or not it.params:
@@ -1367,8 +1367,12 @@ class Controller(QObject):
         w.done.connect(self._rendered)
         w.failed.connect(self._render_failed)
         self.renderers.add(w)
-        w.finished.connect(lambda w=w: self.renderers.discard(w))
+        w.finished.connect(self._reap)
         w.start()
+
+    def _reap(self):
+        # sin lambda que capture el hilo: así Python puede liberarlo al acabar
+        self.renderers.discard(self.sender())
 
     def _render_failed(self, gen, msg):
         if gen == self.gen:
@@ -1571,7 +1575,7 @@ class Controller(QObject):
         w.done.connect(self._mix_done)
         w.failed.connect(self._mix_failed)
         self.renderers.add(w)
-        w.finished.connect(lambda w=w: self.renderers.discard(w))
+        w.finished.connect(self._reap)
         self.mix_worker = w
         w.start()
 
