@@ -1089,7 +1089,8 @@ class Controller(QObject):
         if it.was_exported:
             it.status = "exportada"
         it.progress = 1.0
-        self.cache.put(R.Track(path, mix, stems, a, tags.title, tags.artist))
+        if mix is not None:          # ya preparada: el audio se lee al abrirla
+            self.cache.put(R.Track(path, mix, stems, a, tags.title, tags.artist))
         self.model.changed(r)
         self.countChanged.emit()
         if r == self.idx:

@@ -95,3 +95,50 @@ def test_stale_tmp_dirs_are_removed(tmp_path):
     assert T.clean_stale(tmp_path) == 2
     assert mine.exists() and legacy_new.exists() and other.exists()
     assert not gone.exists() and not legacy_old.exists()
+
+
+def _fake_cached_song(tmp_path, monkeypatch, var_checked=True):
+    from viplive import analysis as A
+    from viplive import separation as S
+    monkeypatch.setattr(S, "CACHE_DIR", tmp_path / "cache")
+    f = tmp_path / "Artista - Tema (Extended) [100] [8A].mp3"
+    f.write_bytes(b"no es audio de verdad")
+    cdir = S.cache_dir(str(f), S.MODEL)
+    cdir.mkdir(parents=True)
+    for s in S.STEMS:
+        (cdir / f"{s}.flac").write_bytes(b"")
+    g = A.Grid(bpm=100.0, t0=0.3)
+    a = A.Analysis(version=A.ANALYSIS_VERSION, duration=120.0, grid=g, auto_grid=g,
+                   rb_grid=None, rb_dynamic=False, key="C", camelot="8B", key_from_tags=False,
+                   tempo_variable=False, tempo_range=None, segments=[], hooks=[],
+                   vocal_env=[0.0] * 100)
+    a.rebuild_bars()
+    a.var_checked = var_checked
+    (cdir / "analysis.json").write_text(a.to_json())
+    return str(f), cdir
+
+
+def test_cached_analysis_same_as_full_load(tmp_path, monkeypatch):
+    """Una canción ya preparada se da por lista leyendo solo su análisis: el resultado
+    es el mismo que el de load_or_analyze (con las pistas y el audio)."""
+    pytest.importorskip("PySide6")
+    from viplive import analysis as A
+    from viplive import filehints as FH
+    from viplive import separation as S
+    from viplive import workers as W
+    path, cdir = _fake_cached_song(tmp_path, monkeypatch)
+    got = W.cached_analysis(path, S.MODEL, FH.from_file(path))
+    ref = A.load_or_analyze(path, None, None, S.MODEL, FH.from_file(path))
+    assert got is not None and got.to_json() == ref.to_json()
+    assert (cdir / "last_used").exists()
+    # sin las pistas, o con la rejilla sin revisar, se prepara como siempre
+    (cdir / "drums.flac").unlink()
+    assert W.cached_analysis(path, S.MODEL, None) is None
+
+
+def test_cached_analysis_needs_checked_grid(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    from viplive import separation as S
+    from viplive import workers as W
+    path, _ = _fake_cached_song(tmp_path, monkeypatch, var_checked=False)
+    assert W.cached_analysis(path, S.MODEL, None) is None

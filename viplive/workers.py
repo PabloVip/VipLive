@@ -137,6 +137,27 @@ def render_cached(t: R.Track, p: R.LiveParams) -> R.Result:
 MIN_BARS = 16          # menos que esto no da para intro, voz, tema y final
 
 
+def cached_analysis(path: str, model: str, hints) -> A.Analysis | None:
+    """El análisis de una canción ya preparada (pistas y análisis en la caché, rejilla
+    al día), sin leer el audio: lo mismo que daría A.load_or_analyze en ese caso. Si
+    falta algo, None (y se prepara como siempre)."""
+    cdir = S.cache_dir(path, model)
+    f = cdir / "analysis.json"
+    if not (S.has_stems(cdir) and f.exists()):
+        return None
+    try:
+        a = A.Analysis.from_json(f.read_text())
+    except Exception:
+        return None
+    if not a.var_checked or a.grid_rev < A.GRID_REV:
+        return None
+    try:
+        (cdir / "last_used").touch()          # como al leer las pistas: «usada ahora»
+    except OSError:
+        pass
+    return A.apply_file_hints(a, hints)
+
+
 class AnalyzeWorker(QThread):
     progress = Signal(str, str, float)       # ruta, mensaje, fracción
     done = Signal(str, object)               # ruta, análisis
@@ -166,10 +187,16 @@ class AnalyzeWorker(QThread):
         for p in self.paths:
             try:
                 cb = lambda m, f, p=p: self.progress.emit(p, m, f)
+                tags = AU.read_tags(p)
+                # ya preparada: basta el análisis (el audio y las pistas se leen al
+                # abrirla). Con una lista larga, abrir la sesión ya no lee todo el audio.
+                a = cached_analysis(p, self.model, FH.from_file(p, tags))
+                if a is not None and len(a.bar_times) - 1 >= MIN_BARS:
+                    self.done.emit(p, (a, tags, None, None))
+                    continue
                 self.get_models(p, cb)
                 cb("Leyendo el audio…", 0.0)
                 mix = AU.decode(p)
-                tags = AU.read_tags(p)
                 stems = S.separate(p, mix, self.model,
                                    lambda m, f: cb(m, 0.05 + 0.75 * f))
                 a = A.load_or_analyze(p, mix, stems, self.model, FH.from_file(p, tags),
