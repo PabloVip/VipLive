@@ -272,22 +272,5 @@ def bar_grid(bar_times, sections=None) -> np.ndarray:
     return R.output_bars(bar_times, sections)
 
 
-def snap_to_kick(drums: np.ndarray, t: float, window: float) -> float:
-    """El ataque de bombo más cercano a t (±window s), para marcar el «1» con precisión."""
-    from scipy.signal import butter, sosfiltfilt
-    c = int(t * AU.SR)
-    w = int(window * AU.SR)
-    a, b = max(c - w, 0), min(c + w, drums.shape[1])
-    if b - a < 64:
-        return t
-    x = np.abs(sosfiltfilt(butter(4, 200, "lowpass", fs=AU.SR, output="sos"),
-                           drums[:, max(a - 2048, 0):b + 2048].mean(0)))
-    off = a - max(a - 2048, 0)
-    seg = x[off:off + (b - a)]
-    if seg.max() < 1e-4:
-        return t
-    hop = 16
-    n = len(seg) // hop
-    env = np.convolve(seg[:n * hop].reshape(n, hop).max(1), np.ones(3) / 3, mode="same")
-    i = int(np.argmax(np.diff(env)))
-    return (a + (i + 1) * hop) / AU.SR
+# el «1» marcado a mano: donde empieza el golpe de bombo más cercano (ver analysis)
+snap_to_kick = A.snap_to_kick
