@@ -1051,15 +1051,17 @@ class Controller(QObject):
     def _next_analysis(self):
         if self.analyzer and self.analyzer.isRunning():
             return
-        todo = [p for p in self.pending if self._row(p) >= 0]
-        self.pending = []
-        if not todo:
+        # de una en una: las que esperan siguen «En cola» (y se pueden quitar de la lista)
+        self.pending = [p for p in self.pending if self._row(p) >= 0]
+        if not self.pending:
             return
-        for p in todo:
-            it = self.items[self._row(p)]
-            it.status = "analizando"
-            self.model.changed(self._row(p))
-        self.analyzer = AnalyzeWorker(todo, MODEL)
+        p = self.pending.pop(0)
+        r = self._row(p)
+        self.items[r].status = "analizando"
+        self.model.changed(r)
+        if r == self.idx:
+            self.curChanged.emit()
+        self.analyzer = AnalyzeWorker([p], MODEL)
         self.analyzer.progress.connect(self._an_progress)
         self.analyzer.done.connect(self._an_done)
         self.analyzer.failed.connect(self._an_failed)
