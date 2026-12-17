@@ -1739,7 +1739,11 @@ class Controller(QObject):
 
     @Slot()
     def revealOutput(self):
-        os.makedirs(self.out_dir, exist_ok=True)
+        try:
+            AU.ensure_dir(self.out_dir)
+        except AU.ExportError as e:
+            self.toast.emit(str(e))
+            return
         subprocess.run(["open", self.out_dir])
 
     def _opts(self) -> X.ExportOptions:
@@ -1749,7 +1753,9 @@ class Controller(QObject):
                                also_extended=self.also_ext)
 
     def _queue_export(self, jobs):
-        if self.busy or not jobs:
+        # con otra exportación en marcha (Ctrl+E no se desactiva) no se pierde: espera
+        # su turno en _start_export
+        if not jobs:
             return
         o = self._opts()
         stub = lambda it: R.Track(it.path, np.zeros((2, 1), np.float32), {}, it.analysis,
@@ -1778,10 +1784,12 @@ class Controller(QObject):
             return
         self._start_export(jobs, overwrite=choice == 1)
 
-    def _start_export(self, jobs, overwrite: bool = False):
+    def _start_export(self, jobs, overwrite: bool = False, quiet: bool = False):
         """Una exportación cada vez: si ya hay una en marcha, esta espera su turno."""
         if self.busy:
             self.export_wait.append((jobs, overwrite))
+            if not quiet:
+                self.toast.emit("Se exportará en cuanto termine la exportación en curso")
             return
         o = self._opts()
         o.overwrite = overwrite
@@ -1800,9 +1808,11 @@ class Controller(QObject):
     @Slot()
     def exportCurrent(self):
         it = self._cur_item()
-        if it and it.mash and it.status in READY:
+        if not it or it.status not in READY:
+            return          # aún se está preparando (Ctrl+E funciona siempre)
+        if it.mash:
             self._queue_export([(it, it.mash["params"])])
-        elif it and it.params:
+        elif it.params and it.analysis:
             self._queue_export([(it, it.params)])
 
     @Slot()
@@ -1834,7 +1844,9 @@ class Controller(QObject):
             if jobs:
                 QTimer.singleShot(0, lambda: self._start_export(jobs, overwrite))
         if n:
-            where = self.out_dir.replace(str(Path.home()), "~")
+            # la carpeta de esa exportación (se puede haber cambiado mientras tanto)
+            d = self.exporter.opts.out_dir if self.exporter is not None else self.out_dir
+            where = d.replace(str(Path.home()), "~")
             self.toast.emit(f"{n} versión guardada en {where}" if n == 1 else
                             f"{n} versiones guardadas en {where}")
             # si la app está detrás, el icono del Dock salta para avisar
@@ -1893,7 +1905,7 @@ class Controller(QObject):
 
     def _auto_export(self, it: Item):
         if it.status == "lista":
-            self._start_export([(it, it.params)])
+            self._start_export([(it, it.params)], quiet=True)
         else:
             self.auto.discard(it.path)
             self.watchChanged.emit()
