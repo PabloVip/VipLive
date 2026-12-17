@@ -1251,7 +1251,7 @@ class Controller(QObject):
                 self.track.analysis = analysis
             A.save_grid(it.path, MODEL, analysis)
             self.rhythmChanged.emit()
-            self.model.changed(self.idx)
+        self.model.changed(self.idx)        # el tempo y el tono salen en la lista
         self._last_change = None
         self._touch()
         self.curChanged.emit()

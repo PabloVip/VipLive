@@ -169,3 +169,22 @@ def test_remove_exported_keeps_songs_of_pending_mashup(ctl, tmp_path, monkeypatc
         ["a.mp3", "mashup", "b.mp3"]
     ctl.clearList()
     assert ctl.count == 0
+
+
+def test_undo_refreshes_list_row(ctl, tmp_path, monkeypatch):
+    """⌘Z de un cambio de tono o tempo también cambia lo que pone en la lista."""
+    from viplive import arrange as R
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    ready_songs(ctl, tmp_path, "a.mp3", "b.mp3")
+    ctl.idx = 0
+    ctl.track = object()                    # «abierta» (undo solo mira que lo esté)
+    ctl.items[0].params = R.LiveParams()
+    monkeypatch.setattr(ctl.render_timer, "start", lambda *a: None)
+    changed = []
+    ctl.model.dataChanged.connect(lambda a, b, *r: changed.append((a.row(), b.row())))
+    ctl.setSemitones(2)
+    assert "+2 st" in subtitle(ctl, 0)
+    changed.clear()
+    ctl.undo()
+    assert "st" not in subtitle(ctl, 0)
+    assert any(a <= 0 <= b for a, b in changed)
