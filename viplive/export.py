@@ -81,7 +81,7 @@ def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = No
         rekordbox.write_xml(
             str(Path(o.out_dir) / XML_NAME), str(out),
             title=(t.title or Path(t.path).stem) + sfx, artist=t.artist, bpm=bpm,
-            first_downbeat=lag, cues=[(k, n, s + lag) for k, n, s in r.cues],
+            first_downbeat=(r.bar_times[0] if r.bar_times else 0.0) + lag, cues=[(k, n, s + lag) for k, n, s in r.cues],
             total_time=r.audio.shape[1] / SR, key=key, tempos=tempos)
     if o.extras:
         export_extras(t, p, o)

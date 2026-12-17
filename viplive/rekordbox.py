@@ -6,13 +6,15 @@ proyecto crate-digger de Deep Symmetry; esto es una implementación propia."""
 
 from __future__ import annotations
 
+import math
 import os
 import struct
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import numpy as np
 
@@ -190,8 +192,49 @@ CUE_COLORS = {  # colores de hot cue de rekordbox
 
 
 def _location(path: str) -> str:
-    p = Path(path).resolve().as_posix()
-    return "file://localhost/" + quote(p.lstrip("/"), safe="/:()[]!$&'*+,;=~@")
+    """URL del archivo como la escribe rekordbox: «file://localhost/» y la ruta con %XX
+    salvo letras, cifras y «/:!$()*+,-._@~». rekordbox codifica también «&», «'», «[» y
+    «]» (los nombres llevan «[BPM] [tono]»): así se escriben igual que en su biblioteca."""
+    p = unicodedata.normalize("NFC", Path(path).resolve().as_posix())
+    return "file://localhost/" + quote(p.lstrip("/"), safe="/:!$()*+,@")
+
+
+def _same_location(a: str | None, b: str) -> bool:
+    """¿Las dos URL son el mismo archivo? Compara la ruta ya decodificada, para no
+    duplicar la pista si un XML antiguo la escribió con otra codificación."""
+    if not a:
+        return False
+    def norm(u: str) -> str:
+        return unicodedata.normalize("NFC", unquote(u))
+    return a == b or norm(a) == norm(b)
+
+
+# rekordbox escribe la tonalidad con bemoles salvo F# (Db, Dbm, Eb, Ab, Bb…)
+_RB_NOTES = {"C#": "Db"}
+
+
+def tonality(key: str | None) -> str | None:
+    """La tonalidad como la escribe rekordbox en «Tonality» («Dbm», no «C#m»)."""
+    if not key:
+        return None
+    from .analysis import parse_key_tag
+    k = parse_key_tag(key)
+    if not k:
+        return key
+    name = k[0]
+    minor = name.endswith("m")
+    root = name[:-1] if minor else name
+    return _RB_NOTES.get(root, root) + ("m" if minor else "")
+
+
+def first_beat(t0: float, bpm: float) -> tuple[float, int]:
+    """rekordbox empieza la rejilla en el primer pulso del archivo (en su XML el primer
+    «Inizio» siempre cae en el primer pulso, < 60/bpm s) y dice en «Battito» qué pulso
+    del compás es (1 = el «1»). Dado un «1» en t0 (puede ser negativo o caer varios
+    pulsos dentro), devuelve (inicio ≥ 0 del primer pulso, su número en el compás)."""
+    beat = 60.0 / bpm
+    k = math.floor(t0 / beat + 1e-6)        # pulsos enteros de 0 a t0
+    return max(t0 - k * beat, 0.0), (-k) % 4 + 1
 
 
 def tempo_marks(bar_times, offset: float = 0.0, tol: float = 0.001
@@ -222,18 +265,14 @@ def write_xml(xml_path: str, track_path: str, title: str, artist: str, bpm: floa
     tempos: con tempo variable, [(inicio s, bpm)] de cada tramo (ver tempo_marks); cada
     uno empieza en un «1» de compás. Si no, una sola marca en first_downbeat."""
     xml_path = str(xml_path)
-    if os.path.exists(xml_path):
-        root = ET.parse(xml_path).getroot()
-    else:
-        root = ET.Element("DJ_PLAYLISTS", Version="1.0.0")
-        ET.SubElement(root, "PRODUCT", Name="rekordbox", Version="7.0.0", Company="AlphaTheta")
-        ET.SubElement(root, "COLLECTION", Entries="0")
+    root = _load_xml(xml_path)
     coll = root.find("COLLECTION")
     loc = _location(track_path)
     for tr in list(coll.findall("TRACK")):
-        if tr.get("Location") == loc:
+        if _same_location(tr.get("Location"), loc):
             coll.remove(tr)
-    ids = [int(t.get("TrackID", 0)) for t in coll.findall("TRACK")]
+    ids = [int(t.get("TrackID")) for t in coll.findall("TRACK")
+           if (t.get("TrackID") or "").isdigit()]
     tid = str(max(ids, default=0) + 1)
     ext = Path(track_path).suffix.lower()
     kind = {".mp3": "MP3 File", ".wav": "WAV File", ".aiff": "AIFF File", ".aif": "AIFF File",
@@ -241,12 +280,19 @@ def write_xml(xml_path: str, track_path: str, title: str, artist: str, bpm: floa
     attrs = dict(TrackID=tid, Name=title, Artist=artist, Kind=kind,
                  Size=str(os.path.getsize(track_path)), TotalTime=str(int(round(total_time))),
                  SampleRate="44100", AverageBpm=f"{bpm:.2f}", Location=loc)
-    if key:
-        attrs["Tonality"] = key
+    ton = tonality(key)
+    if ton:
+        attrs["Tonality"] = ton
     tr = ET.SubElement(coll, "TRACK", **attrs)
-    for t0, b in (tempos or [(first_downbeat, bpm)]):
+    marks = [(float(t0), float(b)) for t0, b in (tempos or [(first_downbeat, bpm)])]
+    for i, (t0, b) in enumerate(marks):
+        beat_no = 1
+        if i == 0:
+            # el primer «1» puede caer varios pulsos dentro (o antes de empezar): la
+            # rejilla arranca en el primer pulso del archivo, con su número en el compás
+            t0, beat_no = first_beat(t0, round(b, 2))
         ET.SubElement(tr, "TEMPO", Inizio=f"{t0:.3f}", Bpm=f"{b:.2f}", Metro="4/4",
-                      Battito="1")
+                      Battito=str(beat_no))
     for i, (kind_, name, t) in enumerate(cues[:8]):
         r, g, b = CUE_COLORS.get(kind_, (48, 90, 255))
         ET.SubElement(tr, "POSITION_MARK", Name=name, Type="0", Start=f"{t:.3f}", Num=str(i),
@@ -266,4 +312,44 @@ def write_xml(xml_path: str, track_path: str, title: str, artist: str, bpm: floa
     for t in tracks:
         ET.SubElement(node, "TRACK", Key=t.get("TrackID"))
     ET.indent(root)
-    ET.ElementTree(root).write(xml_path, encoding="UTF-8", xml_declaration=True)
+    # a un archivo temporal y luego se cambia de nombre: si la app se cierra a medias
+    # (o el disco se llena) el XML anterior queda entero
+    tmp = f"{xml_path}.tmp"
+    try:
+        ET.ElementTree(root).write(tmp, encoding="UTF-8", xml_declaration=True)
+        os.replace(tmp, xml_path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _new_root() -> ET.Element:
+    root = ET.Element("DJ_PLAYLISTS", Version="1.0.0")
+    ET.SubElement(root, "PRODUCT", Name="rekordbox", Version="7.0.0", Company="AlphaTheta")
+    ET.SubElement(root, "COLLECTION", Entries="0")
+    return root
+
+
+def _load_xml(xml_path: str) -> ET.Element:
+    """El XML de VipLive tal como está o uno nuevo. Si está dañado (se cortó al
+    escribirlo, se editó a mano…) se aparta como «….dañado.xml» y se empieza otro: sin
+    esto, ninguna exportación más podría escribir en él."""
+    if not os.path.exists(xml_path):
+        return _new_root()
+    try:
+        root = ET.parse(xml_path).getroot()
+        if root.tag == "DJ_PLAYLISTS" and root.find("COLLECTION") is not None:
+            return root
+    except (ET.ParseError, OSError):
+        pass
+    base = Path(xml_path)
+    bad = base.with_name(base.stem + " (dañado).xml")
+    n = 1
+    while bad.exists():
+        n += 1
+        bad = base.with_name(f"{base.stem} (dañado {n}).xml")
+    try:
+        os.replace(xml_path, bad)
+    except OSError:
+        pass
+    return _new_root()
