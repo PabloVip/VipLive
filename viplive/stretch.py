@@ -37,10 +37,21 @@ def _get_pool():
     global _pool
     with _pool_lock:
         if _pool is None:
+            import atexit
             import multiprocessing as mp
             from concurrent.futures import ProcessPoolExecutor
             _pool = ProcessPoolExecutor(2, mp_context=mp.get_context("spawn"))
+            atexit.register(_close_pool)
         return _pool
+
+
+def _close_pool():
+    """Al salir: cerrar los procesos antes de que Python desmonte sus módulos."""
+    global _pool
+    with _pool_lock:
+        if _pool is not None:
+            _pool.shutdown(wait=True, cancel_futures=True)
+            _pool = None
 
 
 def stretch(x: np.ndarray, rate: float = 1.0, semitones: float = 0.0,
