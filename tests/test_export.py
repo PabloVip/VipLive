@@ -177,5 +177,9 @@ def test_export_mp3_grid_and_cues_on_audio(late_song, tmp_path):
     assert te[0].get("Battito") == "4" and float(te[0].get("Inizio")) < 0.6
     for v in tracks.values():
         assert os.path.exists(unquote(v.get("Location")[len("file://localhost"):]))
-    assert root.find("PLAYLISTS/NODE/NODE").get("Entries") == str(len(tracks))
+    folder = root.find("PLAYLISTS/NODE/NODE[@Name='VipLive']")
+    lists = {n.get("Name"): int(n.get("Entries")) for n in folder.findall("NODE[@Type='1']")}
+    assert lists == {"LIVE": 1, "ACAPELLA": 1, "INSTRUMENTAL": 1}
+    day, = folder.findall("NODE[@Name='Fechas']/NODE")
+    assert day.get("Entries") == str(len(tracks))
 

@@ -76,7 +76,10 @@ def read_tags(path: str) -> Tags:
     except Exception:
         pass
     if not title:
-        # «Artista - Título» en el nombre del archivo
+        # «Artista - Título» en el nombre del archivo (sin el número de pista, la
+        # tonalidad de delante ni lo que añaden las pools: «085 - », «4A - », «[None]»)
+        from .filehints import clean_name
+        stem = clean_name(stem)
         parts = stem.split(" - ", 1)
         artist, title = (parts[0], parts[1]) if len(parts) == 2 else (artist or "", stem)
     return Tags(title=title.strip(), artist=(artist or "").strip(), key=key, bpm=bpm)
@@ -177,6 +180,53 @@ STALE_TAGS = ("TLEN", "LENGTH", "iTunSMPB", "iTunNORM", "iTunPGAP",
               "REPLAYGAIN_ALBUM_PEAK", "REPLAYGAIN_REFERENCE_LOUDNESS",
               "time_reference", "umid", "coding_history", "major_brand", "minor_version",
               "compatible_brands", "creation_time")
+# Lo que ponen las DJ pools y no es de la versión: el comentario (su URL en el 35 % de la
+# biblioteca del DJ, o la tonalidad y energía de Mixed In Key del original), el «Mix
+# Name» de rekordbox (TIT3: «www.boxremixes.com») y cualquier etiqueta cuyo valor sea una
+# URL (álbum, sello, «URL»…). rekordbox enseña el comentario: se deja vacío.
+POOL_TAGS = ("comment", "TIT3", "description", "subtitle", "synopsis", "purl", "url",
+             "www", "website")
+_URL = re.compile(r"(?:https?://|www\.|\b[\w-]+\.(?:com|net|org|biz|es|info|io|me)\b)", re.I)
+
+
+def _ffprobe() -> str | None:
+    import shutil
+    found = shutil.which("ffprobe")
+    if found:
+        return found
+    try:
+        cand = os.path.join(os.path.dirname(_ffmpeg()), "ffprobe")
+    except RuntimeError:
+        return None
+    return cand if os.path.exists(cand) else None
+
+
+def pool_tags(source: str) -> list[str]:
+    """Las etiquetas del original que no deben pasar a la versión (ver POOL_TAGS): las
+    de esa lista, las que llevan «comment» en el nombre («ID3v1 Comment») y las que
+    son una URL, salvo el título y el artista (se escriben aparte)."""
+    import json
+    keys = list(POOL_TAGS)
+    probe = _ffprobe()
+    if not probe:
+        return keys
+    try:
+        r = subprocess.run([probe, "-v", "error", "-show_entries", "format_tags:stream_tags",
+                            "-of", "json", str(source)], capture_output=True, timeout=20)
+        data = json.loads(r.stdout or b"{}")
+    except Exception:
+        return keys
+    tags: dict[str, str] = dict(data.get("format", {}).get("tags", {}))
+    for st in data.get("streams", []):
+        tags.update(st.get("tags", {}))
+    low = {k.lower() for k in keys}
+    for k, v in tags.items():
+        if k.lower() in low or k.lower() in ("title", "artist"):
+            continue
+        if "=" not in k and ("comment" in k.lower() or _URL.search(str(v))):
+            keys.append(k)
+            low.add(k.lower())
+    return keys
 
 
 def encode(audio: np.ndarray, out_path: str | os.PathLike, source: str | None = None,
@@ -234,7 +284,7 @@ def _encode_to(audio, out_path: str, ext: str, source, title, bpm, key, artist,
         cmd += ["-i", str(source), "-map", "0:a", "-map_metadata", "1"]
         if ext in (".mp3", ".flac", ".aiff"):
             cmd += ["-map", "1:v?", "-c:v", "copy", "-disposition:v", "attached_pic"]
-        for k in STALE_TAGS + tuple(drop):
+        for k in STALE_TAGS + tuple(pool_tags(source)) + tuple(drop):
             cmd += ["-metadata", f"{k}="]          # vacío = se quita
     else:
         cmd += ["-map", "0:a"]

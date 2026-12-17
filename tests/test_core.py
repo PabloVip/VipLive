@@ -193,8 +193,11 @@ def test_rekordbox_xml(tmp_path):
     assert tr.find("TEMPO").get("Bpm") == "128.00"
     hot = [m for m in tr.findall("POSITION_MARK") if m.get("Num") != "-1"]
     mem = [m for m in tr.findall("POSITION_MARK") if m.get("Num") == "-1"]
-    assert len(hot) == 2 and len(mem) == 2
-    assert root.find("PLAYLISTS/NODE/NODE").get("Entries") == "1"
+    # E = Intro (compás 1), A = Entra el tema; una sola memory cue, en el compás 1
+    assert {m.get("Num"): m.get("Name") for m in hot} == {"4": "Intro", "0": "Entra el tema"}
+    assert len(mem) == 1 and mem[0].get("Start") == "0.025"
+    live = root.find("PLAYLISTS/NODE/NODE[@Name='VipLive']/NODE[@Name='LIVE']")
+    assert live.get("Entries") == "1"
 
 
 def test_vocal_end(song):

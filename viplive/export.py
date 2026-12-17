@@ -3,7 +3,6 @@ XML de rekordbox con rejilla y hot cues."""
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +20,16 @@ SUFFIXES = {"live": SUFFIX, "extended": " (Extended)", "short": " (Short Edit)"}
 
 def suffix_for(p: LiveParams | None) -> str:
     return SUFFIXES.get(getattr(p, "kind", "live"), SUFFIX)
+
+
+# lista del XML de rekordbox para cada tipo (ver rekordbox.LISTS)
+LISTS = {"live": "LIVE", "extended": "EXTENDED", "short": "CORTA"}
+
+
+def list_for(p: LiveParams | None) -> str:
+    return LISTS.get(getattr(p, "kind", "live"), "LIVE")
+
+
 XML_NAME = "VipLive_rekordbox.xml"
 
 
@@ -29,7 +38,11 @@ class ExportOptions:
     out_dir: str
     ext: str = ".mp3"
     bpm_in_name: bool = True
-    key_in_name: bool = False
+    key_in_name: bool = False     # la tonalidad en el nombre de todo lo que se exporta
+    # aunque key_in_name esté apagado, los live mashup la llevan si la tonalidad viene del
+    # archivo original (etiqueta o nombre, p. ej. de Mixed In Key) y no de la detección:
+    # el 61 % de los Live de la biblioteca del DJ llevan la Camelot en el nombre
+    key_if_reliable: bool = True
     write_xml: bool = True
     overwrite: bool = False
     extras: bool = False          # también el a capela y el instrumental de la canción
@@ -38,12 +51,12 @@ class ExportOptions:
 
 
 def clean_stem(stem: str) -> str:
-    """Quita del final las etiquetas de BPM y tonalidad del archivo original
-    («[81] [10B]», «(100 Bpm)», «(12B)»…), que ya no valen para la versión nueva."""
-    tag = r"[\[\(]\s*(\d{2,3}(\.\d+)?\s*(bpm)?|\d{1,2}[ab])\s*[\]\)]"
-    stem = re.sub(rf"^(\s*{tag})+\s*", "", stem, flags=re.I)
-    stem = re.sub(rf"(\s*{tag})+\s*$", "", stem, flags=re.I)
-    return stem.strip() or "cancion"
+    """El nombre de la canción sin las etiquetas de BPM y tonalidad del original
+    («[81] [10B]», «(100 Bpm)», «(12B)»…), que ya no valen para la versión nueva, ni lo
+    que añaden las pools («[None]», «[Reggaeton]», «(Boxremixes)», «4A - »…): ver
+    filehints.clean_name."""
+    from .filehints import clean_name
+    return clean_name(stem)
 
 
 EXTRAS = {"acapella": " (Acapella)", "instrumental": " (Instrumental)"}
@@ -59,9 +72,23 @@ def out_name(t: Track, o: ExportOptions, suffix: str = SUFFIX,
         bpm = version_bpm(a, p)
         tail += f" [{round(bpm) if abs(bpm - round(bpm)) < 0.05 else round(bpm, 1)}]"
     cam = version_key(a, p)[1]
-    if o.key_in_name and cam:
+    if cam and (o.key_in_name or _reliable_live_key(t, o, suffix, p)):
         tail += f" [{cam}]"
     return fit_name(clean_stem(Path(t.path).stem), tail, o.ext)
+
+
+def _reliable_live_key(t: Track, o: ExportOptions, suffix: str, p: LiveParams | None) -> bool:
+    """¿El live mashup lleva la tonalidad en el nombre aunque key_in_name esté apagado?
+    Sí si la del original es fiable (de su etiqueta o su nombre). No en el a capela, el
+    instrumental ni las pistas separadas."""
+    return bool(o.key_if_reliable and getattr(p, "kind", "live") == "live"
+                and suffix == suffix_for(p) and getattr(t.analysis, "key_from_tags", False))
+
+
+def song_title(t: Track) -> str:
+    """El título de la canción para las etiquetas y el XML, sin lo que añaden las pools ni
+    las etiquetas de BPM y tonalidad del original («Azote [None] [100]» → «Azote»)."""
+    return clean_stem(t.title or Path(t.path).stem)
 
 
 def _xml(o: ExportOptions, track: Path, **kw) -> None:
@@ -85,8 +112,8 @@ def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = No
         out = unique_path(out)
     a = t.analysis
     bpm, key = version_bpm(a, p), version_key(a, p)[0]
-    encode(r.audio, out, source=t.path, title=(t.title or Path(t.path).stem) + sfx,
-           bpm=bpm, key=key)
+    title = song_title(t) + sfx
+    encode(r.audio, out, source=t.path, title=title, bpm=bpm, key=key)
     if o.write_xml:
         lag = measure_lag(r.audio, str(out))
         # tempo variable: una marca de tempo por compás (o por cambio) para que la
@@ -94,9 +121,10 @@ def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = No
         tempos = rekordbox.tempo_marks(r.bar_times, lag) if r.variable and r.bar_times else None
         _xml(
             o, out,
-            title=(t.title or Path(t.path).stem) + sfx, artist=t.artist, bpm=bpm,
-            first_downbeat=(r.bar_times[0] if r.bar_times else 0.0) + lag, cues=[(k, n, s + lag) for k, n, s in r.cues],
-            total_time=r.audio.shape[1] / SR, key=key, tempos=tempos)
+            title=title, artist=t.artist, bpm=bpm,
+            first_downbeat=(r.bar_times[0] if r.bar_times else 0.0) + lag,
+            cues=[(k, n, s + lag) for k, n, s in r.cues],
+            total_time=r.audio.shape[1] / SR, key=key, tempos=tempos, playlist=list_for(p))
     if o.extras:
         export_extras(t, p, o)
     if o.stems:
@@ -145,15 +173,17 @@ def _whole_song_grid(t: Track, p: LiveParams):
     return bars, first, bpm, key
 
 
-def _write_whole(t: Track, o: ExportOptions, x, out: Path, title: str, grid) -> None:
-    """Escribe una pista de la canción entera (sin cues) y su entrada en el XML."""
+def _write_whole(t: Track, o: ExportOptions, x, out: Path, title: str, grid,
+                 playlist: str) -> None:
+    """Escribe una pista de la canción entera (sin cues) y su entrada en el XML (en la
+    lista playlist)."""
     bars, first, bpm, key = grid
     encode(x, out, source=t.path, title=title, bpm=bpm, key=key)
     if o.write_xml:
         lag = measure_lag(x, str(out))
         tempos = rekordbox.tempo_marks(bars, lag) if t.analysis.variable else None
         _xml(o, out, title=title, artist=t.artist, bpm=bpm, first_downbeat=first + lag,
-             cues=[], total_time=x.shape[1] / SR, key=key, tempos=tempos)
+             cues=[], total_time=x.shape[1] / SR, key=key, tempos=tempos, playlist=playlist)
 
 
 def export_extras(t: Track, p: LiveParams, o: ExportOptions) -> list[Path]:
@@ -164,7 +194,7 @@ def export_extras(t: Track, p: LiveParams, o: ExportOptions) -> list[Path]:
         out = Path(o.out_dir) / out_name(t, o, EXTRAS[kind], p)
         if not o.overwrite:
             out = unique_path(out)
-        _write_whole(t, o, x, out, (t.title or Path(t.path).stem) + EXTRAS[kind], grid)
+        _write_whole(t, o, x, out, song_title(t) + EXTRAS[kind], grid, kind.upper())
         done.append(out)
     return done
 
@@ -250,9 +280,9 @@ def export_stems(t: Track, p: LiveParams | None, o: ExportOptions) -> list[Path]
     if not o.overwrite:
         outs = _free_set(outs)
     xs, _ = stems_audio(t, p)
-    base = t.title or Path(t.path).stem
+    base = song_title(t)
     for (kind, x), out in zip(xs.items(), outs):
-        _write_whole(t, o, x, out, base + STEMS[kind], grid)
+        _write_whole(t, o, x, out, base + STEMS[kind], grid, "STEMS")
     return outs
 
 
@@ -319,5 +349,5 @@ def export_mashup(ta: Track, tb: Track, p, o: ExportOptions, result=None) -> Pat
         _xml(
             o, out, title=title, artist=artist,
             bpm=r.bpm, first_downbeat=first + lag, cues=[(k, n, s + lag) for k, n, s in r.cues],
-            total_time=r.audio.shape[1] / SR, key=r.key, tempos=tempos)
+            total_time=r.audio.shape[1] / SR, key=r.key, tempos=tempos, playlist="MASHUP")
     return out
