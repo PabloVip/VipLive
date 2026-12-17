@@ -216,6 +216,8 @@ def test_xml_old_flat_playlist_is_migrated(tmp_path):
      "Arcangel x Noro$t - Pa Que la Pases Bien [Complet Edit]"),
     ("085 - Bad Bunny - Titi Me Pregunto", "Bad Bunny - Titi Me Pregunto"),
     ("Calle 13 - Atrevete (Complet Live Mashup 88Bpm)", "Calle 13 - Atrevete (Complet Live Mashup)"),
+    ("Lorna - Papi Chulo 160 o 80BPM", "Lorna - Papi Chulo"),
+    ("Lorna - Papi Chulo (160 o 80 Bpm)", "Lorna - Papi Chulo"),
     ("Pitbull - Guantanamera (Live Mashup 120 Bpm)", "Pitbull - Guantanamera (Live Mashup)"),
     ("Pelele x Desesperados (73-90Bpm) (Try It Mashup)", "Pelele x Desesperados (Try It Mashup)"),
     ("Wegue Wegue (Dion Dobbe Hype Intro) [Afro]", "Wegue Wegue (Dion Dobbe Hype Intro)"),

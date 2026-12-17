@@ -160,12 +160,12 @@ _JUNK = [
                re.I),
     # rangos de BPM y BPM o kbps entre corchetes, en cualquier sitio: [89-123], (100-110 Bpm)
     re.compile(rf"{_B}\s*\d{{2,3}}(?:\s*[-–—]\s*\d{{1,3}})+\s*(?:bpm)?\s*{_E}", re.I),
-    re.compile(rf"{_B}\s*{_NUM}\s*bpm\s*{_E}", re.I),
+    re.compile(rf"{_B}\s*{_NUM}(?:\s*(?:o|or|y|and|/)\s*{_NUM})?\s*bpm\s*{_E}", re.I),
     re.compile(rf"{_B}\s*\d{{2,3}}\s*kbps\s*{_E}", re.I),
     # BPM o tonalidad entre corchetes en medio: «… [88] [7A] V2»
     re.compile(rf"\[\s*(?:{_NUM}|(?:1[0-2]|0?[1-9])[ABab])\s*\]"),
     # BPM dentro del texto: «(Live Mashup 88Bpm)», «… 100-110 Bpm»
-    re.compile(rf"\s*(?<![\w.,]){_NUM}(?:\s*[-–—]\s*{_NUM})?\s*bpm\b", re.I),
+    re.compile(rf"\s*(?<![\w.,]){_NUM}(?:\s*(?:[-–—/]|o|or|y|and)\s*{_NUM})?\s*bpm\b", re.I),
     # tonalidad al final de una etiqueta con palabras: «(Live 2B)» → «(Live)»
     re.compile(r"(?<=[A-Za-z])\s+(?:1[0-2]|0?[1-9])[AB](?=\s*\))"),
     # usuario de redes del que lo subió: «@manrique.dj»
