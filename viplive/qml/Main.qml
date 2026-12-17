@@ -411,10 +411,28 @@ ApplicationWindow {
             }
             Item { width: 1; height: 6 }
             Row {
+                id: chips
                 spacing: 8
                 visible: win.ready
-                Chip { text: (win.cur.bpm || "") + " BPM" }
-                Chip { text: win.cur.key || ""; tip: win.cur.keyTip || ""; visible: !!win.cur.key }
+                readonly property var tk: vl.tempoKey
+                Chip {
+                    id: bpmChip
+                    text: chips.tk.tempoChanged ? chips.tk.origBpmText + " → " + chips.tk.bpmText + " BPM"
+                                                : (win.cur.bpm || "") + " BPM"
+                    highlight: !!chips.tk.tempoChanged
+                    clickable: true
+                    tip: tkPop.opened ? "" : "Cambiar el tempo o el tono"
+                    onClicked: tkPop.opened ? tkPop.close() : tkPop.open()
+                }
+                Chip {
+                    text: chips.tk.keyChanged ? chips.tk.origKey.split(" · ")[0] + " → " + chips.tk.key
+                                              : (win.cur.key || "")
+                    highlight: !!chips.tk.keyChanged
+                    clickable: true
+                    tip: tkPop.opened ? "" : (win.cur.keyTip || "")
+                    visible: !!win.cur.key
+                    onClicked: tkPop.opened ? tkPop.close() : tkPop.open()
+                }
                 Chip { text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: " }[win.cur.kind] || "Live: ") + Math.floor(vl.versionDuration / 60) + ":" + ("0" + Math.floor(vl.versionDuration % 60)).slice(-2) : (win.cur.duration || "") }
             }
             Repeater {
@@ -425,6 +443,26 @@ ApplicationWindow {
                     Icon { name: "warn"; size: 14; color: "#ffb340"; anchors.verticalCenter: parent.verticalCenter }
                     Text { text: modelData; color: "#ffd08a"; font.pixelSize: 12 }
                 }
+            }
+        }
+
+        // tempo y tono de la versión: se abre al pulsar los chips de BPM o tonalidad
+        Popup {
+            id: tkPop
+            objectName: "tempoKeyPopup"
+            parent: bpmChip
+            x: 0; y: bpmChip.height + 8
+            width: 360
+            padding: 16
+            background: Rectangle {
+                radius: 18
+                color: Qt.rgba(0.11, 0.10, 0.15, 0.96)
+                border.color: Qt.rgba(1, 1, 1, 0.16)
+            }
+            contentItem: ColumnLayout {
+                spacing: 10
+                Text { text: "Tempo y tono de la versión"; color: "white"; font.pixelSize: 14; font.weight: Font.Bold }
+                TempoKeyPanel { Layout.fillWidth: true }
             }
         }
 

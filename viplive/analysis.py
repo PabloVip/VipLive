@@ -746,6 +746,17 @@ def parse_key_tag(s: str) -> tuple[str, str] | None:
     return None
 
 
+def transpose_key(key: str | None, semitones: int) -> tuple[str | None, str | None]:
+    """La tonalidad («Am», «8A»…) subida o bajada unos semitonos: (nombre, camelot)."""
+    k = parse_key_tag(key) if key else None
+    if not k:
+        return None, None
+    name = k[0]
+    minor = name.endswith("m")
+    pc = (_NOTES.index(name[:-1] if minor else name) + int(semitones)) % 12
+    return _NOTES[pc] + ("m" if minor else ""), camelot(pc, minor)
+
+
 def detect_key(audio: np.ndarray) -> tuple[str, str]:
     import librosa
     y = librosa.resample(audio.mean(0), orig_sr=SR, target_sr=22050)
