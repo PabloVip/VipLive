@@ -345,19 +345,37 @@ def _block_true_peaks(pad: np.ndarray, blk: int) -> np.ndarray:
     return peaks
 
 
-def true_peak_limit(audio: np.ndarray, ceiling_db: float = -1.0) -> np.ndarray:
-    """Limitador con anticipación sobre el pico real (sobremuestreo ×4), para que el
-    MP3 no sature al decodificarse. Ataque ~1,5 ms, recuperación 80 ms."""
-    from scipy.signal import resample_poly
-    ceil = 10 ** (ceiling_db / 20)
-    blk = 64
+def _padded_peaks(audio: np.ndarray, blk: int = 64) -> np.ndarray:
     n = audio.shape[1]
     nb = int(np.ceil(n / blk))
     pad = np.zeros((2, nb * blk), dtype=np.float32)
     pad[:, :n] = audio
-    peaks = _block_true_peaks(pad, blk)
+    return _block_true_peaks(pad, blk)
+
+
+def true_peak(audio: np.ndarray) -> float:
+    """Pico real (sobremuestreo ×4) de todo el audio, en amplitud lineal."""
+    return float(_padded_peaks(audio).max()) if audio.shape[1] else 0.0
+
+
+def true_peak_limit(audio: np.ndarray, ceiling_db: float = -1.0) -> np.ndarray:
+    """Limitador con anticipación sobre el pico real (sobremuestreo ×4), para que el
+    MP3 no sature al decodificarse. Ataque ~1,5 ms, recuperación 80 ms."""
+    gain = true_peak_gain(audio, ceiling_db)
+    return audio if gain is None else audio * gain
+
+
+def true_peak_gain(audio: np.ndarray, ceiling_db: float = -1.0) -> np.ndarray | None:
+    """La ganancia (una por muestra) del limitador de true_peak_limit, o None si no hace
+    falta limitar. Sirve para aplicar el mismo limitador a varias pistas que suman una
+    mezcla (las pistas separadas): así siguen sumando la mezcla limitada."""
+    ceil = 10 ** (ceiling_db / 20)
+    blk = 64
+    n = audio.shape[1]
+    nb = int(np.ceil(n / blk))
+    peaks = _padded_peaks(audio, blk)
     if peaks.max() <= ceil:
-        return audio
+        return None
     g = np.minimum(1.0, ceil / np.maximum(peaks, 1e-9))
     g = np.minimum.reduce([g, np.roll(g, 1), np.roll(g, -1)])  # anticipación ±1 bloque
     rel = np.exp(-blk / (0.08 * SR))
@@ -367,5 +385,4 @@ def true_peak_limit(audio: np.ndarray, ceiling_db: float = -1.0) -> np.ndarray:
         cur = g[i] if g[i] < cur else g[i] + (cur - g[i]) * rel
         out_g[i] = cur
     centers = (np.arange(nb) + 0.5) * blk
-    gain = np.interp(np.arange(n), centers, out_g).astype(np.float32)
-    return audio * gain
+    return np.interp(np.arange(n), centers, out_g).astype(np.float32)

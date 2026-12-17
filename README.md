@@ -126,6 +126,20 @@ colores de la carátula de la canción.
   (con tempo variable, una marca de tempo por compás) y hot cues (Intro, Voz, Entra el tema, Estribillos, Final a capela). En rekordbox:
   *Preferencias → Avanzado → Base de datos → rekordbox xml*, elige el archivo y arrastra
   las pistas desde «rekordbox xml» a tu colección.
+- **Pistas separadas (stems)**: con clic derecho en una canción → «Separar en pistas», o
+  con «También las pistas separadas» (Ajustes → Al exportar) al exportar cada versión,
+  sale la canción entera en cuatro archivos: `Canción (Vocals) [BPM]`, `(Drums)`,
+  `(Bass)` y `(Melody)`, los nombres de Serato DJ, en inglés como «Acapella» e
+  «Instrumental» (es como los ven los DJ en las pools; «Vocals» y no «Acapella» porque
+  es la voz tal cual sale de la separación, para que las cuatro sumen la canción). Van
+  en la carpeta `Canción (Stems)` dentro de la de salida (una carpeta por canción no
+  tapa las versiones y se arrastra entera a rekordbox, Serato o Traktor), con el tempo
+  y el tono de la versión, sus etiquetas, la carátula y su entrada en el XML de
+  rekordbox con la rejilla, así cuadran al cargarlas en varios platos. El volumen no se
+  iguala pista a pista: las cuatro llevan la misma ganancia (la que pone la mezcla al
+  volumen elegido) y el mismo limitador (el de la mezcla), y si aun así alguna pasa de
+  −1 dB se bajan las cuatro por igual; así juntas suenan como la canción. Si ya existen,
+  las cuatro nuevas llevan el mismo « (1)».
 
 ## Cómo funciona
 

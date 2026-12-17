@@ -282,6 +282,7 @@ class Controller(QObject):
         self.xml = st.value("xml", "true") == "true"
         self.extras = st.value("extras", "false") == "true"
         self.also_ext = st.value("also_extended", "false") == "true"
+        self.stems = st.value("stems", "false") == "true"
         # carpeta vigilada: lo nuevo que llegue se prepara y se exporta solo
         self.watch_dir = str(st.value("watch_dir", "") or "")
         self.watch_on = st.value("watch_on", "false") == "true" and bool(self.watch_dir)
@@ -427,6 +428,7 @@ class Controller(QObject):
         st.setValue("xml", "true" if self.xml else "false")
         st.setValue("extras", "true" if self.extras else "false")
         st.setValue("also_extended", "true" if self.also_ext else "false")
+        st.setValue("stems", "true" if self.stems else "false")
         st.setValue("watch_dir", self.watch_dir)
         st.setValue("watch_on", "true" if self.watch_on else "false")
         st.sync()                             # al disco ya (al salir puede no destruirse)
@@ -868,7 +870,7 @@ class Controller(QObject):
                 "fmt": self.fmt_i, "formats": [f[1] for f in FORMATS],
                 "lufs": self.lufs_i, "lufsOptions": [l[1] for l in LUFS],
                 "bpmName": self.bpm_name, "keyName": self.key_name, "xml": self.xml,
-                "extras": self.extras, "alsoExt": self.also_ext}
+                "extras": self.extras, "alsoExt": self.also_ext, "stems": self.stems}
 
     def _preset_label(self, name: str) -> str:
         return next((l for n, l, *_ in PRESET_UI if n == name), name)
@@ -1969,6 +1971,8 @@ class Controller(QObject):
             self.extras = bool(value)
         elif key == "alsoExt":
             self.also_ext = bool(value)
+        elif key == "stems":
+            self.stems = bool(value)
         self.outputChanged.emit()
         self.watchChanged.emit()
 
@@ -1985,11 +1989,12 @@ class Controller(QObject):
         return X.ExportOptions(out_dir=self.out_dir, ext=FORMATS[self.fmt_i][0],
                                bpm_in_name=self.bpm_name, key_in_name=self.key_name,
                                write_xml=self.xml, extras=self.extras,
-                               also_extended=self.also_ext)
+                               also_extended=self.also_ext, stems=self.stems)
 
     def _queue_export(self, jobs):
         # con otra exportación en marcha (Ctrl+E no se desactiva) no se pierde: espera
-        # su turno en _start_export
+        # su turno en _start_export. Un trabajo es (item, params) o, para exportar solo
+        # sus pistas separadas, (item, params, "stems").
         if not jobs:
             return
         o = self._opts()
@@ -2004,7 +2009,11 @@ class Controller(QObject):
                 bpm = MX.mash_bpm(ia.analysis, ib.analysis, it.mash["params"])
                 return X.mashup_out_name(stub(ia), stub(ib), o, bpm, ib.analysis.camelot)
             return X.out_name(stub(it), o, X.SUFFIXES.get(kind(it, p), X.SUFFIX), p or tk_params(it))
-        exist = sum(1 for it, p in jobs if (Path(o.out_dir) / name(it, p)).exists())
+        def exists(it, p, *mode):
+            if mode == ("stems",):
+                return any(q.exists() for q in X.stems_names(stub(it), o, p))
+            return (Path(o.out_dir) / name(it, p)).exists()
+        exist = sum(1 for job in jobs if exists(*job))
         self.pending_jobs = jobs
         if exist:
             self.askOverwrite.emit(exist)
@@ -2050,6 +2059,18 @@ class Controller(QObject):
         elif it.params and it.analysis:
             self._queue_export([(it, it.params)])
 
+    @Slot(int)
+    def separateAt(self, row: int):
+        """Clic derecho → «Separar en pistas»: solo las cuatro pistas de la canción
+        (voz, batería, bajo y melodía), sin hacer la versión. Con el tempo y el tono que
+        tenga puestos y el volumen de Ajustes."""
+        it = self._ready_song(row)
+        if it is None:
+            self.toast.emit("Espera a que la canción esté lista")
+            return
+        p = replace(tk_params(it), lufs=LUFS[self.lufs_i][0])
+        self._queue_export([(it, p, "stems")])
+
     @Slot()
     def exportAll(self):
         self._queue_export([(it, it.mash["params"] if it.mash else it.params)
@@ -2075,15 +2096,22 @@ class Controller(QObject):
         self.watchChanged.emit()
         if self.export_wait:
             jobs, overwrite = self.export_wait.pop(0)
-            jobs = [(it, p) for it, p in jobs if self._row(it.path) >= 0]
+            jobs = [job for job in jobs if self._row(job[0].path) >= 0]
             if jobs:
                 QTimer.singleShot(0, lambda: self._start_export(jobs, overwrite))
         if n:
             # la carpeta de esa exportación (se puede haber cambiado mientras tanto)
             d = self.exporter.opts.out_dir if self.exporter is not None else self.out_dir
             where = d.replace(str(Path.home()), "~")
-            self.toast.emit(f"{n} versión guardada en {where}" if n == 1 else
-                            f"{n} versiones guardadas en {where}")
+            ns = getattr(self.exporter, "n_stems", 0) if self.exporter is not None else 0
+            if ns and ns == n:            # solo «Separar en pistas»
+                sd = getattr(self.exporter, "stems_dir", "") or d
+                self.toast.emit(f"Pistas guardadas en «{Path(sd).name}», en {where}"
+                                if n == 1 else f"{n} canciones separadas en pistas en {where}")
+            else:
+                n -= ns
+                self.toast.emit(f"{n} versión guardada en {where}" if n == 1 else
+                                f"{n} versiones guardadas en {where}")
             # si la app está detrás, el icono del Dock salta para avisar
             from PySide6.QtGui import QGuiApplication
             app = QGuiApplication.instance()
