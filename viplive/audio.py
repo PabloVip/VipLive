@@ -178,6 +178,36 @@ def normalize_lufs(audio: np.ndarray, target: float) -> np.ndarray:
     return audio * np.float32(10 ** (gain / 20))
 
 
+TP_CHUNK = 1 << 17      # muestras por trozo al buscar el pico real (~3 s)
+TP_HALO = 64            # muestras de más a cada lado: el filtro de ×4 abarca ~20
+
+
+def _block_true_peaks(pad: np.ndarray, blk: int) -> np.ndarray:
+    """Pico real (sobremuestreo ×4) de cada bloque de `blk` muestras de pad (2, nb·blk).
+    Por trozos y en varios hilos (scipy suelta el GIL): da exactamente lo mismo que
+    sobremuestrear la canción entera, pero sin los ~700 MB de golpe y en 1/4 del tiempo."""
+    from concurrent.futures import ThreadPoolExecutor
+    from scipy.signal import resample_poly
+    n = pad.shape[1]
+    nb = n // blk
+    peaks = np.empty(nb, dtype=np.float32)
+    step = TP_CHUNK - TP_CHUNK % blk
+
+    def one(a: int):
+        b = min(a + step, n)
+        lo, hi = max(a - TP_HALO, 0), min(b + TP_HALO, n)
+        y = resample_poly(pad[:, lo:hi], 4, 1, axis=1)[:, 4 * (a - lo):4 * (b - lo)]
+        peaks[a // blk:b // blk] = np.abs(y).max(0).reshape(-1, blk * 4).max(1)
+
+    starts = range(0, n, step)
+    if len(starts) == 1:
+        one(0)
+    else:
+        with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as ex:
+            list(ex.map(one, starts))
+    return peaks
+
+
 def true_peak_limit(audio: np.ndarray, ceiling_db: float = -1.0) -> np.ndarray:
     """Limitador con anticipación sobre el pico real (sobremuestreo ×4), para que el
     MP3 no sature al decodificarse. Ataque ~1,5 ms, recuperación 80 ms."""
@@ -188,9 +218,7 @@ def true_peak_limit(audio: np.ndarray, ceiling_db: float = -1.0) -> np.ndarray:
     nb = int(np.ceil(n / blk))
     pad = np.zeros((2, nb * blk), dtype=np.float32)
     pad[:, :n] = audio
-    # pico real por bloque
-    over = np.abs(resample_poly(pad, 4, 1, axis=1)).max(0)
-    peaks = over.reshape(nb, blk * 4).max(1)
+    peaks = _block_true_peaks(pad, blk)
     if peaks.max() <= ceil:
         return audio
     g = np.minimum(1.0, ceil / np.maximum(peaks, 1e-9))
