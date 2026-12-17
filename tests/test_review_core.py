@@ -109,3 +109,15 @@ def test_key_tag_spellings(tag, want):
     from viplive import filehints as FH
     assert A.parse_key_tag(tag) == want
     assert FH.tag_key(tag) == want
+
+
+def test_no_key_without_harmony():
+    """Sin nada armónico (silencio, o el resto casi inaudible que deja la separación en
+    una pista de batería sola) no hay tonalidad: antes salía «C» (8B) y con ella se
+    elegía el tono de un mashup o se marcaba en rekordbox."""
+    rng = np.random.default_rng(0)
+    assert A.detect_key(np.zeros((2, 5 * SR), np.float32)) == (None, None)
+    hiss = (1e-4 * rng.standard_normal((2, 5 * SR))).astype(np.float32)
+    assert A.detect_key(hiss) == (None, None)
+    mix, st, beat, off = synth_song(bars=8, drums_from=0)
+    assert A.detect_key(st["other"] + st["bass"])[0] is not None

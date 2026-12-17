@@ -938,10 +938,18 @@ def transpose_key(key: str | None, semitones: int) -> tuple[str | None, str | No
     return _NOTES[pc] + ("m" if minor else ""), camelot(pc, minor)
 
 
-def detect_key(audio: np.ndarray) -> tuple[str, str]:
+def detect_key(audio: np.ndarray) -> tuple[str | None, str | None]:
+    """Tonalidad (nombre, camelot); (None, None) si no hay nada armónico (silencio, o
+    solo el resto que deja la separación en una pista de batería sola)."""
     import librosa
+    if level_db(audio, 0, audio.shape[-1] / SR) <= -60:          # (level_db no baja de -60)
+        return None, None
     y = librosa.resample(audio.mean(0), orig_sr=SR, target_sr=22050)
-    ch = librosa.feature.chroma_cqt(y=y, sr=22050, hop_length=2048).mean(1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ch = librosa.feature.chroma_cqt(y=y, sr=22050, hop_length=2048).mean(1)
+    if not np.isfinite(ch).all() or np.ptp(ch) < 1e-6:
+        return None, None
     best = (-9.0, 0, False)
     for minor, prof in ((False, _TEMPERLEY[0]), (True, _TEMPERLEY[1])):
         for k in range(12):
