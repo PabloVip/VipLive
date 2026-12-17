@@ -121,7 +121,12 @@ def render_rgba(t0: float, t1: float, w: int, h: int, dpr: float = 1.0) -> np.nd
 _CACHE: "OrderedDict[tuple, QImage]" = OrderedDict()   # las dos copias (escuchado y no) comparten
 
 
+MAX_TEX = 8192          # muchas GPU no admiten texturas más anchas
+
+
 def _image(t0: float, t1: float, w: int, h: int, dpr: float, version: int) -> QImage | None:
+    if w * dpr > MAX_TEX:                       # pantallas muy anchas: algo menos de detalle
+        dpr = MAX_TEX / w
     W, H = int(round(w * dpr)), int(round(h * dpr))
     key = (version, round(t0, 6), round(t1, 6), W, H, dpr)
     img = _CACHE.get(key)
