@@ -82,3 +82,19 @@ def test_failure_text_is_friendly():
     assert "ffmpeg" not in msg and "dañado" in msg
     assert W.failure_text(ValueError("Es demasiado corta (0:12)")) == "Es demasiado corta (0:12)"
     assert W.failure_text(KeyError("x")).startswith("KeyError")
+
+
+def test_queue_one_at_a_time(ctl, tmp_path):
+    """Las canciones soltadas se preparan de una en una: las demás salen «En cola» y se
+    pueden quitar antes de que les toque."""
+    a, b, c = songs(tmp_path, "a.mp3", "b.mp3", "c.mp3")
+    ctl.add_paths([a, b, c])
+    assert [w.paths for w in FakeAnalyzer.made] == [[a]]
+    assert [it.status for it in ctl.items] == ["analizando", "pendiente", "pendiente"]
+    assert ctl.cur["status"] == "analizando"
+    assert subtitle(ctl, 1) == "En cola"
+    ctl.removeAt(1)                       # una que espera: se quita y no se prepara
+    assert [Path(it.path).name for it in ctl.items] == ["a.mp3", "c.mp3"]
+    FakeAnalyzer.made[0].end()
+    assert [w.paths for w in FakeAnalyzer.made] == [[a], [c]]
+    assert ctl.items[1].status == "analizando"
