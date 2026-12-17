@@ -126,3 +126,46 @@ def test_remove_song_being_analysed(ctl, tmp_path):
     assert FakeAnalyzer.made[-1].paths == [b] and ctl.items[0].status == "analizando"
     ctl.clearList()
     assert ctl.count == 0 and ctl.cur["status"] == "none"
+
+
+def ready_songs(ctl, tmp_path, *names):
+    """Canciones ya «preparadas» (sin audio: solo para la lista)."""
+    from viplive import analysis as A
+    g = A.Grid(bpm=100.0, t0=0.0)
+    an = A.Analysis(version=A.ANALYSIS_VERSION, duration=60, grid=g, auto_grid=g,
+                    rb_grid=None, rb_dynamic=False, key=None, camelot="8A",
+                    key_from_tags=True, tempo_variable=False, tempo_range=None,
+                    segments=[], hooks=[], vocal_env=[])
+    paths = songs(tmp_path, *names)
+    ctl.add_paths(paths, select=False)
+    for it in ctl.items:
+        it.status, it.analysis = "lista", an
+    return paths
+
+
+def test_removing_song_removes_its_mashups(ctl, tmp_path, monkeypatch):
+    """Quitar una canción quita los mashups hechos con ella (si no, el mashup se quedaba
+    en la lista y desaparecía sin avisar al volver a abrir la app)."""
+    monkeypatch.setattr(ctl, "select", lambda i: None)     # sin abrir ni montar nada
+    ready_songs(ctl, tmp_path, "a.mp3", "b.mp3", "c.mp3")
+    toasts = []
+    ctl.toast.connect(toasts.append)
+    ctl.makeMashup(0, 1)
+    ctl.makeMashup(2, 0)
+    assert ctl.count == 5 and sum(bool(it.mash) for it in ctl.items) == 2
+    ctl.removeAt(0)                                         # a: está en los dos
+    assert [Path(it.path).name for it in ctl.items] == ["b.mp3", "c.mp3"]
+    assert "2 mashups" in toasts[-1]
+
+
+def test_remove_exported_keeps_songs_of_pending_mashup(ctl, tmp_path, monkeypatch):
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    ready_songs(ctl, tmp_path, "a.mp3", "b.mp3", "c.mp3")
+    ctl.makeMashup(0, 1)
+    for i in (0, 2, 3):                                    # a, b y c exportadas
+        ctl.items[i].status = "exportada"
+    ctl.removeExported()
+    assert [Path(it.path).name if not it.mash else "mashup" for it in ctl.items] == \
+        ["a.mp3", "mashup", "b.mp3"]
+    ctl.clearList()
+    assert ctl.count == 0

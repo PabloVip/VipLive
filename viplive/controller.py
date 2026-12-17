@@ -859,8 +859,31 @@ class Controller(QObject):
             "Audio (" + " ".join(f"*{e}" for e in sorted(AUDIO_EXT)) + ")")
         self.add_paths(files)
 
+    def _uses(self, mash: Item, it: Item) -> bool:
+        return bool(mash.mash) and any(x is it for x in (mash.mash["a"], mash.mash["b"]))
+
+    def _row_of(self, it: Item) -> int:
+        return next((i for i, x in enumerate(self.items) if x is it), -1)
+
     @Slot(int)
-    def removeAt(self, i: int):
+    def removeAt(self, i: int, tell: bool = True):
+        """Quita una canción de la lista y, con ella, los mashups hechos con ella (sin
+        sus dos canciones no se pueden montar ni volver a abrir en otra sesión)."""
+        if not (0 <= i < len(self.items)):
+            return
+        it = self.items[i]
+        deps = [x for x in self.items if self._uses(x, it)]
+        self._remove_row(i)
+        for x in deps:
+            self._remove_row(self._row_of(x))
+        if not tell:
+            pass
+        elif len(deps) == 1:
+            self.toast.emit(f"También se ha quitado el mashup {self.item_name(deps[0])}")
+        elif deps:
+            self.toast.emit(f"También se han quitado {len(deps)} mashups hechos con ella")
+
+    def _remove_row(self, i: int):
         if not (0 <= i < len(self.items)):
             return
         # también la que se está preparando: su análisis acaba sin nadie que lo espere
@@ -1032,14 +1055,16 @@ class Controller(QObject):
         if self.exporter is not None and self.exporter.isRunning():
             self.toast.emit("Espera a que termine de exportar")
             return
-        for i in reversed(range(len(self.items))):
-            it = self.items[i]
-            if cond(it):
-                self.removeAt(i)
+        for it in [x for x in self.items if cond(x)]:
+            if self._row_of(it) >= 0:          # (un mashup ya se fue con su canción)
+                self.removeAt(self._row_of(it), tell=False)
 
     @Slot()
     def removeExported(self):
-        self._remove_where(lambda it: it.status == "exportada")
+        # las canciones de un mashup que aún no se ha exportado se quedan
+        keep = [x for x in self.items if x.mash and x.status != "exportada"]
+        self._remove_where(lambda it: it.status == "exportada" and
+                           not any(self._uses(m, it) for m in keep))
 
     @Slot()
     def clearList(self):
