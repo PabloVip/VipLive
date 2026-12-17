@@ -121,3 +121,44 @@ def test_no_key_without_harmony():
     assert A.detect_key(hiss) == (None, None)
     mix, st, beat, off = synth_song(bars=8, drums_from=0)
     assert A.detect_key(st["other"] + st["bass"])[0] is not None
+
+
+def test_render_ignores_grid_change_while_rendering(song, monkeypatch):
+    """Los montajes van en hilos aparte (ver, exportar, escuchar la mezcla) sobre el mismo
+    Track, y al tocar el ritmo la interfaz cambia Track.analysis en ese momento. Un montaje
+    a medias no puede mezclar compases de las dos rejillas: sigue con la que empezó."""
+    t = make_track(song)
+    p = R.default_params(t, "Hype (con efectos)")
+    want = R.render(t, p, master=False)
+    a0 = t.analysis
+    real = R.make_sections
+
+    def edit_meanwhile(tt, pp):
+        out = real(tt, pp)
+        t.analysis = a0.set_bpm(a0.grid.bpm / 2)      # el usuario pulsa ÷2 justo ahora
+        return out
+    monkeypatch.setattr(R, "make_sections", edit_meanwhile)
+    got = R.render(t, p, master=False)
+    assert got.audio.shape == want.audio.shape
+    assert np.allclose(got.audio, want.audio, atol=1e-5)
+
+
+def test_mashup_ignores_grid_change_while_rendering(monkeypatch):
+    from test_mashup import synth_track
+
+    from viplive import mashup as MX
+    ta = synth_track(100, 44, (4, 40), [12, 28], "8A")
+    tb = synth_track(94, 64, (8, 56), [16, 32, 48], "10A", offset=0.4)
+    p = MX.MashParams()
+    want = MX.render(ta, tb, p, master=False)
+    b0 = tb.analysis
+    real = MX.plan
+
+    def edit_meanwhile(*args):
+        out = real(*args)
+        tb.analysis = b0.set_bpm(b0.grid.bpm / 2)
+        return out
+    monkeypatch.setattr(MX, "plan", edit_meanwhile)
+    got = MX.render(ta, tb, p, master=False)
+    assert got.audio.shape == want.audio.shape
+    assert np.allclose(got.audio, want.audio, atol=1e-5)

@@ -162,6 +162,15 @@ class Track:
             self._clean = fx.clean_vocal(self.stems["vocals"])
         return self._clean
 
+    def pinned(self, clean: bool = False) -> "Track":
+        """Copia con el análisis de este momento (comparte audio y cachés). Los montajes
+        van en hilos aparte y la interfaz cambia `analysis` al tocar el ritmo: así un
+        montaje a medias no mezcla compases de dos rejillas. Con clean, antes se limpia
+        la voz (para que la copia no la vuelva a calcular)."""
+        if clean:
+            self.clean_vocals()
+        return replace(self, analysis=self.analysis)
+
 
 @dataclass
 class Result:
@@ -848,6 +857,7 @@ def section_gains(t: Track, secs: list[Section], p: LiveParams) -> dict[str, flo
 
 
 def render(t: Track, p: LiveParams, master: bool = True) -> Result:
+    t = t.pinned(p.clean_vocals)
     a = t.analysis
     secs, warn = make_sections(t, p)
     beat = a.grid.beat
