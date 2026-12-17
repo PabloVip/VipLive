@@ -618,8 +618,11 @@ class Controller(QObject):
         for s in self.result.sections:
             if s.out_start <= t < s.out_start + s.length:
                 return s.to_src(t)
-        rate = self.result.sections[-1].rate if self.result.sections else 1.0
-        return min(t * rate, self.track.mix.shape[1] / AU.SR)
+        if not self.result.sections:
+            return min(t, self.track.mix.shape[1] / AU.SR)
+        # la cola del final (eco, fundido): el original sigue tras la última parte
+        return float(np.clip(self.result.sections[-1].to_src(t), 0,
+                             self.track.mix.shape[1] / AU.SR))
 
     def _s2v(self, t: float) -> float:
         return self._s2v_with(self.result, t, self._ab_hint(t))

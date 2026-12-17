@@ -162,3 +162,21 @@ def test_mashup_ignores_grid_change_while_rendering(monkeypatch):
     got = MX.render(ta, tb, p, master=False)
     assert got.audio.shape == want.audio.shape
     assert np.allclose(got.audio, want.audio, atol=1e-5)
+
+
+@pytest.mark.parametrize("target", [None, 106])
+def test_ab_in_the_final_tail(song, target):
+    """A/B en la cola del final (el eco que sigue tras el último compás): el original
+    sigue donde acaba la última parte, no en el mismo minuto de la canción."""
+    pytest.importorskip("PySide6")
+    from types import SimpleNamespace
+
+    from viplive.controller import Controller
+    t = make_track(song)
+    r = R.render(t, R.replace(R.default_params(t, "Hype (con efectos)"), target_bpm=target))
+    last = r.sections[-1]
+    end = last.out_start + last.length
+    assert r.audio.shape[1] / SR > end + 0.5                  # hay cola
+    me = SimpleNamespace(result=r, track=t)
+    v = end + 0.5
+    assert Controller._v2s(me, v) == pytest.approx(last.to_src(v), abs=1e-6)
