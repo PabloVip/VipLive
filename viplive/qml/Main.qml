@@ -448,7 +448,10 @@ ApplicationWindow {
         visible: win.hasSong
         anchors.left: mainArea.left; anchors.right: mainArea.right
         anchors.top: parent.top; anchors.topMargin: win.compact ? 34 : 44
-        height: win.coverSize
+        // con varios avisos, los datos ocupan más que la carátula: la cabecera crece
+        // (si no, el título se sube bajo los botones de la ventana y los avisos tapan
+        // lo de debajo)
+        height: Math.max(win.coverSize, info.implicitHeight)
 
         RectangularShadow {
             anchors.fill: bigCover
@@ -461,9 +464,10 @@ ApplicationWindow {
             sourceSize: Qt.size(296, 296)
         }
         Column {
+            id: info
             anchors.left: bigCover.right; anchors.leftMargin: 26
             anchors.right: settingsBtn.left; anchors.rightMargin: 16
-            anchors.verticalCenter: bigCover.verticalCenter
+            anchors.verticalCenter: parent.verticalCenter
             spacing: 6
             Text {
                 width: parent.width
@@ -508,9 +512,21 @@ ApplicationWindow {
                 model: win.cur.warnings || []
                 Row {
                     required property string modelData
+                    width: info.width
                     spacing: 6
-                    Icon { name: "warn"; size: 14; color: "#ffb340"; anchors.verticalCenter: parent.verticalCenter }
-                    Text { text: modelData; color: "#ffd08a"; font.pixelSize: 12 }
+                    Icon { id: warnIcon; name: "warn"; size: 14; color: "#ffb340"; anchors.verticalCenter: parent.verticalCenter }
+                    Text {
+                        id: warnTxt
+                        // los largos no pasan por debajo de «Ajustes»: se cortan y se leen enteros al pasar el ratón
+                        width: parent.width - warnIcon.width - parent.spacing
+                        text: modelData; color: "#ffd08a"; font.pixelSize: 12
+                        elide: Text.ElideRight
+                        HoverHandler { id: warnHover }
+                        ToolTipLite {
+                            anchors.horizontalCenter: undefined; x: 0
+                            text: warnTxt.text; show: warnHover.hovered && warnTxt.truncated
+                        }
+                    }
                 }
             }
         }
