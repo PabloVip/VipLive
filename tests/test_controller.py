@@ -98,3 +98,17 @@ def test_queue_one_at_a_time(ctl, tmp_path):
     FakeAnalyzer.made[0].end()
     assert [w.paths for w in FakeAnalyzer.made] == [[a], [c]]
     assert ctl.items[1].status == "analizando"
+
+
+def test_render_of_previous_song_is_dropped(ctl, tmp_path):
+    """Si se cambia de canción mientras se monta la versión de la anterior, ese montaje
+    no acaba en la nueva (aún sin preparar): el espacio no debe hacer sonar la otra."""
+    ctl.add_paths(songs(tmp_path, "a.mp3", "b.mp3"))
+    gen = ctl.gen                         # el montaje que estaba en marcha
+    ctl.select(1)
+    ctl._rendered(gen, object(), None)
+    assert ctl.result is None
+    gen = ctl.gen
+    ctl.removeAt(1)                       # quitar la abierta también lo descarta
+    ctl._rendered(gen, object(), None)
+    assert ctl.result is None and ctl.cur["path"].endswith("a.mp3")

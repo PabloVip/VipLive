@@ -879,8 +879,7 @@ class Controller(QObject):
         self.countChanged.emit()
         if i == self.idx:
             self.idx = -1
-            self.track, self.result = None, None
-            self.player.stop()
+            self._unload()
             if self.items:
                 self.select(min(i, len(self.items) - 1))
             else:
@@ -1124,15 +1123,24 @@ class Controller(QObject):
             self.curChanged.emit()
 
     # ------------------------------------------------------------------ canción abierta
+    def _unload(self):
+        """Cierra la canción abierta. Los montajes que aún estén en marcha se descartan:
+        si no, la versión de la canción anterior acabaría en la que se abre (si esta aún
+        no está lista) y sonaría con el espacio."""
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.gen += 1
+        self.render_timer.stop()
+        self.track, self.result, self.env = None, None, None
+        self._orig_on, self._ver, self._ab_anchor = False, None, None
+        self._result_params = None
+
     @Slot(int)
     def select(self, i: int):
         if not (0 <= i < len(self.items)) or i == self.idx:
             return
-        self.player.stop()
-        self.player.setSource(QUrl())
+        self._unload()
         self.idx = i
-        self.track, self.result, self.env = None, None, None
-        self._orig_on, self._ver = False, None
         it = self.items[i]
         self.curChanged.emit()
         self.resultChanged.emit()
