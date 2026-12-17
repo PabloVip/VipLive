@@ -31,9 +31,9 @@ from . import tmpfiles
 from . import waveitem
 from .watch import FolderWatcher
 from .models import DOWNLOAD_PREFIX
-from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, LoadWorker, MashWorker,
-                      MixWorker, RenderWorker, TrackCache, band_peaks, bar_grid, failure_text,
-                      fmt, resolve_params, snap_to_kick)
+from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, ListenWorker, LoadWorker,
+                      MashWorker, MixWorker, RenderWorker, TrackCache, band_peaks, bar_grid,
+                      failure_text, fmt, resolve_params, snap_to_kick)
 from .workers import envelope as _envelope
 
 READY = ("lista", "exportada")
@@ -293,6 +293,8 @@ class Controller(QObject):
         self._orig_on = False          # A/B: escuchando la canción original
         self._ab_anchor = None         # (tiempo en la versión, tiempo en el original) al saltar
         self._orig = {}                # ruta -> (bandas, envolvente, wav) del original
+        self._orig_busy: set[str] = set()  # originales preparándose
+        self._orig_want = None         # el original que se ha pedido escuchar
         self._ver = None               # (bandas, envolvente, wav) de la versión
         self.player = QMediaPlayer()
         self.audio_out = QAudioOutput()
@@ -745,17 +747,25 @@ class Controller(QObject):
     @Slot(bool)
     def setOriginal(self, on: bool):
         """Escuchar la canción original en el mismo punto, para comparar (A/B)."""
+        if not on:
+            self._orig_want = None
         if on == self._orig_on or not self.result or self.track is None or self._ver is None:
             return
         pos = self._pos_ms() / 1000
         if on:
             it = self._cur_item()
             if it.path not in self._orig:
-                import soundfile as sf
-                mix = self.track.mix
-                f = Path(self.tmp.name) / f"original{len(self._orig)}.wav"
-                sf.write(f, mix.T, AU.SR, subtype="PCM_16")
-                self._orig[it.path] = (band_peaks(mix), _envelope(mix), str(f))
+                # la onda y el WAV del original, en un hilo (~150–250 ms): al llegar,
+                # se pasa al original si se sigue queriendo
+                self._orig_want = it.path
+                if it.path not in self._orig_busy:
+                    self._orig_busy.add(it.path)
+                    w = ListenWorker(it.path, self.track.mix, self._wav_name("original"))
+                    w.done.connect(self._orig_ready)
+                    self.renderers.add(w)
+                    w.finished.connect(self._reap)
+                    w.start()
+                return
             bands, env, wav = self._orig[it.path]
             self._orig_on = True
             self._ab_anchor = (pos, self._v2s(pos))
@@ -766,6 +776,25 @@ class Controller(QObject):
         self.resultChanged.emit()
         self.curChanged.emit()
         self.positionChanged.emit()
+
+    def _orig_ready(self, path, ready):
+        self._orig_busy.discard(path)
+        if ready is None:
+            return
+        self._orig[path] = ready
+        while len(self._orig) > 3:           # los WAV del original de las últimas 3
+            old = next(iter(self._orig))
+            if old == path or (self._orig_on and old == self._cur_path()):
+                break
+            self._drop_wav(self._orig.pop(old)[2])
+        it = self._cur_item()
+        if self._orig_want == path and it is not None and it.path == path:
+            self._orig_want = None
+            self.setOriginal(True)
+
+    def _cur_path(self):
+        it = self._cur_item()
+        return it.path if it else None
 
     @Slot()
     def toggleOriginal(self):
@@ -1237,6 +1266,7 @@ class Controller(QObject):
         self.render_timer.stop()
         self.track, self.result, self.env = None, None, None
         self._orig_on, self._ver, self._ab_anchor = False, None, None
+        self._orig_want = None
         self._result_params = None
         self.render_error = ""
 

@@ -273,6 +273,24 @@ class LoadWorker(QThread):
             self.item = None
 
 
+class ListenWorker(QThread):
+    """Prepara para escuchar un audio ya hecho (p. ej. el original para el A/B)."""
+    done = Signal(str, object)               # clave, listen() o None si falla
+
+    def __init__(self, key: str, audio: np.ndarray, wav: str):
+        super().__init__()
+        self.key, self.audio, self.wav = key, audio, wav
+
+    def run(self):
+        try:
+            self.done.emit(self.key, listen(self.audio, self.wav))
+        except Exception:
+            traceback.print_exc()
+            self.done.emit(self.key, None)
+        finally:
+            self.audio = None
+
+
 class RenderWorker(QThread):
     done = Signal(int, object, object)       # generación, resultado, listen()
     failed = Signal(int, str)
