@@ -861,8 +861,9 @@ class Controller(QObject):
 
     @Slot(int)
     def removeAt(self, i: int):
-        if not (0 <= i < len(self.items)) or self.items[i].status == "analizando":
+        if not (0 <= i < len(self.items)):
             return
+        # también la que se está preparando: su análisis acaba sin nadie que lo espere
         p = self.items[i].path
         if self._mix["state"] != "idle" and p in (self._mix.get("pathA"), self._mix.get("pathB")):
             self.stopMix()
@@ -1033,7 +1034,7 @@ class Controller(QObject):
             return
         for i in reversed(range(len(self.items))):
             it = self.items[i]
-            if cond(it) and it.status != "analizando":
+            if cond(it):
                 self.removeAt(i)
 
     @Slot()

@@ -283,7 +283,7 @@ ApplicationWindow {
                     Icon { anchors.centerIn: parent; name: "warn"; size: 16; color: "#ffb340"; visible: row.status === "error" && !rowMa.containsMouse }
                     GlassButton {
                         anchors.centerIn: parent
-                        visible: rowMa.containsMouse && row.status !== "analizando"
+                        visible: rowMa.containsMouse
                         icon: "close"; size: 22; iconSize: 11
                         onClicked: vl.removeAt(row.index)
                     }

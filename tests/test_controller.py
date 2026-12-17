@@ -112,3 +112,17 @@ def test_render_of_previous_song_is_dropped(ctl, tmp_path):
     ctl.removeAt(1)                       # quitar la abierta también lo descarta
     ctl._rendered(gen, object(), None)
     assert ctl.result is None and ctl.cur["path"].endswith("a.mp3")
+
+
+def test_remove_song_being_analysed(ctl, tmp_path):
+    """La canción que se está preparando también se puede quitar (con la ✕, el menú o
+    «Vaciar la lista»); su análisis acaba sin volver a la lista y sigue la siguiente."""
+    a, b = songs(tmp_path, "a.mp3", "b.mp3")
+    ctl.add_paths([a, b])
+    ctl.removeAt(0)
+    assert [it.path for it in ctl.items] == [b]
+    FakeAnalyzer.made[0].done.emit(a, (None,) * 4)     # llega tarde: no hace nada
+    FakeAnalyzer.made[0].end()
+    assert FakeAnalyzer.made[-1].paths == [b] and ctl.items[0].status == "analizando"
+    ctl.clearList()
+    assert ctl.count == 0 and ctl.cur["status"] == "none"
