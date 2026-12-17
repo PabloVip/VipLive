@@ -1179,11 +1179,13 @@ def load_or_analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], 
             and stems is not None:
         if progress:
             progress("Ajustando la rejilla al bombo…", 0.5)
+        before = a.to_json()
         try:
             if update_grid(a, audio, stems):
                 _write_json(cfile, a)
         except Exception:
             _debug_exc()
+            a = Analysis.from_json(before)       # como estaba, no a medias
     return apply_file_hints(a, hints)
 
 

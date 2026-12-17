@@ -201,3 +201,26 @@ def test_save_grid_after_cache_eviction(song, tmp_path, monkeypatch):
     A.save_grid(str(f), "m", manual)
     monkeypatch.setattr(A, "analyze", lambda *a, **k: pytest.fail("no debería reanalizar"))
     assert A.load_or_analyze(str(f), None, None, "m", hints=FileHints()).grid == manual.grid
+
+
+def test_failed_grid_update_leaves_analysis_as_it_was(song, tmp_path, monkeypatch):
+    """Si poner al día un análisis de antes falla a mitad (p. ej. en variable_grid), no
+    puede quedar a medias: marcado como de la revisión nueva pero con la rejilla vieja
+    (y, al guardar luego una rejilla a mano, ya nunca se pondría al día)."""
+    from viplive import separation as S
+    from viplive.filehints import FileHints
+    mix, st, beat, off = song
+    monkeypatch.setattr(S, "CACHE_DIR", tmp_path / "cache")
+    f = tmp_path / "tema.mp3"
+    f.write_bytes(b"no es audio")
+    old = make_track(song).analysis
+    old.grid_rev, old.kick_lead = 0, 0.0
+    cfile = S.cache_dir(str(f), "m") / "analysis.json"
+    cfile.parent.mkdir(parents=True)
+    cfile.write_text(old.to_json())
+    beats = off + beat * np.arange(int(mix.shape[1] / SR / beat) - 1)
+    monkeypatch.setattr(A, "run_beat_this", lambda audio: (beats, None))
+    monkeypatch.setattr(A, "variable_grid", lambda *a, **k: 1 / 0)
+    got = A.load_or_analyze(str(f), mix, st, "m", hints=FileHints())
+    assert got.grid_rev == 0 and got.kick_lead == 0.0 and got.refine_hits == old.refine_hits
+    assert got.grid == old.grid and got.auto_grid == old.auto_grid
