@@ -188,3 +188,19 @@ def test_undo_refreshes_list_row(ctl, tmp_path, monkeypatch):
     ctl.undo()
     assert "st" not in subtitle(ctl, 0)
     assert any(a <= 0 <= b for a, b in changed)
+
+
+def test_apply_to_all_refreshes_list(ctl, tmp_path, monkeypatch):
+    """«Aplicar a todas» con un tempo nuevo: las filas de las demás lo enseñan ya."""
+    from viplive import arrange as R
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    ready_songs(ctl, tmp_path, "a.mp3", "b.mp3", "c.mp3")
+    ctl.makeMashup(1, 2)                    # los mashups no se tocan
+    ctl.idx = 0
+    ctl.items[0].params = R.LiveParams(target_bpm=104.0)
+    changed = []
+    ctl.model.dataChanged.connect(lambda a, b, *r: changed.append((a.row(), b.row())))
+    ctl.applyToAll()
+    assert subtitle(ctl, 1) == "100 → 104 BPM"
+    assert all(any(a <= i <= b for a, b in changed) for i in range(ctl.count))
+    assert ctl.items[2].mash and ctl.items[2].params is None

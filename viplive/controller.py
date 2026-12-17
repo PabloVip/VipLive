@@ -197,6 +197,10 @@ class SongModel(QAbstractListModel):
         i = self.index(row)
         self.dataChanged.emit(self.index(max(row - 1, 0)), i)
 
+    def changed_all(self):
+        if self.rowCount():
+            self.dataChanged.emit(self.index(0), self.index(self.rowCount() - 1))
+
     def reset(self):
         self.beginResetModel()
         self.endResetModel()
@@ -1300,6 +1304,7 @@ class Controller(QObject):
                 if semis:
                     it.overrides["semitones"] = semis
             n += 1
+        self.model.changed_all()            # el tempo nuevo sale en la lista
         self._touch()
         self.toast.emit(f"Aplicado a {n} canción" if n == 1 else f"Aplicado a {n} canciones")
 
