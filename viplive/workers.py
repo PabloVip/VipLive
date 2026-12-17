@@ -231,15 +231,9 @@ def band_peaks(audio: np.ndarray) -> np.ndarray:
 def bar_grid(bar_times, sections=None) -> np.ndarray:
     """Inicios de compás (segundos) en el audio que se ve: el original tal cual o,
     en la versión, cada compás del original llevado a donde suena en la salida."""
-    bars = np.asarray(bar_times, float)
     if sections is None:
-        return bars
-    out = []
-    for s in sections:
-        b = bars[max(s.b0, 0):max(min(s.b1, len(bars)), 0)]
-        t = s.out_start + (b - s.src_start)
-        out.append(t[(t >= s.out_start - 1e-3) & (t < s.out_start + s.length - 1e-3)])
-    return np.concatenate(out) if out else np.zeros(0)
+        return np.asarray(bar_times, float)
+    return R.output_bars(bar_times, sections)
 
 
 def snap_to_kick(drums: np.ndarray, t: float, window: float) -> float:

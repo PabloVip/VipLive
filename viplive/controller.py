@@ -304,7 +304,12 @@ class Controller(QObject):
                            "De la etiqueta del archivo" if a.key_from_tags else
                            "Detectada por VipLive: puede fallar")
             d["duration"] = fmt(a.duration)
-            if a.tempo_variable:
+            if a.variable:
+                lo, hi = a.tempo_range or (a.grid.bpm, a.grid.bpm)
+                rng = f" ({lo:.0f}–{hi:.0f} BPM)" if round(hi) - round(lo) >= 1 else ""
+                d["warnings"].append(f"El tempo cambia{rng}: la rejilla sigue el ritmo real "
+                                     "compás a compás")
+            elif a.tempo_variable:
                 lo, hi = a.tempo_range or (a.grid.bpm, a.grid.bpm)
                 if round(hi) - round(lo) >= 1:
                     d["warnings"].append(
@@ -526,7 +531,8 @@ class Controller(QObject):
             opts.append({"key": "rekordbox", "label": "rekordbox"})
         if a.grid.source == "manual":
             opts.append({"key": "manual", "label": "A mano"})
-        info = "Ajustada al golpe del bombo."
+        info = "Ajustada al golpe del bombo." + \
+            (" Sigue el tempo real (cambia a lo largo de la canción)." if a.variable else "")
         if a.rb_grid:
             rb, g = a.rb_grid, a.auto_grid
             if abs(rb.bpm / g.bpm - 1) < 0.01:
@@ -1070,7 +1076,7 @@ class Controller(QObject):
                 return
             t_src = snap_to_kick(self.track.stems["drums"], s.src_start + (t_out - s.out_start), 0.07)
         a = self._cur_item().analysis
-        self._apply_analysis(a.with_grid(A.Grid(a.grid.bpm, t_src, "manual")))
+        self._apply_analysis(a.with_grid(A.Grid(a.grid.bpm, t_src, "manual", a.grid.var)))
         self.toast.emit(f"«1» marcado en {fmt(t_src)} de la canción original")
 
     # ------------------------------------------------------------------ salida

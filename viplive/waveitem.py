@@ -105,9 +105,13 @@ def render_rgba(t0: float, t1: float, w: int, h: int, dpr: float = 1.0) -> np.nd
             rgba[rows, x] = (region * (255 - alpha) // 255 + alpha).astype(np.uint8)
 
         if bar * px_s >= BAR_MIN_PX:
-            sel = bars[(bars >= t0 - bar) & (bars <= t1 + bar)]
+            idx = np.flatnonzero((bars >= t0 - bar) & (bars <= t1 + bar))
+            sel = bars[idx]
             if bar / 4 * px_s >= BEAT_MIN_PX:
-                beats = (sel[:, None] + bar / 4 * np.arange(1, 4)[None, :]).ravel()
+                # cada compás con su duración (con tempo variable no todos duran igual)
+                lens = bars[np.minimum(idx + 1, len(bars) - 1)] - sel
+                lens = np.where((lens > 0.5 * bar) & (lens < 1.5 * bar), lens, bar)
+                beats = (sel[:, None] + lens[:, None] / 4 * np.arange(1, 4)[None, :]).ravel()
                 x = cols(beats)
                 tick = int(round(6 * dpr))
                 blend(slice(0, tick), x, 70)

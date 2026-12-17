@@ -3,13 +3,15 @@ dónde canta la voz.
 
 Combina tres fuentes: una rejilla propia de tempo fijo ajustada a los golpes de la
 batería separada (la más precisa en BPM), beat_this (pulsos y «1» del compás con red
-neuronal) y All-In-One (partes de la canción: intro, estrofa, estribillo…)."""
+neuronal) y All-In-One (partes de la canción: intro, estrofa, estribillo…). Si la
+canción se tocó sin claqueta y el tempo se mueve, la rejilla sigue los pulsos reales
+(variable_grid)."""
 
 from __future__ import annotations
 
 import json
 import warnings
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Callable
 
@@ -30,6 +32,8 @@ class Grid:
     bpm: float
     t0: float                    # tiempo de un «1» de compás (segundos, puede ser < 0)
     source: str = "auto"         # auto | rekordbox | manual
+    var: bool = False            # sigue los pulsos reales (Analysis.var_beats): tempo variable;
+                                 # bpm es entonces el tempo medio
 
     @property
     def beat(self) -> float:
@@ -61,6 +65,10 @@ class Analysis:
     vocal_frac: list[float] = field(default_factory=list)
     first_vocal_bar: int = 0
     last_vocal_bar: int = 0
+    # tempo variable: pulsos reales (s) al tempo de la rejilla automática (ver variable_grid);
+    # vacío si la canción va a tempo fijo. var_checked: ya se ha comprobado.
+    var_beats: list[float] = field(default_factory=list)
+    var_checked: bool = False
     # lo que dice el archivo (etiquetas o nombre); se recalcula al cargar, no se guarda
     key_source: str = ""         # «etiqueta» | «nombre» | «» (detectada)
     file_bpm: float | None = None
@@ -94,12 +102,52 @@ class Analysis:
         return a
 
     # ---- compases
+    @property
+    def variable(self) -> bool:
+        """¿La rejilla sigue el tempo real (compases de distinta duración)?"""
+        return self._var_beat_times() is not None
+
+    def _var_beat_times(self) -> np.ndarray | None:
+        """Los pulsos de la rejilla variable al tempo de la rejilla elegida (que puede
+        ir a ×2 o ×½ del detectado)."""
+        g = self.grid
+        if not g.var or len(self.var_beats) < 16:
+            return None
+        vb = np.asarray(self.var_beats, float)
+        f = g.bpm * float(np.median(np.diff(vb))) / 60
+        if abs(f - 1) < 0.15:
+            return vb
+        if abs(f - 2) < 0.3:
+            return np.sort(np.concatenate([vb, (vb[1:] + vb[:-1]) / 2]))
+        if abs(f - 0.5) < 0.08:
+            j = int(np.argmin(np.abs(vb - g.t0)))
+            return vb[j % 2::2]
+        return None
+
     def rebuild_bars(self) -> None:
         g = self.grid
-        first = g.t0 - np.ceil(g.t0 / g.bar) * g.bar if g.t0 > 0 else g.t0
-        while first + g.bar <= 0:
-            first += g.bar
-        bars = np.arange(first, self.duration + g.bar, g.bar)
+        vb = self._var_beat_times()
+        if vb is not None:
+            # el «1» más cercano a g.t0 y de 4 en 4 pulsos; por los lados, compases
+            # de la misma duración que el primero o el último
+            j = int(np.argmin(np.abs(vb - g.t0)))
+            bl = list(vb[j % 4::4])
+            while len(bl) < 2:
+                bl.append(bl[-1] + g.bar)
+            while bl[0] > 0:
+                bl.insert(0, bl[0] - (bl[1] - bl[0]))
+            while len(bl) > 2 and bl[1] <= 0:
+                bl.pop(0)
+            while bl[-1] < self.duration:
+                bl.append(bl[-1] + (bl[-1] - bl[-2]))
+            while len(bl) > 2 and bl[-2] >= self.duration:
+                bl.pop()
+            bars = np.array(bl)
+        else:
+            first = g.t0 - np.ceil(g.t0 / g.bar) * g.bar if g.t0 > 0 else g.t0
+            while first + g.bar <= 0:
+                first += g.bar
+            bars = np.arange(first, self.duration + g.bar, g.bar)
         self.bar_times = [float(t) for t in bars]
         env = np.array(self.vocal_env)
         frac = []
@@ -129,12 +177,28 @@ class Analysis:
         b.rebuild_bars()
         return b
 
+    def bar_len_at(self, b: int) -> float:
+        """Duración del compás b (con tempo variable no todos duran lo mismo)."""
+        bt = self.bar_times
+        b = int(np.clip(b, 0, len(bt) - 2))
+        return float(bt[b + 1] - bt[b]) if len(bt) > 1 else self.grid.bar
+
     def shift_downbeat(self, beats: int) -> "Analysis":
         g = self.grid
-        return self.with_grid(Grid(g.bpm, g.t0 + beats * g.beat, "manual"))
+        t0 = g.t0 + beats * g.beat
+        vb = self._var_beat_times()
+        if vb is not None:              # con tempo variable, el pulso real que toque
+            j = int(np.argmin(np.abs(vb - g.t0))) + beats
+            t0 = float(vb[int(np.clip(j, 0, len(vb) - 1))])
+        return self.with_grid(Grid(g.bpm, t0, "manual", g.var))
 
     def set_bpm(self, bpm: float) -> "Analysis":
-        return self.with_grid(Grid(float(bpm), self.grid.t0, "manual"))
+        """BPM puesto a mano: rejilla fija, salvo que sea doblar o partir por la mitad
+        una rejilla variable (sigue siendo variable)."""
+        g = self.grid
+        f = float(bpm) / g.bpm
+        keep = g.var and (abs(f - 2) < 0.01 or abs(f - 0.5) < 0.005)
+        return self.with_grid(Grid(float(bpm), g.t0, "manual", keep))
 
     def hook_bars(self) -> list[int]:
         return sorted({self.bar_at(t) for t in self.hooks})
@@ -315,17 +379,23 @@ def refine_to_kicks(drums: np.ndarray, mix: np.ndarray, period: float, t0: float
 
 
 def downbeat_votes(stems: dict[str, np.ndarray], period: float, t0: float,
-                   bt_downbeats: np.ndarray | None, extra_downbeats: np.ndarray | None
-                   ) -> np.ndarray:
+                   bt_downbeats: np.ndarray | None, extra_downbeats: np.ndarray | None,
+                   beats: np.ndarray | None = None) -> np.ndarray:
     """Probabilidad de cada una de las 4 fases de ser el «1». Combina:
     - heurística propia (bombo/bajo en el pulso, cambios de acorde, entradas de
       instrumentos y primer golpe fuerte),
     - los «1» que detecta beat_this,
-    - los «1» que detecta All-In-One."""
+    - los «1» que detecta All-In-One.
+    Con `beats` (rejilla variable) los pulsos son esos y la fase es la de su índice;
+    si no, t0 + k·period."""
     import librosa
     dur = stems["vocals"].shape[1] / SR
-    bi = np.arange(int(np.ceil(-t0 / period)), int((dur - t0) / period))
-    bt = t0 + bi * period
+    if beats is not None:
+        bi = np.flatnonzero((beats >= 0) & (beats < dur - period))
+        bt = beats[bi]
+    else:
+        bi = np.arange(int(np.ceil(-t0 / period)), int((dur - t0) / period))
+        bt = t0 + bi * period
 
     def z(v):
         return (v - v.mean()) / (v.std() + 1e-9)
@@ -365,8 +435,14 @@ def downbeat_votes(stems: dict[str, np.ndarray], period: float, t0: float,
     def votes(db):
         if db is None or len(db) < 4:
             return None
-        k = (db - t0) / period
-        near = np.abs(k - np.round(k)) < 0.25
+        if beats is not None:
+            j = np.clip(np.searchsorted(beats, db), 1, len(beats) - 1)
+            j = np.where(np.abs(beats[j] - db) < np.abs(beats[j - 1] - db), j, j - 1)
+            near = np.abs(beats[j] - db) < 0.25 * period
+            k = j.astype(float)
+        else:
+            k = (db - t0) / period
+            near = np.abs(k - np.round(k)) < 0.25
         if near.sum() < 4:
             return None
         h = np.bincount(np.round(k[near]).astype(int) % 4, minlength=4).astype(float)
@@ -379,30 +455,257 @@ def downbeat_votes(stems: dict[str, np.ndarray], period: float, t0: float,
     return total_p / total_p.sum()
 
 
-def tempo_drift(beats: np.ndarray, period: float, t0: float, drums: np.ndarray
-                ) -> tuple[bool, tuple[float, float] | None]:
-    """¿Cambia el tempo? Mira los pulsos de beat_this donde suena batería y cuánto se
-    separan de la rejilla fija."""
-    if beats is None or len(beats) < 64:
-        return False, None
-    act = np.array([level_db(drums, b - 0.05, b + 0.05) for b in beats])
-    beats = beats[act > act.max() - 25]
-    k = (beats - t0) / period
-    near = np.abs(k - np.round(k)) < 0.25
-    beats, k = beats[near], np.round(k[near])
-    if len(beats) < 64:
-        return False, None
-    res = beats - (t0 + k * period)
-    from scipy.ndimage import median_filter
-    sm = median_filter(res, size=32, mode="nearest")
-    drift = (np.percentile(sm, 97) - np.percentile(sm, 3)) * 1000
-    local = []
-    for s in range(0, len(beats) - 64, 16):
-        kk, bb = k[s:s + 64], beats[s:s + 64]
-        if kk[-1] - kk[0] >= 48:
-            local.append(60 / np.polyfit(kk, bb, 1)[0])
-    rng = (float(np.percentile(local, 5)), float(np.percentile(local, 95))) if local else None
-    return bool(drift > 60), rng
+# --------------------------------------------------------------------------- tempo variable
+#
+# Las canciones tocadas sin claqueta (batería en directo, pop/rock antiguo) no van a un
+# tempo fijo: una rejilla fija se separa del golpe real decenas de ms (o más) y los
+# cortes y bucles se descuadran. Para ellas la rejilla sigue los pulsos reales: los de
+# beat_this, ordenados y ajustados al ataque del bombo, con una curva suave.
+
+def regular_beats(beats: np.ndarray, period: float, t0: float, duration: float
+                  ) -> np.ndarray | None:
+    """Los pulsos de beat_this (o de otro detector) como una serie seguida al nivel de
+    `period`: sin pulsos de más (contratiempos), con los que faltan rellenados a partes
+    iguales y alargada hasta cubrir la canción. None si no van al tempo de la rejilla."""
+    if beats is None or len(beats) < 16:
+        return None
+    b = np.sort(np.asarray(beats, float))
+    ratio = float(np.median(np.diff(b))) / period
+    if abs(ratio - 0.5) < 0.08:                 # a doble tempo: uno de cada dos
+        k = ((b - t0) / period) % 1
+        on = np.minimum(k, 1 - k) < 0.25
+        b = b[on] if on.sum() >= 16 else b[::2]
+    elif abs(ratio - 2) < 0.3:                   # a medio tempo: se añade el de en medio
+        b = np.sort(np.concatenate([b, (b[1:] + b[:-1]) / 2]))
+    elif abs(ratio - 1) > 0.15:
+        return None
+    out = [float(b[0])]
+    ivs: list[float] = []
+    pend: list[float] = []                       # pulsos a destiempo seguidos
+    for x in b[1:]:
+        p = float(np.clip(np.median(ivs[-8:]), 0.85 * period, 1.2 * period)) if ivs else period
+        q = (x - out[-1]) / p
+        n = int(round(q))
+        if n >= 1 and abs(q - n) < 0.25:
+            step = (x - out[-1]) / n
+            out += [out[-1] + step * i for i in range(1, n + 1)]
+            ivs += [step] * min(n, 2)
+            pend = []
+            continue
+        # a destiempo: no cuenta, salvo que siga así varios pulsos (ha cambiado la fase:
+        # p. ej. tras un parón); entonces se rellena el hueco y se sigue desde ahí
+        if pend and abs((x - pend[-1]) / p - round((x - pend[-1]) / p)) >= 0.25:
+            pend = []
+        pend.append(float(x))
+        if len(pend) >= 4:
+            n = max(int(round((pend[0] - out[-1]) / p)), 1)
+            step = (pend[0] - out[-1]) / n
+            out += [out[-1] + step * i for i in range(1, n + 1)]
+            for y in pend[1:]:
+                m = max(int(round((y - out[-1]) / p)), 1)
+                st = (y - out[-1]) / m
+                out += [out[-1] + st * i for i in range(1, m + 1)]
+            pend = []
+    v = np.array(out)
+    if len(v) < 16:
+        return None
+    p0, p1 = np.median(np.diff(v[:9])), np.median(np.diff(v[-9:]))
+    pre = v[0] - p0 * np.arange(int(np.ceil(max(v[0], 0) / p0)) + 1, 0, -1)
+    post = v[-1] + p1 * np.arange(1, int(np.ceil(max(duration - v[-1], 0) / p1)) + 2)
+    return np.concatenate([pre, v, post])
+
+
+def _lowpass_abs(x: np.ndarray) -> np.ndarray:
+    from scipy.signal import butter, sosfiltfilt
+    return np.abs(sosfiltfilt(butter(4, 200, "lowpass", fs=SR, output="sos"), x.mean(0)))
+
+
+def kick_attacks(x: np.ndarray, times: np.ndarray, win: float, xmax: float | None = None
+                 ) -> np.ndarray:
+    """Ataque del golpe grave (x: envolvente del paso bajo a 200 Hz) más cercano a cada
+    tiempo, en ±win s: donde la envolvente empieza a subir de golpe. nan si no hay un
+    golpe claro (nada fuerte, o ya sonaba algo igual de fuerte antes)."""
+    xmax = xmax if xmax is not None else float(np.percentile(x, 99.9)) + 1e-12
+    hop = 16
+    w = int(win * SR)
+    out = np.full(len(times), np.nan)
+    for j, t in enumerate(times):
+        c = int(round(t * SR))
+        a, b = c - w, c + w
+        if a < 0 or b > len(x):
+            continue
+        seg = x[a:b]
+        if seg.max() < 0.15 * xmax:
+            continue
+        n = len(seg) // hop
+        e = np.convolve(seg[:n * hop].reshape(n, hop).max(1), np.ones(3) / 3, mode="same")
+        de = np.diff(e)
+        i = int(np.flatnonzero(de >= 0.5 * de.max())[0])
+        if i < 3 or e[:i - 2].max() > 0.35 * e.max():
+            continue
+        out[j] = (a + (i + 1) * hop) / SR
+    return out
+
+
+def smooth_beats(v: np.ndarray, att: np.ndarray, sigma: float = 4.0) -> np.ndarray:
+    """Curva de pulsos suave que pasa por los golpes del bombo: regresión lineal local
+    (gaussiana de `sigma` pulsos) y robusta (los golpes a destiempo no cuentan). Donde
+    no hay bombo manda la serie de pulsos v, con poco peso."""
+    has = np.isfinite(att)
+    bias = float(np.median(att[has] - v[has])) if has.sum() >= 8 else 0.0
+    y = np.where(has, att, v + bias)
+    w0 = np.where(has, 1.0, 0.1)
+    n = len(v)
+    half = int(3 * sigma)
+    kk = np.arange(-half, half + 1, dtype=float)
+    g = np.exp(-0.5 * (kk / sigma) ** 2)
+    rob = np.ones(n)
+    s = y.copy()
+    for _ in range(4):
+        for j in range(n):
+            lo, hi = max(0, j - half), min(n, j + half + 1)
+            k = kk[lo - j + half:hi - j + half]
+            w = w0[lo:hi] * rob[lo:hi] * g[lo - j + half:hi - j + half]
+            if w.sum() < 1e-3:
+                w = g[lo - j + half:hi - j + half] * w0[lo:hi]
+            yy = y[lo:hi]
+            sw, swk, swkk = w.sum(), (w * k).sum(), (w * k * k).sum()
+            swy, swky = (w * yy).sum(), (w * k * yy).sum()
+            den = sw * swkk - swk ** 2
+            s[j] = (swy * swkk - swk * swky) / den if abs(den) > 1e-12 else swy / sw
+        r = np.abs(y - s)
+        c = 0.03                                    # más de 30 ms: no es ese pulso
+        rob = np.where(r < c, (1 - (r / c) ** 2) ** 2, 0.0)
+    return s
+
+
+def grid_errors(x: np.ndarray, xmax: float, fixed: np.ndarray, var: np.ndarray,
+                period: float) -> tuple[float, float]:
+    """Error medio (ms) de la rejilla fija y de la variable frente al ataque del bombo.
+    En cada línea se busca el golpe a ±70 ms; si una rejilla lo encuentra y la otra no
+    (porque se ha ido más lejos), la que no cuenta como 70 ms. Se promedia la mediana
+    de cada 16 pulsos: lo que se separa de forma sistemática, no el golpe suelto."""
+    w = min(0.07, 0.3 * period)
+    of = kick_attacks(x, fixed, w, xmax) - fixed
+    ov = kick_attacks(x, var, w, xmax) - var
+    def nearest(a, b):                          # la línea de b más cercana a cada una de a
+        i = np.clip(np.searchsorted(b, a), 1, len(b) - 1)
+        return np.where(np.abs(b[i] - a) < np.abs(b[i - 1] - a), i, i - 1)
+    jf, jv = nearest(fixed, var), nearest(var, fixed)
+    of = np.where(np.isnan(of) & np.isfinite(ov[jf]), w, of)
+    ov = np.where(np.isnan(ov) & np.isfinite(of[jv]), w, ov)
+
+    def err(o):
+        loc = [np.median(np.abs(seg[np.isfinite(seg)])) for j in range(0, len(o), 8)
+               if np.isfinite(seg := o[j:j + 16]).sum() >= 6]
+        return float(np.mean(loc) * 1000) if len(loc) >= 4 else float("nan")
+    return err(of), err(ov)
+
+
+# Cuándo seguir el tempo real. Medido con 45 canciones de ~/Downloads (deriva = p95 de
+# lo que se separan la rejilla fija y los pulsos reales, sin contar un desfase fijo;
+# mejora = cuánto más cerca del bombo cae la variable, de media):
+# - tempo fijo (producidas en un ordenador o grabadas con claqueta, como La Suerte de Mi
+#   Vida o Tormenta de arena): deriva ≤ 11,5 ms y mejora entre −3 y +3 ms;
+# - tocadas sin claqueta (Wonderwall, Viva la Vida, Bublé, Parchís, marcha mora) y
+#   mashups con cambio de tempo: deriva 15,7–380 ms y mejora 3–50 ms.
+# El umbral queda entre los dos grupos; la mejora mínima evita usarla cuando los pulsos
+# reales no son fiables (sin bombo claro, o beat_this perdido en un tramo).
+VAR_MIN_MS = 13.0      # la rejilla fija se separa del pulso real al menos esto (p95)
+VAR_GAIN_MS = 2.0      # y la variable encaja mejor con el bombo al menos esto (media)
+
+
+def variable_grid(stems: dict[str, np.ndarray], mix: np.ndarray, beats: np.ndarray | None,
+                  period: float, t0: float, duration: float,
+                  downbeats: tuple = (None, None)) -> dict:
+    """Rejilla que sigue el tempo real. Devuelve {} si no hay pulsos fiables y, si no:
+    - beats: pulsos (s) a lo largo de toda la canción, pegados al bombo;
+    - t0: un «1» de compás (el más cercano al t0 de la rejilla fija). Si se usa, el «1»
+      se vuelve a buscar sobre los pulsos reales (downbeat_votes, con `downbeats`: los de
+      beat_this y All-In-One): con la deriva, la rejilla fija puede haber elegido mal;
+    - drift_ms: cuánto se separa la rejilla fija de esos pulsos (percentil 95);
+    - err_fixed / err_var: error medio de cada rejilla frente al bombo (ms);
+    - range: tempo local (p5–p95);
+    - use: si hay que usarla. Solo cuando la deriva es de verdad (≥ VAR_MIN_MS) y la
+      rejilla variable encaja claramente mejor con el bombo: en las canciones a tempo
+      fijo (casi todo lo electrónico y urbano) la fija es más precisa."""
+    v = regular_beats(beats, period, t0, duration) if beats is not None else None
+    if v is None:
+        return {}
+    src = stems["drums"] if np.abs(stems["drums"]).max() > 1e-3 else mix
+    x = _lowpass_abs(src)
+    xmax = float(np.percentile(x, 99.9)) + 1e-12
+    att = kick_attacks(x, v, min(0.05, 0.2 * period), xmax)
+    s = smooth_beats(v, att)
+    att = kick_attacks(x, s, min(0.035, 0.15 * period), xmax)     # otra vez, más cerca
+    s = smooth_beats(s, att)
+    inside = (s > 0) & (s < duration)
+    k = (s - t0) / period
+    d = (k - np.round(k)) * period              # rejilla variable − rejilla fija
+    has = np.isfinite(att) & inside
+    # mismo criterio de «golpe» que la rejilla fija (refine_to_kicks): donde coinciden,
+    # las dos tienen que caer en el mismo sitio
+    agree = has & (np.abs(d) < 0.02)
+    if agree.sum() >= 8:
+        s = s - float(np.median(d[agree]))
+        d = d - float(np.median(d[agree]))
+    # deriva: lo que se separan sin contar un desfase fijo (eso no es cambiar de tempo)
+    sel = has if has.sum() >= 16 else inside
+    drift = float(np.percentile(np.abs(d[sel] - np.median(d[sel])), 95) * 1000) \
+        if sel.any() else 0.0
+    # el «1»: la fase que coincide con la de la rejilla fija donde van juntas
+    near = inside & (np.abs(d) < period / 4)
+    if not near.any():
+        return {}
+    idx = np.arange(len(s))
+    m = (idx[near] - np.round(k[near]).astype(int)) % 4
+    phase = int(np.bincount(m, minlength=4).argmax())
+    downs = idx[(idx - phase) % 4 == 0]
+    jd = int(downs[np.argmin(np.abs(s[downs] - t0))])
+    # ¿cuál encaja mejor con el bombo?
+    fixed = t0 + period * np.arange(np.ceil(-t0 / period), (duration - t0) / period)
+    err_f, err_v = grid_errors(x, xmax, fixed, s[inside], period)
+    better = bool(np.isfinite(err_f) and np.isfinite(err_v) and err_f - err_v >= VAR_GAIN_MS)
+    use = bool(drift >= VAR_MIN_MS and better)
+    if use:
+        probs = downbeat_votes(stems, period, t0, downbeats[0], downbeats[1], beats=s)
+        downs = idx[(idx - int(np.argmax(probs))) % 4 == 0]
+        jd = int(downs[np.argmin(np.abs(s[downs] - t0))])
+    iv = np.diff(s[inside])
+    loc = 60 / np.convolve(iv, np.ones(16) / 16, mode="valid") if len(iv) >= 16 else 60 / iv
+    return dict(beats=s, t0=float(s[jd]), drift_ms=drift, err_fixed=err_f, err_var=err_v,
+                use=use,
+                range=(float(np.percentile(loc, 5)), float(np.percentile(loc, 95))))
+
+
+def _apply_variable(auto: Grid, vg: dict) -> tuple[Grid, list[float], bool, tuple | None]:
+    """Con el resultado de variable_grid: (rejilla automática, var_beats, ¿el tempo
+    cambia?, rango de tempo)."""
+    if not vg:
+        return auto, [], False, None
+    beats: list[float] = []
+    if vg["use"]:
+        auto = replace(auto, t0=vg["t0"], var=True)
+        beats = [round(float(x), 5) for x in vg["beats"]]
+    return auto, beats, bool(vg["drift_ms"] >= VAR_MIN_MS), vg["range"]
+
+
+def check_variable(a: "Analysis", audio: np.ndarray, stems: dict[str, np.ndarray]) -> bool:
+    """Comprueba el tempo variable en un análisis guardado antes de que existiera (sin
+    volver a analizar todo). Devuelve si ha podido (hace falta beat_this)."""
+    bt = run_beat_this(audio)
+    if bt is None:
+        return False
+    g = a.auto_grid
+    vg = variable_grid(stems, audio, bt[0], g.beat, g.t0, a.duration, (bt[1], None))
+    auto, a.var_beats, a.tempo_variable, rng = _apply_variable(g, vg)
+    a.tempo_range = rng or a.tempo_range
+    a.var_checked = True
+    if a.grid == a.auto_grid:
+        a.grid = auto
+    a.auto_grid = auto
+    a.rebuild_bars()
+    return True
 
 
 # --------------------------------------------------------------------------- tonalidad
@@ -569,7 +872,8 @@ def analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], model: s
     probs = downbeat_votes(stems, period, t0, bdowns, a1_downs)
     phase = int(np.argmax(probs))
     auto = Grid(bpm=60 / period, t0=t0 + phase * period, source="auto")
-    variable, trange = tempo_drift(beats, period, t0, stems["drums"])
+    vg = variable_grid(stems, audio, beats, period, auto.t0, dur, (bdowns, a1_downs))
+    auto, var_beats, variable, trange = _apply_variable(auto, vg)
 
     rb_grid, rb_dyn = None, False
     try:
@@ -593,7 +897,7 @@ def analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], model: s
                  rb_grid=rb_grid, rb_dynamic=rb_dyn, key=key, camelot=cam,
                  key_from_tags=from_tags, tempo_variable=variable, tempo_range=trange,
                  segments=segments, hooks=[], vocal_env=vocal_envelope(stems["vocals"]),
-                 refine_hits=hits)
+                 refine_hits=hits, var_beats=var_beats, var_checked=beats is not None)
     a.rebuild_bars()
     a.hooks = find_hooks(stems, np.array(a.bar_times), a.vocal_frac, segments)
     progress("Análisis terminado", 1.0)
@@ -618,7 +922,7 @@ def octave_factor(measured: float, ref: float, tol: float = OCTAVE_TOL) -> float
 
 def _scaled(g: Grid, f: float) -> Grid:
     # igual que los botones ÷2 / ×2: mismo «1» de compás, otro tempo
-    return Grid(g.bpm * f, g.t0, g.source)
+    return replace(g, bpm=g.bpm * f)
 
 
 def apply_file_hints(a: Analysis, hints) -> Analysis:
@@ -672,6 +976,14 @@ def load_or_analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], 
         a = analyze(path, audio, stems, model, None, progress)
         cfile.parent.mkdir(parents=True, exist_ok=True)
         cfile.write_text(a.to_json())
+    elif not a.var_checked and audio is not None and stems is not None:
+        if progress:
+            progress("Comprobando si el tempo cambia…", 0.5)
+        try:
+            if check_variable(a, audio, stems):
+                cfile.write_text(a.to_json())
+        except Exception:
+            _debug_exc()
     return apply_file_hints(a, hints)
 
 

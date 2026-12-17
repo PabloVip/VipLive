@@ -175,10 +175,33 @@ def _location(path: str) -> str:
     return "file://localhost/" + quote(p.lstrip("/"), safe="/:()[]!$&'*+,;=~@")
 
 
+def tempo_marks(bar_times, offset: float = 0.0, tol: float = 0.001
+                ) -> list[tuple[float, float]]:
+    """Marcas de tempo para una rejilla variable: [(inicio s, bpm)], una en cada compás
+    que no cae (a ±tol s) donde lo pone la marca anterior con su BPM tal como se escribe
+    (2 decimales). bar_times: inicios de compás, con el final del último."""
+    bt = np.asarray(bar_times, float)
+    bt = bt[bt >= -1e-6]
+    marks: list[tuple[float, float]] = []
+    for i in range(len(bt) - 1):
+        bpm = round(240.0 / (bt[i + 1] - bt[i]), 2)
+        if marks:
+            t, b = marks[-1]
+            k = round((bt[i] - t) / (240.0 / b))
+            if b == bpm and abs(t + k * 240.0 / b - bt[i]) <= tol and \
+                    abs(t + (k + 1) * 240.0 / b - bt[i + 1]) <= tol:
+                continue
+        marks.append((float(bt[i]), bpm))
+    return [(t + offset, b) for t, b in marks]
+
+
 def write_xml(xml_path: str, track_path: str, title: str, artist: str, bpm: float,
               first_downbeat: float, cues: list[tuple[str, str, float]], total_time: float,
-              key: str | None = None, playlist: str = "VipLive") -> None:
-    """Añade (o sustituye) la pista en el XML. cues: [(tipo, nombre, segundos)]."""
+              key: str | None = None, playlist: str = "VipLive",
+              tempos: list[tuple[float, float]] | None = None) -> None:
+    """Añade (o sustituye) la pista en el XML. cues: [(tipo, nombre, segundos)].
+    tempos: con tempo variable, [(inicio s, bpm)] de cada tramo (ver tempo_marks); cada
+    uno empieza en un «1» de compás. Si no, una sola marca en first_downbeat."""
     xml_path = str(xml_path)
     if os.path.exists(xml_path):
         root = ET.parse(xml_path).getroot()
@@ -202,8 +225,9 @@ def write_xml(xml_path: str, track_path: str, title: str, artist: str, bpm: floa
     if key:
         attrs["Tonality"] = key
     tr = ET.SubElement(coll, "TRACK", **attrs)
-    ET.SubElement(tr, "TEMPO", Inizio=f"{first_downbeat:.3f}", Bpm=f"{bpm:.2f}", Metro="4/4",
-                  Battito="1")
+    for t0, b in (tempos or [(first_downbeat, bpm)]):
+        ET.SubElement(tr, "TEMPO", Inizio=f"{t0:.3f}", Bpm=f"{b:.2f}", Metro="4/4",
+                      Battito="1")
     for i, (kind_, name, t) in enumerate(cues[:8]):
         r, g, b = CUE_COLORS.get(kind_, (48, 90, 255))
         ET.SubElement(tr, "POSITION_MARK", Name=name, Type="0", Start=f"{t:.3f}", Num=str(i),
