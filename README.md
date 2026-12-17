@@ -100,6 +100,26 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   efectos más claras (batería de la intro y cómo se apaga, redoble, cola del final). Usa
   el mismo zoom que la onda, el Inicio y el Fin también se ven y se arrastran ahí, y la app
   recuerda la vista elegida.
+- **Alargar y acortar las partes arrastrando** (como recortar un clip en FL Studio): al pasar
+  el ratón por el borde de un clip (en las pistas) o de una parte (en la cinta de arriba de
+  la onda) sale un agarre; se arrastra con imán a las líneas de compás (con **⇧**, la parte
+  queda en múltiplos de 4 compases). Mientras se arrastra se ve dónde quedan las partes y
+  «Intro · 16 comp. · 0:44»; al soltar se vuelve a montar (un clic sin arrastrar escucha
+  desde ahí). Cada arrastre se deshace con **⌘Z** y los pasos de Ajustes siguen valiendo
+  (enseñan lo arrastrado).
+  - El borde derecho de una parte la alarga o la acorta y lo de después se desplaza (intro,
+    tema del extended y de la corta, final, la voz de A en un mashup).
+  - Entre dos partes seguidas en la canción (Voz | Tema | Final a capela del live) se mueve
+    el punto donde se pasa de una a otra: más final a capela es menos tema.
+  - El borde izquierdo de la Voz (o del Tema del extended) hace que empiece más tarde en la
+    canción, y la intro cubre lo que falta.
+  - Los compases de la intro y del final son del estilo (se copian con «Aplicar a todas»);
+    dónde empieza y acaba lo cantado, los compases a capela y el final de la corta, de cada
+    canción. Al cambiar de estilo se vuelve a lo de ese estilo.
+  - El salto de la corta, dónde entra B en un mashup y el principio o el final de una
+    versión que empieza o acaba con la canción no se arrastran: para eso están el Inicio
+    y el Fin, que siguen contados desde su borde (alargar la intro deja ver esos compases
+    de más; alargar el final mueve el Fin con él).
 - **Comparar con el original** (Versión | Original, junto al botón de escuchar): salta a la
   canción original en el mismo momento musical, y al volver, a ese punto de la versión.
 - **Arrastrar a rekordbox**: una canción ya exportada se arrastra desde la lista a

@@ -2,8 +2,12 @@
 // una fila por tipo de parte (intro, voz, tema, final) con sus partes como clips (con su
 // trozo de onda) y, si se quiere, una fila por stem con dónde suena cada uno.
 // Comparte el zoom, la vista y el cursor con la onda (wv): cambiar de vista no mueve nada.
+// Los bordes de los clips se arrastran, como al recortar un clip en FL Studio: alargan o
+// acortan esa parte (con imán a los compases; con ⇧, de 4 en 4) y se vuelve a montar al
+// soltar (PartDrag.js y viplive/partdrag.py).
 import QtQuick
 import VipLive
+import "PartDrag.js" as PD
 
 Item {
     id: lv
@@ -15,8 +19,32 @@ Item {
     signal seek(real t)
     signal stemsToggled(bool on)
 
+    // ---- bordes de las partes que se arrastran (vl.partEdges)
+    property var edges: []
+    signal dragPart(string id, int delta)
+    property var dragEdge: null              // el borde que se arrastra (o se está montando)
+    property var dragHandle: null            // por dónde se ha cogido (fila, lado, parte)
+    property int dragD: 0                    // compases que se mueve
+    property bool dragPending: false         // soltado: esperando a la versión nueva
+    readonly property real dragT: dragEdge ? PD.barT(bars, dragEdge.bar + dragD) : 0
+    function clearDrag() { dragEdge = null; dragHandle = null; dragD = 0; dragPending = false }
+    onLanesChanged: clearDrag()              // ya está la versión nueva
+    // dónde se coge cada borde: uno por fila (a la derecha o a la izquierda de su clip)
+    readonly property var grips: {
+        var out = []
+        if (!edges || !laneList.length) return out
+        for (var i = 0; i < edges.length; i++)
+            for (var j = 0; j < edges[i].handles.length; j++) {
+                var h = edges[i].handles[j]
+                var li = laneList.findIndex(l => l.key === h.lane)
+                if (li >= 0) out.push({ edge: edges[i], handle: h, lane: li })
+            }
+        return out
+    }
+
     readonly property var laneList: lanes.lanes || []
     readonly property var stemList: stems ? (lanes.stems || []) : []
+    property bool gripHot: false             // el ratón está sobre el borde de un clip
     readonly property var bars: lanes.bars || []
     readonly property real headW: compact ? 70 : 82
     readonly property real rulerH: 22
@@ -215,8 +243,23 @@ Item {
                         readonly property bool roomy: height >= 30
                         Rectangle {
                             anchors.fill: parent; radius: 6
+                            opacity: clipItem.dim
                             color: lv.rgba(clipItem.c, clipItem.hot ? 0.40 : 0.28)
                             border.color: lv.rgba(clipItem.c, 0.75); border.width: 1
+                        }
+                        // mientras se arrastra un borde: dónde queda (y el de ahora, apagado)
+                        readonly property var ghost: lv.dragEdge
+                            ? PD.span(modelData.start, modelData.start + modelData.length, lv.dragEdge, lv.dragT) : null
+                        readonly property bool shifted: !!ghost && (Math.abs(ghost[0] - modelData.start) > 1e-3
+                            || Math.abs(ghost[1] - modelData.start - modelData.length) > 1e-3)
+                        readonly property real dim: shifted ? 0.45 : 1
+                        Rectangle {
+                            visible: clipItem.shifted && clipItem.ghost[1] > clipItem.ghost[0] + 1e-3
+                            x: clipItem.shifted ? lv.xOf(clipItem.ghost[0]) - clipItem.x + 1 : 0
+                            width: clipItem.shifted ? Math.max(lv.xOf(clipItem.ghost[1]) - lv.xOf(clipItem.ghost[0]) - 2, 2) : 0
+                            height: parent.height; radius: 6
+                            color: lv.rgba(clipItem.c, 0.22)
+                            border.color: lv.rgba(clipItem.c, 1); border.width: 1.5
                         }
                         // su trozo de onda (solo lo que hay en el tramo pintado de la vista)
                         ClipWave {
@@ -229,6 +272,7 @@ Item {
                             t0: w0; t1: w1
                             version: lv.version
                             color: Qt.rgba(1, 1, 1, 0.42)
+                            opacity: clipItem.dim
                         }
                         // nombre (pegado al borde izquierdo si el clip empieza antes de la vista)
                         // el texto más largo que quepa: nombre y compases, nombre, corto
@@ -239,6 +283,7 @@ Item {
                             x: clipName.x - 3; y: clipName.y
                             width: Math.min(clipName.contentWidth, clipName.width) + 6; height: clipName.height
                             radius: 4; color: Qt.rgba(0, 0, 0, 0.38)
+                            opacity: clipItem.dim
                         }
                         Text {
                             id: clipName
@@ -252,6 +297,7 @@ Item {
                             color: "white"; style: Text.Raised; styleColor: Qt.rgba(0, 0, 0, 0.35)
                             font.pixelSize: 10; font.weight: Font.DemiBold
                             visible: room > 14
+                            opacity: clipItem.dim
                         }
                     }
                 }
@@ -389,6 +435,49 @@ Item {
             }
         }
 
+        // bordes de las partes (encima de los clips; debajo del Inicio y el Fin)
+        Repeater {
+            model: lv.grips
+            EdgeGrip {
+                required property var modelData
+                edge: modelData.edge
+                handle: modelData.handle
+                y: lv.lanesTop + modelData.lane * (lv.laneH + lv.gap)
+                height: lv.laneH
+            }
+        }
+        // mientras se arrastra (y hasta que está la versión nueva): la línea y lo que dura
+        Item {
+            id: dragMark
+            visible: !!lv.dragEdge
+            x: lv.xOf(lv.dragT)
+            height: lv.usedH
+            readonly property color c: lv.dragHandle ? (lv.laneList.find(l => l.key === lv.dragHandle.lane) || {}).color || "white" : "white"
+            Rectangle { x: -1; width: 2; height: parent.height; radius: 1; color: "white"; opacity: 0.9 }
+            Rectangle {
+                id: dragPill
+                y: 2
+                readonly property bool toRight: dragMark.x + width + 8 < tl.width
+                x: toRight ? 4 : -width - 4
+                width: dragRow.implicitWidth + 14; height: lv.rulerH - 4; radius: 6
+                color: Qt.rgba(0.08, 0.08, 0.12, 0.92)
+                border.color: Qt.rgba(1, 1, 1, 0.28)
+                Row {
+                    id: dragRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Rectangle { width: 6; height: 6; radius: 3; color: dragMark.c; anchors.verticalCenter: parent.verticalCenter }
+                    Text {
+                        text: lv.dragHandle ? PD.label(lv.dragHandle, lv.dragD, lv.dragT) : ""
+                        color: "white"; font.pixelSize: 10; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Spinner { visible: lv.dragPending; size: 10; anchors.verticalCenter: parent.verticalCenter }
+                }
+            }
+        }
+        Timer { running: lv.dragPending; interval: 45000; onTriggered: lv.clearDrag() }   // por si falla
+
         // Inicio y Fin: se arrastran (imán a los compases; con ⇧, de 4 en 4)
         TrimMark { id: startMark; which: "start"; t: dragging ? dragT : lv.trimStart }
         TrimMark { id: endMark; which: "end"; t: dragging ? dragT : lv.trimEnd }
@@ -406,7 +495,7 @@ Item {
         // etiqueta del ratón: compás y tiempo, o lo que es el clip / el stem
         Rectangle {
             id: tip
-            visible: hover.containsMouse && !hover.dragging && lv.bars.length > 1
+            visible: hover.containsMouse && !hover.dragging && lv.bars.length > 1 && !lv.dragEdge && !lv.gripHot
             readonly property string txt: hover.clip
                 ? hover.clip.label + " · " + hover.clip.bars + " comp. · " + lv.fmt(hover.clip.length)
                 : hover.block ? hover.block.stem.name + (hover.block.block.note ? " · " + hover.block.block.note : "")
@@ -539,6 +628,81 @@ Item {
             if (!dragging) return
             if (isStart) lv.wv.startAt(dragT); else lv.wv.endAt(dragT)
             dragging = false
+        }
+    }
+
+    // borde de un clip que se arrastra: alarga o acorta esa parte. Un clic sin arrastrar
+    // escucha desde ahí, como en el resto del clip.
+    component EdgeGrip: Item {
+        id: g
+        property var edge
+        property var handle
+        readonly property bool atEnd: handle.side === "end"
+        readonly property real ex: lv.xOf(edge.t)
+        readonly property bool mine: lv.dragEdge !== null && lv.dragEdge.id === edge.id
+        readonly property bool hot: ma.containsMouse || ma.pressed
+        // dentro del clip, pegado a su borde (si el clip es muy estrecho, no se coge)
+        width: 9
+        x: atEnd ? ex - width : ex
+        visible: lv.live && !lv.dragPending && ex > -10 && ex < tl.width + 10
+                 && Math.abs(lv.xOf(atEnd ? handle.t0 : handle.t1) - ex) >= 18
+        Rectangle {           // el agarre: una barrita clara, como en FL Studio
+            x: g.atEnd ? g.width - 4 : 1
+            y: 3; width: 3; height: parent.height - 6; radius: 1.5
+            color: "white"
+            opacity: g.hot ? 0.95 : 0
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+        }
+        Rectangle {           // y un corchete hacia dentro del clip
+            visible: g.hot
+            x: g.atEnd ? g.width - 9 : 1
+            y: 3; width: 8; height: 2; radius: 1; color: "white"
+        }
+        Rectangle {
+            visible: g.hot
+            x: g.atEnd ? g.width - 9 : 1
+            y: parent.height - 5; width: 8; height: 2; radius: 1; color: "white"
+        }
+        MouseArea {
+            id: ma
+            anchors.fill: parent; anchors.leftMargin: g.atEnd ? -2 : -3; anchors.rightMargin: g.atEnd ? -3 : -2
+            hoverEnabled: true
+            cursorShape: Qt.SizeHorCursor
+            property real pressX: 0
+            property real grabDx: 0
+            property bool moved: false
+            onContainsMouseChanged: lv.gripHot = containsMouse
+            onPressed: (m) => {
+                pressX = mapToItem(tl, m.x, m.y).x
+                grabDx = pressX - g.ex
+                moved = false
+            }
+            onPositionChanged: (m) => {
+                if (!pressed) return
+                var px = mapToItem(tl, m.x, m.y).x
+                if (!moved && Math.abs(px - pressX) < 3) return
+                if (!moved) { moved = true; lv.dragEdge = g.edge; lv.dragHandle = g.handle; lv.dragPending = false }
+                lv.dragD = PD.snap(g.edge, lv.bars, lv.tAt(px - grabDx), (m.modifiers & Qt.ShiftModifier) !== 0,
+                                   g.handle.value, g.atEnd ? 1 : -1)
+            }
+            onReleased: {
+                if (!moved) {
+                    lv.wv.follow = true
+                    lv.seek(Math.max(0, lv.tAt(Math.max(0, Math.min(pressX, tl.width)))))
+                    return
+                }
+                if (lv.dragD === 0) { lv.clearDrag(); return }
+                lv.dragPending = true
+                lv.dragPart(g.edge.id, lv.dragD)
+            }
+            onCanceled: if (moved) lv.clearDrag()
+        }
+        ToolTipLite {
+            // hacia dentro del clip y sin salirse de la vista
+            anchors.horizontalCenter: undefined
+            x: Math.max(-g.x + 2, Math.min(g.atEnd ? g.width - width : 0, tl.width - g.x - width - 2))
+            text: "Arrastra para alargar o acortar · ⇧: de 4 en 4"
+            show: ma.containsMouse && !ma.pressed && !lv.dragEdge
         }
     }
 }
