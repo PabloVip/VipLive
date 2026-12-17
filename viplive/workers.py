@@ -114,6 +114,24 @@ class TrackCache:
         return t
 
 
+def last_result(t: R.Track, p: R.LiveParams) -> R.Result | None:
+    """La última versión montada de esta canción, si es con estos mismos ajustes (y la
+    misma rejilla): volver a una canción o exportarla no la monta otra vez."""
+    last = getattr(t, "_last_result", None)
+    if last is not None and last[0] is t.analysis and last[1] == p:
+        return last[2]
+    return None
+
+
+def render_cached(t: R.Track, p: R.LiveParams) -> R.Result:
+    r = last_result(t, p)
+    if r is None:
+        r = R.render(t, p)
+        # solo la última (cada una ocupa lo que la canción: ~40 MB por minuto)
+        t._last_result = (t.analysis, p, r)
+    return r
+
+
 # --------------------------------------------------------------------------- hilos
 
 MIN_BARS = 16          # menos que esto no da para intro, voz, tema y final
@@ -222,7 +240,7 @@ class RenderWorker(QThread):
 
     def run(self):
         try:
-            r = R.render(self.track, self.params)
+            r = render_cached(self.track, self.params)
             self.done.emit(self.gen, r, listen(r.audio, self.wav))
         except Exception as e:
             traceback.print_exc()
@@ -258,7 +276,7 @@ class MixWorker(QThread):
                 if k and k[0] is it.analysis and k[1] == p:
                     used[it.path] = k
                     continue
-                used[it.path] = (it.analysis, p, R.render(t, p))
+                used[it.path] = (it.analysis, p, render_cached(t, p))
             ra, rb = (used[it.path][2] for it in self.items)
             mp = MP.build(ra.audio, ra.sections, ra.bar_len, rb.audio, rb.sections, rb.bar_len)
             if self.wav:
@@ -322,7 +340,7 @@ class ExportWorker(QThread):
                 t = self.cache.get(it, self.model)
                 if params is None:
                     params = resolve_params(it, t, self.preset, self.lufs)
-                out = X.export(t, params, self.opts)
+                out = X.export(t, params, self.opts, last_result(t, params))
                 self.item_done.emit(it.path, str(out))
                 ok += 1
             except Exception as e:
