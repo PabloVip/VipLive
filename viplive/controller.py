@@ -23,11 +23,14 @@ from . import arrange as R
 from . import audio as AU
 from . import covers
 from . import export as X
+from . import mixpreview as MP
 from . import waveitem
+from .watch import FolderWatcher
 from .models import DOWNLOAD_PREFIX
-from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, RenderWorker, TrackCache, band_peaks, bar_grid, fmt,
-                      resolve_params, snap_to_kick)
+from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, MixWorker, RenderWorker, TrackCache, band_peaks,
+                      bar_grid, fmt, resolve_params, snap_to_kick)
 
+READY = ("lista", "exportada")
 AUDIO_EXT = {".mp3", ".wav", ".aiff", ".aif", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
 MODEL = "htdemucs_ft"
 
@@ -58,7 +61,7 @@ SESSION = Path(os.environ.get("VIPLIVE_SESSION") or
 # --------------------------------------------------------------------------- lista
 
 class SongModel(QAbstractListModel):
-    ROLES = ["path", "title", "artist", "subtitle", "status", "progress", "cover", "outFile"]
+    ROLES = ["path", "title", "artist", "subtitle", "status", "progress", "cover", "outFile", "mix"]
 
     def __init__(self, ctl: "Controller"):
         super().__init__()
@@ -87,6 +90,12 @@ class SongModel(QAbstractListModel):
             return float(it.progress)
         if r == "cover":
             return f"image://cover/{covers.cover_id(it.path)}"
+        if r == "mix":       # 0 = es la última, 1 = la mezcla con la siguiente aún no, 2 = sí
+            items = self.ctl.items
+            if index.row() + 1 >= len(items):
+                return 0
+            return 2 if all(x.status in READY and x.analysis
+                            for x in (it, items[index.row() + 1])) else 1
         if r == "outFile":   # URL de la versión exportada, si aún existe
             return QUrl.fromLocalFile(it.out_file).toString() \
                 if it.out_file and os.path.exists(it.out_file) else ""
@@ -104,8 +113,9 @@ class SongModel(QAbstractListModel):
         return None
 
     def changed(self, row: int):
+        # la fila de antes también: su botón de mezcla depende de esta
         i = self.index(row)
-        self.dataChanged.emit(i, i)
+        self.dataChanged.emit(self.index(max(row - 1, 0)), i)
 
     def reset(self):
         self.beginResetModel()
@@ -134,8 +144,11 @@ class Controller(QObject):
     rhythmChanged = Signal()
     outputChanged = Signal()
     busyChanged = Signal()
+    watchChanged = Signal()
     toast = Signal(str)
     askOverwrite = Signal(int)
+    mixChanged = Signal()
+    mixPositionChanged = Signal()
 
     def __init__(self):
         super().__init__()
@@ -153,6 +166,8 @@ class Controller(QObject):
         self.exporter: ExportWorker | None = None
         self.pending_jobs = None
         self.pending: list[str] = []
+        self.export_wait: list = []        # exportaciones a la espera de la que está en marcha
+        self.auto: set[str] = set()        # llegadas de la carpeta vigilada, sin exportar aún
         self.tmp = tempfile.TemporaryDirectory(prefix="viplive-")
         self.preview_n = 0
         self.wave_version = 0
@@ -175,6 +190,13 @@ class Controller(QObject):
         self.xml = st.value("xml", "true") == "true"
         self.extras = st.value("extras", "false") == "true"
         self.also_ext = st.value("also_extended", "false") == "true"
+        # carpeta vigilada: lo nuevo que llegue se prepara y se exporta solo
+        self.watch_dir = str(st.value("watch_dir", "") or "")
+        self.watch_on = st.value("watch_on", "false") == "true" and bool(self.watch_dir)
+        self.watcher = FolderWatcher(self)
+        self.watcher.found.connect(self._watch_found)
+        if self.watch_on:
+            self.watcher.start(self.watch_dir, self.out_dir)
 
         self._orig_on = False          # A/B: escuchando la canción original
         self._ab_anchor = None         # (tiempo en la versión, tiempo en el original) al saltar
@@ -189,6 +211,20 @@ class Controller(QObject):
         self.player.mediaStatusChanged.connect(self._media_status)
         self.player.positionChanged.connect(lambda _: self.positionChanged.emit())
         self.player.playbackStateChanged.connect(lambda _: self.playingChanged.emit())
+        # «Escuchar la mezcla»: un reproductor aparte, para no tocar el de la canción
+        self._mix = {"state": "idle"}
+        self.mix_gen = 0
+        self.mix_n = 0
+        self.mix_worker: MixWorker | None = None
+        self._mix_env = None
+        self._mix_renders: dict = {}          # ruta -> (análisis, ajustes, Result) de la última
+        self._result_params = None            # ajustes con los que se montó self.result
+        self.mix_player = QMediaPlayer()
+        self.mix_out = QAudioOutput()
+        self.mix_player.setAudioOutput(self.mix_out)
+        self.mix_player.positionChanged.connect(lambda _: self.mixPositionChanged.emit())
+        self.mix_player.playbackStateChanged.connect(lambda _: self.mixChanged.emit())
+        self.mix_player.mediaStatusChanged.connect(self._mix_status)
         self.level_timer = QTimer(interval=33)
         self.level_timer.timeout.connect(self._tick_level)
         self.level_timer.start()
@@ -267,6 +303,8 @@ class Controller(QObject):
         st.setValue("xml", "true" if self.xml else "false")
         st.setValue("extras", "true" if self.extras else "false")
         st.setValue("also_extended", "true" if self.also_ext else "false")
+        st.setValue("watch_dir", self.watch_dir)
+        st.setValue("watch_on", "true" if self.watch_on else "false")
 
     # ------------------------------------------------------------------ propiedades
     def _cur_item(self) -> Item | None:
@@ -304,7 +342,12 @@ class Controller(QObject):
                            "De la etiqueta del archivo" if a.key_from_tags else
                            "Detectada por VipLive: puede fallar")
             d["duration"] = fmt(a.duration)
-            if a.tempo_variable:
+            if a.variable:
+                lo, hi = a.tempo_range or (a.grid.bpm, a.grid.bpm)
+                rng = f" ({lo:.0f}–{hi:.0f} BPM)" if round(hi) - round(lo) >= 1 else ""
+                d["warnings"].append(f"El tempo cambia{rng}: la rejilla sigue el ritmo real "
+                                     "compás a compás")
+            elif a.tempo_variable:
                 lo, hi = a.tempo_range or (a.grid.bpm, a.grid.bpm)
                 if round(hi) - round(lo) >= 1:
                     d["warnings"].append(
@@ -350,7 +393,10 @@ class Controller(QObject):
                 last["length"] += s.length
                 last["bars"] += s.b1 - s.b0
                 continue
-            last = {"kind": s.kind, "label": R.SECTION_NAMES[s.kind],
+            label = R.SECTION_NAMES[s.kind]
+            if s.kind == R.FULL and any(x.kind == R.LAST_HOOK for x in self.result.sections):
+                label = "Estrofa y estribillo"      # la corta: hasta el salto al último
+            last = {"kind": s.kind, "label": label,
                     "short": SECTION_SHORT[s.kind], "start": s.out_start,
                     "length": s.length, "bars": s.b1 - s.b0, "color": SECTION_COLORS[s.kind]}
             out.append(last)
@@ -526,7 +572,8 @@ class Controller(QObject):
             opts.append({"key": "rekordbox", "label": "rekordbox"})
         if a.grid.source == "manual":
             opts.append({"key": "manual", "label": "A mano"})
-        info = "Ajustada al golpe del bombo."
+        info = "Ajustada al golpe del bombo." + \
+            (" Sigue el tempo real (cambia a lo largo de la canción)." if a.variable else "")
         if a.rb_grid:
             rb, g = a.rb_grid, a.auto_grid
             if abs(rb.bpm / g.bpm - 1) < 0.01:
@@ -556,6 +603,17 @@ class Controller(QObject):
                 "lufs": self.lufs_i, "lufsOptions": [l[1] for l in LUFS],
                 "bpmName": self.bpm_name, "keyName": self.key_name, "xml": self.xml,
                 "extras": self.extras, "alsoExt": self.also_ext}
+
+    def _preset_label(self, name: str) -> str:
+        return next((l for n, l, *_ in PRESET_UI if n == name), name)
+
+    @Property("QVariantMap", notify=watchChanged)
+    def watch(self):
+        d = self.watch_dir
+        return {"on": self.watch_on, "dir": d, "dirShort": d.replace(str(Path.home()), "~"),
+                "name": Path(d).name if d else "", "style": self._preset_label(self.default_preset),
+                "fmt": FORMATS[self.fmt_i][1], "outShort": self.out_dir.replace(str(Path.home()), "~"),
+                "waiting": len(self.auto)}
 
     @Property(bool, notify=busyChanged)
     def busy(self):
@@ -595,6 +653,8 @@ class Controller(QObject):
             it.title = AU.read_tags(p).title
             self.items.append(it)
         self.model.endInsertRows()
+        if len(self.items) > len(new):
+            self.model.changed(len(self.items) - len(new) - 1)   # ya tiene siguiente
         self.countChanged.emit()
         if self.idx < 0 and select:
             self.select(len(self.items) - len(new))
@@ -614,11 +674,18 @@ class Controller(QObject):
         if not (0 <= i < len(self.items)) or self.items[i].status == "analizando":
             return
         p = self.items[i].path
+        if self._mix["state"] != "idle" and p in (self._mix.get("pathA"), self._mix.get("pathB")):
+            self.stopMix()
         self.model.beginRemoveRows(QModelIndex(), i, i)
         self.items.pop(i)
         self.model.endRemoveRows()
+        if i > 0:
+            self.model.changed(i - 1)
         if p in self.pending:
             self.pending.remove(p)
+        if p in self.auto:
+            self.auto.discard(p)
+            self.watchChanged.emit()
         self.countChanged.emit()
         if i == self.idx:
             self.idx = -1
@@ -728,6 +795,8 @@ class Controller(QObject):
         self.countChanged.emit()
         if r == self.idx:
             self._open(it)
+        if path in self.auto:
+            self._auto_export(it)
 
     @Slot()
     def retryCurrent(self):
@@ -747,6 +816,9 @@ class Controller(QObject):
             return
         it = self.items[r]
         it.status, it.message = "error", msg
+        if path in self.auto:
+            self.auto.discard(path)
+            self.watchChanged.emit()
         self.model.changed(r)
         if r == self.idx:
             self.curChanged.emit()
@@ -797,6 +869,7 @@ class Controller(QObject):
         self.default_preset = name
         if R.PRESETS.get(name, {}).get("kind", "live") == "live":
             self.last_live = name
+        self.watchChanged.emit()          # el estilo con el que se hacen las que lleguen
         if not it or not self.track:
             self.curChanged.emit()
             return
@@ -910,6 +983,7 @@ class Controller(QObject):
         if not self.track or not it or not it.params:
             return
         self.gen += 1
+        self._gen_params = (self.gen, it.path, it.analysis, it.params)
         w = RenderWorker(self.gen, self.track, it.params)
         w.done.connect(self._rendered)
         w.failed.connect(self._render_failed)
@@ -931,6 +1005,8 @@ class Controller(QObject):
             pos = int(1000 * self._s2v_with(r, pos / 1000, self._ab_hint(pos / 1000)))
             self._orig_on = False
         self.result = r
+        g = getattr(self, "_gen_params", None)
+        self._result_params = g[1:] if g and g[0] == gen else None
         self._set_wave(bands)
         self.env = _envelope(r.audio)
         self.preview_n += 1
@@ -950,10 +1026,14 @@ class Controller(QObject):
 
     def _tick_level(self):
         target = 0.0
-        if self.playing and self.env is not None:
-            i = int(self.player.position() / 50)
-            if 0 <= i < len(self.env):
-                target = float(min(self.env[i], 1.4))
+        if self.mix_player.playbackState() == QMediaPlayer.PlayingState and self._mix_env is not None:
+            env, pos = self._mix_env, self.mix_player.position()
+        else:
+            env, pos = (self.env, self.player.position()) if self.playing else (None, 0)
+        if env is not None:
+            i = int(pos / 50)
+            if 0 <= i < len(env):
+                target = float(min(env[i], 1.4))
         lv = self._level + (target - self._level) * (0.5 if target > self._level else 0.12)
         if abs(lv - self._level) > 1e-3:
             self._level = lv
@@ -961,6 +1041,9 @@ class Controller(QObject):
 
     @Slot()
     def togglePlay(self):
+        if self._mix["state"] != "idle":
+            self.toggleMix()
+            return
         if not self.result:
             return
         if self.playing:
@@ -972,6 +1055,7 @@ class Controller(QObject):
     def seek(self, t: float):
         if not self.result:
             return
+        self.stopMix()                       # se vuelve a la canción
         self._set_pos(int(max(t, 0) * 1000))
         if not self.playing:
             self.player.play()
@@ -1012,6 +1096,144 @@ class Controller(QObject):
                 t = outs[0].out_start - 2 * bar if outs[0].kind == R.BEAT_OUTRO else \
                     outs[-1].out_start + outs[-1].length - 3 * bar
                 self.seek(max(t, 0))
+
+    # ------------------------------------------------------------------ escuchar la mezcla
+    # El final de una versión y la intro de la siguiente a la vez, cuadradas a compás y
+    # frase, con el cambio de graves en la mitad (mixpreview). Suena en un reproductor
+    # aparte: al cerrarla, la canción sigue donde estaba.
+    @Property("QVariantMap", notify=mixChanged)
+    def mix(self):
+        d = dict(self._mix)
+        d["playing"] = self.mix_player.playbackState() == QMediaPlayer.PlayingState
+        return d
+
+    @Property(float, notify=mixPositionChanged)
+    def mixPosition(self):
+        return self.mix_player.position() / 1000
+
+    @staticmethod
+    def mix_info(a: A.Analysis, b: A.Analysis) -> dict:
+        """Lo que se enseña de una pareja: tempos, si casan los tonos y avisos."""
+        ba, bb = a.grid.bpm, b.grid.bpm
+        tm = MP.tempo_match(ba, bb)
+        d = {"bpm": f"{ba:.0f} → {bb:.0f} BPM", "tempoNote": MP.tempo_note(ba, bb),
+             "tempoFar": tm.far, "keyLevel": MP.key_match(a.camelot, b.camelot)}
+        d["key"] = MP.KEY_LABELS.get(d["keyLevel"], "")
+        d["keyText"] = f"{a.camelot} → {b.camelot}" if d["key"] else ""
+        st = tm.semitones
+        if tm.octave != 1:
+            tip = "Una va al doble de tempo que la otra: se cuadran contando el doble."
+        elif abs(tm.rate - 1) < 0.002:
+            tip = "Mismo tempo: suena tal cual."
+        else:
+            num = lambda v: f"{v:.1f}".replace(".", ",")
+            tip = (f"Para igualar el tempo, la 2.ª suena un {num(abs(tm.rate - 1) * 100)} % más "
+                   f"{'rápida' if tm.rate > 1 else 'lenta'}")
+            tip += (f" y su tono {'sube' if st > 0 else 'baja'} {num(abs(st))} semitonos "
+                    "(en rekordbox, con Master Tempo, no cambia)." if abs(st) >= 0.3 else ".")
+        d["bpmTip"] = tip
+        return d
+
+    @Slot(int)
+    def mixWithNext(self, row: int):
+        """Escuchar cómo pasa la canción de la fila `row` (−1: la abierta) a la siguiente."""
+        row = self.idx if row < 0 else row
+        if not (0 <= row < len(self.items) - 1):
+            if self.items:
+                self.toast.emit("Es la última de la lista: no tiene siguiente")
+            return
+        a, b = self.items[row], self.items[row + 1]
+        if not all(x.status in READY and x.analysis for x in (a, b)):
+            self.toast.emit("Espera a que estén listas las dos canciones")
+            return
+        if self._mix["state"] != "idle" and self._mix.get("row") == row and \
+                self._mix.get("pathA") == a.path and self._mix.get("pathB") == b.path:
+            self.toggleMix()
+            return
+        self.stopMix()
+        if self.playing:
+            self.player.pause()
+        name = lambda it: X.clean_stem(it.title or Path(it.path).stem)
+        self._mix = {"state": "loading", "row": row, "pathA": a.path, "pathB": b.path,
+                     "from": name(a), "to": name(b),
+                     "coverA": f"image://cover/{covers.cover_id(a.path)}",
+                     "coverB": f"image://cover/{covers.cover_id(b.path)}",
+                     **self.mix_info(a.analysis, b.analysis)}
+        self.mixChanged.emit()
+        known = {p: v for p, v in self._mix_renders.items() if p in (a.path, b.path)}
+        cur = self._cur_item()
+        if cur is not None and self.result is not None and self._result_params and \
+                self._result_params[0] == cur.path and not self._orig_on:
+            known[cur.path] = (self._result_params[1], self._result_params[2], self.result)
+        self.mix_gen += 1
+        w = MixWorker(self.mix_gen, [a, b], self.cache, MODEL, self.default_preset,
+                      LUFS[self.lufs_i][0], known)
+        w.done.connect(self._mix_done)
+        w.failed.connect(self._mix_failed)
+        self.renderers.add(w)
+        w.finished.connect(lambda w=w: self.renderers.discard(w))
+        self.mix_worker = w
+        w.start()
+
+    def _mix_done(self, gen, payload):
+        if gen != self.mix_gen or self._mix["state"] != "loading":
+            return
+        import soundfile as sf
+        mp, used = payload
+        self._mix_renders = used
+        self.mix_n += 1
+        f = Path(self.tmp.name) / f"mezcla{self.mix_n % 2}.wav"
+        self.mix_player.setSource(QUrl())
+        sf.write(f, mp.audio.T, AU.SR, subtype="PCM_16")
+        self._mix_env = _envelope(mp.audio)
+        dur = max(mp.duration, 1e-6)
+        self._mix.update(state="ready", duration=dur, inFrac=mp.overlap_start / dur,
+                         swapFrac=mp.swap / dur, outFrac=mp.overlap_end / dur, bars=mp.bars)
+        self.mix_player.setSource(QUrl.fromLocalFile(str(f)))
+        if self.playing:
+            self.player.pause()
+        self.mix_player.play()
+        self.mixChanged.emit()
+
+    def _mix_failed(self, gen, msg):
+        if gen == self.mix_gen:
+            self.stopMix()
+            self.toast.emit(f"No se pudo preparar la mezcla: {msg}")
+
+    def _mix_status(self, st):
+        if st == QMediaPlayer.EndOfMedia:
+            self.stopMix()                     # al acabar, todo como estaba
+
+    @Slot()
+    def stopMix(self):
+        if self._mix["state"] == "idle":
+            return
+        self.mix_gen += 1                      # si se estaba preparando, se descarta
+        self._mix = {"state": "idle"}
+        self._mix_env = None
+        self.mix_player.stop()
+        self.mix_player.setSource(QUrl())
+        self.mixChanged.emit()
+        self.mixPositionChanged.emit()
+
+    @Slot()
+    def toggleMix(self):
+        if self._mix["state"] != "ready":
+            return
+        if self.mix_player.playbackState() == QMediaPlayer.PlayingState:
+            self.mix_player.pause()
+        else:
+            if self.playing:
+                self.player.pause()
+            self.mix_player.play()
+
+    @Slot(float)
+    def seekMix(self, frac: float):
+        if self._mix["state"] != "ready":
+            return
+        self.mix_player.setPosition(int(np.clip(frac, 0, 1) * self._mix["duration"] * 1000))
+        if self.mix_player.playbackState() != QMediaPlayer.PlayingState:
+            self.mix_player.play()
 
     # ------------------------------------------------------------------ ritmo
     def _apply_analysis(self, a: A.Analysis):
@@ -1070,7 +1292,7 @@ class Controller(QObject):
                 return
             t_src = snap_to_kick(self.track.stems["drums"], s.src_start + (t_out - s.out_start), 0.07)
         a = self._cur_item().analysis
-        self._apply_analysis(a.with_grid(A.Grid(a.grid.bpm, t_src, "manual")))
+        self._apply_analysis(a.with_grid(A.Grid(a.grid.bpm, t_src, "manual", a.grid.var)))
         self.toast.emit(f"«1» marcado en {fmt(t_src)} de la canción original")
 
     # ------------------------------------------------------------------ salida
@@ -1079,7 +1301,9 @@ class Controller(QObject):
         d = QFileDialog.getExistingDirectory(None, "Carpeta de salida", self.out_dir)
         if d:
             self.out_dir = d
+            self.watcher.set_out_dir(d)
             self.outputChanged.emit()
+            self.watchChanged.emit()
 
     @Slot(str, "QVariant")
     def setOutput(self, key: str, value):
@@ -1102,6 +1326,7 @@ class Controller(QObject):
         elif key == "alsoExt":
             self.also_ext = bool(value)
         self.outputChanged.emit()
+        self.watchChanged.emit()
 
     @Slot()
     def revealOutput(self):
@@ -1135,15 +1360,26 @@ class Controller(QObject):
         jobs, self.pending_jobs = self.pending_jobs, None
         if not jobs or choice == 0:
             return
+        self._start_export(jobs, overwrite=choice == 1)
+
+    def _start_export(self, jobs, overwrite: bool = False):
+        """Una exportación cada vez: si ya hay una en marcha, esta espera su turno."""
+        if self.busy:
+            self.export_wait.append((jobs, overwrite))
+            return
         o = self._opts()
-        o.overwrite = choice == 1
+        o.overwrite = overwrite
         self.exporter = ExportWorker(jobs, self.cache, MODEL, o, self.default_preset,
                                      LUFS[self.lufs_i][0])
         self.exporter.item_done.connect(self._exported)
-        self.exporter.failed.connect(lambda p, m: self.toast.emit(f"Error: {m}"))
+        self.exporter.failed.connect(self._export_failed)
         self.exporter.finished_all.connect(self._export_finished)
         self.exporter.start()
         self.busyChanged.emit()
+
+    def _export_failed(self, path, msg):
+        self.auto.discard(path)
+        self.toast.emit(f"Error: {msg}")
 
     @Slot()
     def exportCurrent(self):
@@ -1163,10 +1399,21 @@ class Controller(QObject):
             self.items[r].out_file = out
             self.model.changed(r)
             self._touch()
+        if path in self.auto:
+            self.auto.discard(path)
+            self.watchChanged.emit()
 
     def _export_finished(self, n):
+        if self.exporter is not None:
+            self.exporter.wait()          # que isRunning() ya sea falso al seguir
         self.busyChanged.emit()
         self.curChanged.emit()
+        self.watchChanged.emit()
+        if self.export_wait:
+            jobs, overwrite = self.export_wait.pop(0)
+            jobs = [(it, p) for it, p in jobs if self._row(it.path) >= 0]
+            if jobs:
+                QTimer.singleShot(0, lambda: self._start_export(jobs, overwrite))
         if n:
             where = self.out_dir.replace(str(Path.home()), "~")
             self.toast.emit(f"{n} versión guardada en {where}" if n == 1 else
@@ -1177,3 +1424,57 @@ class Controller(QObject):
             if app and app.applicationState() != Qt.ApplicationActive:
                 for w in app.topLevelWindows():
                     w.alert(0)
+
+    # ------------------------------------------------------------------ carpeta vigilada
+    @Slot(bool)
+    def setWatch(self, on: bool):
+        if on and not self.watch_dir:
+            self.chooseWatchFolder()          # sin carpeta aún: se elige y se enciende
+            return
+        self.watch_on = bool(on)
+        if self.watch_on:
+            self.watcher.start(self.watch_dir, self.out_dir)
+        else:
+            self.watcher.stop()
+        self.st.setValue("watch_dir", self.watch_dir)
+        self.st.setValue("watch_on", "true" if self.watch_on else "false")
+        self.watchChanged.emit()
+
+    @Slot()
+    def chooseWatchFolder(self):
+        start = self.watch_dir or str(Path.home() / "Downloads")
+        d = QFileDialog.getExistingDirectory(None, "Carpeta que vigilar", start)
+        if d:
+            self.set_watch_dir(d)
+        else:
+            self.watchChanged.emit()          # el interruptor vuelve a como estaba
+
+    def set_watch_dir(self, d: str, on: bool = True):
+        self.watch_dir = d
+        self.setWatch(on)
+        if on:
+            self.toast.emit(f"Vigilando {Path(d).name}: las canciones nuevas se exportan solas")
+
+    def _watch_found(self, paths: list[str]):
+        """Llegan canciones nuevas a la carpeta vigilada: a la lista, con el estilo de
+        ahora, y en cuanto estén preparadas, a exportar."""
+        new = [p for p in paths if self._row(p) < 0]
+        if not new:
+            return
+        self.auto.update(new)
+        self.add_paths(new)
+        for p in new:
+            r = self._row(p)
+            if r >= 0 and self.items[r].preset is None:
+                self.items[r].preset = self.default_preset
+        self.watchChanged.emit()
+        name = Path(self.watch_dir).name
+        self.toast.emit(f"Nueva en {name}: {Path(new[0]).stem}" if len(new) == 1 else
+                        f"{len(new)} canciones nuevas en {name}")
+
+    def _auto_export(self, it: Item):
+        if it.status == "lista":
+            self._start_export([(it, it.params)])
+        else:
+            self.auto.discard(it.path)
+            self.watchChanged.emit()

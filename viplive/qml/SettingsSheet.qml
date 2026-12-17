@@ -13,6 +13,7 @@ Glass {
     readonly property bool beat: ext || short               // intro y final con ritmo (no live)
     readonly property var rh: vl.rhythm
     readonly property var out: vl.output
+    readonly property var w: vl.watch
     radius: 28
     tint: 0.10
 
@@ -325,6 +326,38 @@ Glass {
                     icon: "folder"; text: "Abrir la carpeta de salida"
                     size: 32; fontSize: 12
                     onClicked: vl.revealOutput()
+                }
+            }
+
+            Group { text: "Carpeta vigilada" }
+            Card {
+                SettingRow {
+                    label: "Exportar solas las nuevas"
+                    hint: "Lo que llegue a la carpeta se prepara y se exporta sin tocar nada"
+                    Toggle {
+                        id: watchToggle
+                        checked: !!sheet.w.on
+                        onToggled: (on) => {
+                            vl.setWatch(on)
+                            watchToggle.checked = Qt.binding(() => !!sheet.w.on)   // por si se cancela
+                        }
+                    }
+                }
+                SettingRow {
+                    label: "Carpeta"
+                    hint: sheet.w.dir ? sheet.w.dirShort : "Ninguna"
+                    GlassButton {
+                        text: sheet.w.dir ? "Cambiar" : "Elegir…"
+                        icon: "folder"; size: 30; fontSize: 12; iconSize: 14
+                        onClicked: vl.chooseWatchFolder()
+                    }
+                }
+                Text {
+                    visible: !!sheet.w.on
+                    Layout.fillWidth: true
+                    text: "Con el estilo «" + sheet.w.style + "», en " + sheet.w.fmt + ", a " + sheet.w.outShort
+                          + ". Lo que ya estaba en la carpeta no se toca."
+                    color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 11; wrapMode: Text.WordWrap
                 }
             }
         }

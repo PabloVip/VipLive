@@ -69,11 +69,14 @@ def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = No
            bpm=a.grid.bpm, key=a.key)
     if o.write_xml:
         lag = measure_lag(r.audio, str(out))
+        # tempo variable: una marca de tempo por compás (o por cambio) para que la
+        # rejilla de rekordbox siga a la de la versión
+        tempos = rekordbox.tempo_marks(r.bar_times, lag) if r.variable and r.bar_times else None
         rekordbox.write_xml(
             str(Path(o.out_dir) / XML_NAME), str(out),
             title=(t.title or Path(t.path).stem) + sfx, artist=t.artist, bpm=a.grid.bpm,
             first_downbeat=lag, cues=[(k, n, s + lag) for k, n, s in r.cues],
-            total_time=r.audio.shape[1] / SR, key=a.key)
+            total_time=r.audio.shape[1] / SR, key=a.key, tempos=tempos)
     if o.extras:
         export_extras(t, p, o)
     if o.also_extended and getattr(p, "kind", "live") == "live":
@@ -111,8 +114,9 @@ def export_extras(t: Track, p: LiveParams, o: ExportOptions) -> list[Path]:
         encode(x, out, source=t.path, title=title, bpm=a.grid.bpm, key=a.key)
         if o.write_xml:
             lag = measure_lag(x, str(out))
+            tempos = rekordbox.tempo_marks(a.bar_times, lag) if a.variable else None
             rekordbox.write_xml(str(Path(o.out_dir) / XML_NAME), str(out), title=title,
                                 artist=t.artist, bpm=a.grid.bpm, first_downbeat=first + lag,
-                                cues=[], total_time=x.shape[1] / SR, key=a.key)
+                                cues=[], total_time=x.shape[1] / SR, key=a.key, tempos=tempos)
         done.append(out)
     return done

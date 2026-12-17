@@ -28,6 +28,7 @@ ApplicationWindow {
         function onToast(msg) { win.toast(msg) }
         function onAskOverwrite(n) { overwrite.count = n; overwrite.shown = true }
     }
+    readonly property var watch: vl.watch
 
     Shortcut { sequence: "Space"; enabled: !overwrite.shown; onActivated: vl.togglePlay() }
     Shortcut { sequence: "G"; onActivated: vl.markOne() }
@@ -50,7 +51,8 @@ ApplicationWindow {
     Shortcut { sequences: ["+", "=", StandardKey.ZoomIn]; enabled: wave.visible; onActivated: wave.zoomIn() }
     Shortcut { sequences: ["-", StandardKey.ZoomOut]; enabled: wave.visible; onActivated: wave.zoomOut() }
     Shortcut { sequences: ["0", "Ctrl+0"]; enabled: wave.visible; onActivated: wave.fit() }
-    Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false } }
+    Shortcut { sequence: "M"; enabled: vl.count > 1; onActivated: vl.mix.state === "idle" ? vl.mixWithNext(-1) : vl.stopMix() }
+    Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false; vl.stopMix() } }
 
     Backdrop {
         id: backdrop
@@ -98,16 +100,61 @@ ApplicationWindow {
             id: rowMenu
             property int row: -1
             property bool hasOut: false
-            actions: (hasOut ? [{key: "out", label: "Mostrar la versión exportada"}] : [])
+            property bool hasNext: false
+            width: 270
+            actions: (hasNext ? [{key: "mix", label: "Escuchar la mezcla con la siguiente"}] : [])
+                     .concat(hasOut ? [{key: "out", label: "Mostrar la versión exportada"}] : [])
                      .concat([{key: "finder", label: "Mostrar el original en el Finder"},
                               {key: "remove", label: "Quitar de la lista", danger: true}])
-            onChosen: (k) => k === "out" ? vl.revealExported(row)
+            onChosen: (k) => k === "mix" ? vl.mixWithNext(row)
+                           : k === "out" ? vl.revealExported(row)
                            : k === "finder" ? vl.revealSong(row) : vl.removeAt(row)
+        }
+
+        // carpeta vigilada: lo nuevo que llegue se prepara y se exporta solo
+        Rectangle {
+            id: watchPill
+            visible: win.watch.on
+            anchors.top: sideHead.bottom; anchors.topMargin: 12
+            x: 18
+            width: Math.min(watchRow.implicitWidth + 24, parent.width - 36)
+            height: 28; radius: 14
+            color: Qt.rgba(1, 1, 1, watchMa.containsMouse ? 0.16 : 0.09)
+            border.color: Qt.rgba(1, 1, 1, 0.14)
+            Behavior on color { ColorAnimation { duration: 140 } }
+            Row {
+                id: watchRow
+                x: 12; anchors.verticalCenter: parent.verticalCenter
+                spacing: 7
+                Rectangle {
+                    id: watchDot
+                    width: 7; height: 7; radius: 3.5
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#7ee2a8"
+                    SequentialAnimation on opacity {
+                        running: watchPill.visible; loops: Animation.Infinite
+                        NumberAnimation { to: 0.35; duration: 1100; easing.type: Easing.InOutSine }
+                        NumberAnimation { to: 1.0; duration: 1100; easing.type: Easing.InOutSine }
+                    }
+                }
+                Text {
+                    width: Math.min(implicitWidth, win.side - 36 - 24 - 14)
+                    elide: Text.ElideRight
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Vigilando " + win.watch.name + (win.watch.waiting > 0 ? " · " + win.watch.waiting + " en curso" : "")
+                    color: Qt.rgba(1, 1, 1, 0.85); font.pixelSize: 12; font.weight: Font.DemiBold
+                }
+            }
+            MouseArea { id: watchMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: sheet.open = true }
+            ToolTipLite {
+                text: "Lo nuevo de " + win.watch.dirShort + " se exporta solo (" + win.watch.style + ", " + win.watch.fmt + ")"
+                show: watchMa.containsMouse
+            }
         }
 
         ListView {
             id: list
-            anchors.top: sideHead.bottom; anchors.topMargin: 12
+            anchors.top: watchPill.visible ? watchPill.bottom : sideHead.bottom; anchors.topMargin: watchPill.visible ? 8 : 12
             anchors.left: parent.left; anchors.right: parent.right
             anchors.bottom: exportAll.visible ? exportAll.top : parent.bottom
             anchors.leftMargin: 10; anchors.rightMargin: 10; anchors.bottomMargin: 10
@@ -126,8 +173,11 @@ ApplicationWindow {
                 required property real progress
                 required property string cover
                 required property string outFile
+                required property int mix
                 readonly property bool sel: index === vl.currentIndex
                 width: list.width; height: 60
+                // el botón de mezcla asoma sobre la fila siguiente: esta va delante
+                z: rowMa.containsMouse || joinMa.containsMouse ? 2 : 1
 
                 Rectangle {
                     anchors.fill: parent; radius: 14
@@ -208,8 +258,43 @@ ApplicationWindow {
                         if (ev.button === Qt.RightButton) {
                             rowMenu.row = row.index
                             rowMenu.hasOut = row.outFile !== ""
+                            rowMenu.hasNext = row.mix > 0
                             rowMenu.showAt(row, ev.x, ev.y)
                         } else vl.select(row.index)
+                    }
+                }
+                // «Mezcla»: entre esta canción y la siguiente, al pasar el ratón
+                Rectangle {
+                    id: joinPill
+                    readonly property bool ok: row.mix === 2
+                    readonly property bool active: vl.mix.state !== "idle" && vl.mix.row === row.index
+                    visible: row.mix > 0 && (rowMa.containsMouse || joinMa.containsMouse || active)
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: parent.height - height / 2 + list.spacing / 2
+                    height: 20; radius: 10
+                    width: joinRow.implicitWidth + 18
+                    color: active ? "#8b5cf6" : Qt.rgba(0.17, 0.16, 0.23, joinMa.containsMouse && ok ? 1 : 0.94)
+                    border.color: Qt.rgba(1, 1, 1, joinMa.containsMouse && ok ? 0.4 : 0.2)
+                    Row {
+                        id: joinRow
+                        anchors.centerIn: parent
+                        spacing: 5
+                        opacity: joinPill.ok ? 1 : 0.5
+                        Icon { name: joinPill.active && vl.mix.playing ? "pause" : "mix"; size: 12; anchors.verticalCenter: parent.verticalCenter }
+                        Text { text: "Mezcla"; color: "white"; font.pixelSize: 10; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                    }
+                    MouseArea {
+                        id: joinMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: joinPill.ok ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: if (joinPill.ok) vl.mixWithNext(row.index)
+                    }
+                    ToolTipLite {
+                        text: !joinPill.ok ? "Espera a que estén listas las dos"
+                            : joinPill.active ? "Pausa / sigue (espacio)"
+                            : "Escuchar cómo pasa a la siguiente (M)"
+                        show: joinMa.containsMouse
                     }
                 }
             }
@@ -221,7 +306,7 @@ ApplicationWindow {
             spacing: 6
             width: parent.width - 60
             Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: "Aún no hay canciones"; color: Qt.rgba(1, 1, 1, 0.75); font.pixelSize: 14; font.weight: Font.DemiBold }
-            Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: "Arrástralas a la ventana"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 12 }
+            Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; text: win.watch.on ? "Las nuevas de " + win.watch.name + " aparecerán aquí" : "Arrástralas a la ventana"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 12 }
         }
 
         GlassButton {
@@ -251,10 +336,11 @@ ApplicationWindow {
         id: empty
         backdrop: backdrop
         visible: !win.hasSong
-        width: 460; height: 300
+        width: 460; height: emptyCol.implicitHeight + 80
         anchors.centerIn: mainArea
         radius: 32
         Column {
+            id: emptyCol
             anchors.centerIn: parent
             spacing: 14
             Rectangle {
@@ -275,6 +361,14 @@ ApplicationWindow {
                 accent: true; size: 40; fontSize: 14
                 icon: "plus"; text: "Elegir canciones…"
                 onClicked: vl.openFiles()
+            }
+            GlassButton {
+                visible: !win.watch.on
+                anchors.horizontalCenter: parent.horizontalCenter
+                size: 32; fontSize: 12; iconSize: 15
+                icon: "eye"; text: "Vigilar una carpeta…"
+                tip: "Lo que llegue a la carpeta se prepara y se exporta solo"
+                onClicked: vl.setWatch(true)
             }
         }
     }
@@ -564,6 +658,149 @@ ApplicationWindow {
                 onActivated: (i) => vl.setOriginal(i === 1)
                 HoverHandler { id: abHover }
                 ToolTipLite { text: "Compara con la canción original en el mismo punto (O)"; show: abHover.hovered }
+            }
+        }
+
+        // escuchar la mezcla con la siguiente: tapa los controles mientras suena
+        Glass {
+            id: mixBar
+            readonly property var m: vl.mix
+            readonly property bool shown: m.state !== "idle"
+            readonly property bool ready: m.state === "ready"
+            backdrop: backdrop
+            z: 5
+            anchors.left: parent.left; anchors.right: parent.right
+            anchors.leftMargin: 10; anchors.rightMargin: 10
+            height: 72
+            y: shown ? parent.height - height - 10 : parent.height + 20
+            Behavior on y { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
+            visible: shown || y < parent.height
+            radius: 22; tint: 0.13
+            clip: false
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 14; anchors.rightMargin: 12
+                spacing: 14
+                Item {
+                    Layout.preferredWidth: 46; Layout.preferredHeight: 46
+                    Spinner { anchors.centerIn: parent; size: 22; visible: !mixBar.ready }
+                    GlassButton {
+                        anchors.centerIn: parent
+                        visible: mixBar.ready
+                        primary: true
+                        size: 46; iconSize: 19
+                        icon: mixBar.m.playing ? "pause" : "play"
+                        tip: "Espacio"
+                        onClicked: vl.toggleMix()
+                    }
+                }
+                Item {
+                    Layout.preferredWidth: 58; Layout.preferredHeight: 40
+                    RoundImage { x: 0; y: 0; width: 38; height: 38; radius: 8; source: mixBar.m.coverA || ""; sourceSize: Qt.size(76, 76) }
+                    RoundImage { x: 20; y: 2; width: 38; height: 38; radius: 8; source: mixBar.m.coverB || ""; sourceSize: Qt.size(76, 76) }
+                }
+                Column {
+                    Layout.fillWidth: true
+                    spacing: 5
+                    Text {
+                        width: parent.width
+                        text: (mixBar.m.from || "") + "  →  " + (mixBar.m.to || "")
+                        color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold
+                        elide: Text.ElideMiddle
+                    }
+                    Row {
+                        width: parent.width
+                        clip: true
+                        spacing: 10
+                        Text {
+                            visible: !mixBar.ready
+                            text: "Preparando la mezcla…"
+                            color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 11
+                        }
+                        Text {
+                            id: bpmTxt
+                            visible: mixBar.ready
+                            text: mixBar.m.bpm || ""
+                            color: Qt.rgba(1, 1, 1, 0.7); font.pixelSize: 11
+                            HoverHandler { id: bpmHover }
+                            ToolTipLite { text: mixBar.m.bpmTip || ""; show: bpmHover.hovered && text !== "" }
+                        }
+                        Row {
+                            visible: mixBar.ready && !!mixBar.m.key
+                            spacing: 5
+                            Rectangle {
+                                width: 7; height: 7; radius: 3.5
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: mixBar.m.keyLevel === "clash" ? "#ff8a6a" : "#7ee2a8"
+                            }
+                            Text {
+                                text: (mixBar.m.key || "") + "  " + (mixBar.m.keyText || "")
+                                color: mixBar.m.keyLevel === "clash" ? "#ffb59e" : Qt.rgba(1, 1, 1, 0.7)
+                                font.pixelSize: 11
+                            }
+                        }
+                        Row {
+                            visible: mixBar.ready && !!mixBar.m.tempoNote
+                            spacing: 5
+                            Icon { name: "warn"; size: 12; color: "#ffb340"; anchors.verticalCenter: parent.verticalCenter }
+                            Text { text: mixBar.m.tempoNote || ""; color: "#ffd08a"; font.pixelSize: 11 }
+                        }
+                    }
+                }
+                // la mezcla: A arriba, B abajo; la raya naranja es el cambio de graves
+                Item {
+                    id: mixLine
+                    Layout.preferredWidth: Math.min(230, mixBar.width * 0.24)
+                    Layout.preferredHeight: 34
+                    opacity: mixBar.ready ? 1 : 0.3
+                    readonly property real dur: Math.max(mixBar.m.duration || 1, 0.001)
+                    Rectangle {
+                        y: 7; height: 7; radius: 3.5
+                        width: parent.width * (mixBar.m.outFrac || 0.75)
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, 0.75) }
+                            GradientStop { position: Math.min((mixBar.m.swapFrac || 0.5) / Math.max(mixBar.m.outFrac || 0.75, 0.01), 1); color: Qt.rgba(1, 1, 1, 0.75) }
+                            GradientStop { position: 1.0; color: Qt.rgba(1, 1, 1, 0.08) }
+                        }
+                    }
+                    Rectangle {
+                        x: parent.width * (mixBar.m.inFrac || 0.25)
+                        y: 20; height: 7; radius: 3.5
+                        width: parent.width - x
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0.0; color: Qt.rgba(0.55, 0.36, 0.96, 0.25) }
+                            GradientStop { position: Math.min(((mixBar.m.swapFrac || 0.5) - (mixBar.m.inFrac || 0.25)) / Math.max(1 - (mixBar.m.inFrac || 0.25), 0.01), 1); color: "#a78bfa" }
+                            GradientStop { position: 1.0; color: "#a78bfa" }
+                        }
+                    }
+                    Rectangle {
+                        x: parent.width * (mixBar.m.swapFrac || 0.5) - 1
+                        y: 3; width: 2; height: 28; radius: 1
+                        color: "#f5a524"
+                    }
+                    Rectangle {
+                        visible: mixBar.ready
+                        x: Math.min(vl.mixPosition / mixLine.dur, 1) * (parent.width - 2)
+                        y: 0; width: 2; height: parent.height; radius: 1
+                        color: "white"
+                    }
+                    MouseArea {
+                        id: lineMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: mixBar.ready ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: (ev) => vl.seekMix(ev.x / width)
+                    }
+                    ToolTipLite { text: "Arriba la canción, abajo la siguiente. Naranja: cambio de graves"; show: lineMa.containsMouse }
+                }
+                GlassButton {
+                    icon: "close"; size: 30; iconSize: 13
+                    tip: "Cerrar (Esc)"
+                    onClicked: vl.stopMix()
+                }
             }
         }
     }

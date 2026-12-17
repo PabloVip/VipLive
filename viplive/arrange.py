@@ -155,8 +155,26 @@ class Result:
     audio: np.ndarray
     sections: list[Section]
     cues: list[tuple[str, str, float]]     # (tipo, nombre, segundos en la versión)
-    bar_len: float
+    bar_len: float                         # con tempo variable, la duración media
     warnings: list[str]
+    bar_times: list[float] = field(default_factory=list)   # compases de la versión (s),
+                                                            # con el final de la última parte
+    variable: bool = False                 # tempo variable: los compases no duran lo mismo
+
+
+def output_bars(bar_times, secs: list[Section], end: bool = False) -> np.ndarray:
+    """Inicios de compás (s) en la versión: cada compás del original llevado a donde
+    suena. Con end, también el final de la última parte (para saber cuánto dura el
+    último compás)."""
+    bars = np.asarray(bar_times, float)
+    out = []
+    for s in secs:
+        b = bars[max(s.b0, 0):max(min(s.b1, len(bars)), 0)]
+        t = s.out_start + (b - s.src_start)
+        out.append(t[(t >= s.out_start - 1e-3) & (t < s.out_start + s.length - 1e-3)])
+    if end and secs:
+        out.append(np.array([secs[-1].out_start + secs[-1].length]))
+    return np.concatenate(out) if out else np.zeros(0)
 
 
 # --------------------------------------------------------------------------- estructura
@@ -654,13 +672,21 @@ def intro_drum_layer(t: Track, secs: list[Section], p: LiveParams) -> np.ndarray
     lay = np.zeros((2, total), np.float32)
     c, f = int(0.012 * SR), 256
     drums = t.stems["drums"]
-    for k in range(first, n_all, loop):
-        n = min(loop, n_all - k)
-        s0, s1 = a.bar_times[full.b0], a.bar_times[full.b0 + n]     # el arranque del tema
+    if a.variable:
+        # Con tempo variable los compases de la intro y los del arranque del tema no duran
+        # lo mismo: en bucles de varios compases la batería se iría descuadrando. Se pone
+        # compás a compás, cada uno en su línea (y como mucho tan largo como el de la intro).
+        chunks = [(k, 1, full.b0 + (k - first) % loop) for k in range(first, n_all)]
+    else:
+        chunks = [(k, min(loop, n_all - k), full.b0) for k in range(first, n_all, loop)]
+    for k, n, sb in chunks:
+        s0, s1 = a.bar_times[sb], a.bar_times[sb + n]                # el arranque del tema
         o0 = int(round(o_bar[k] * SR))
         pre = min(f, o0 - c) if o0 - c > 0 else 0
         a0 = int(round(s0 * SR)) - (c if o0 > 0 else 0) - pre
         a1 = int(round(s1 * SR)) - c
+        if a.variable:
+            a1 = min(a1, int(round(s0 * SR)) + int(round(o_bar[k + n] * SR)) - o0 - c)
         seg = _extract(drums, a0, a1)
         if pre:
             seg[:, :pre] *= np.linspace(0, 1, pre, dtype=np.float32)
@@ -748,6 +774,17 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
     bar_len = a.grid.bar
     if not secs:
         return Result(np.zeros((2, SR), np.float32), [], [], bar_len, ["No hay nada que montar."])
+    var = a.variable
+    obars = output_bars(a.bar_times, secs, end=True)
+
+    def bars_before(o: int, n: float = 1) -> int:
+        """Muestras de los n compases de la versión que acaban en la muestra o (con tempo
+        variable cada compás dura lo suyo; si no, n × bar_len como siempre)."""
+        if not var:
+            return int(round(n * bar_len * SR))
+        i = int(np.argmin(np.abs(obars - o / SR)))
+        j = max(i - int(np.ceil(n)), 0)
+        return int(round((obars[i] - obars[j]) * SR)) if i > j else int(round(n * bar_len * SR))
 
     total = int(round(sum(s.length for s in secs) * SR))
     tail_n = int((10 * beat + 0.5) * SR)
@@ -892,7 +929,8 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
                              a0, int(round(s.src_end * SR)))
                 v = v * np.float32(gains[s.kind])
                 rv = fx.reverb(v, p.vocal_space, tail_s=2.0)
-                ec = fx.tempo_echo(v, beat, p.vocal_space, tail_s=2.0)
+                ec = fx.tempo_echo(v, a.bar_len_at(s.b0) / 4 if var else beat, p.vocal_space,
+                                   tail_s=2.0)
                 wet = np.zeros((2, v.shape[1] + 2 * SR), np.float32)
                 wet[:, :min(rv.shape[1], wet.shape[1])] += rv[:, :wet.shape[1]]
                 wet[:, :min(ec.shape[1], wet.shape[1])] += 0.8 * ec[:, :wet.shape[1]]
@@ -913,17 +951,24 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
     c = int(0.012 * SR)
     if drop_t and drop_t > 0:
         d = int(round(drop_t * SR))          # línea de compás donde entra el tema
-        nb = min(int(round(max(p.build_bars, 1) * bar_len * SR)), d)
+        nb = min(bars_before(d, max(p.build_bars, 1)), d)
+        bd = nb / SR / (4 * max(p.build_bars, 1)) if var else beat     # pulso de la preparación
+        b = int(round(bd * SR))
         full = next(s for s in secs if s.kind == FULL)
         if p.build == "roll":
             # la caja se busca en el primer tramo del tema con la batería a pleno
             fs = int(round(full.src_start * SR))
             bl_n = int(round(bar_len * SR))
             dr = t.stems["drums"]
+            if var:
+                bt = a.bar_times
+                sb = lambda k: int(round(bt[min(full.b0 + k, len(bt) - 1)] * SR))
+            else:
+                sb = lambda k: fs + k * bl_n
             k0 = max(range(8), key=lambda k: np.sqrt(np.mean(
-                _extract(dr, fs + k * bl_n, fs + (k + 1) * bl_n) ** 2)))
-            src = _extract(dr, fs + k0 * bl_n, fs + (k0 + 2) * bl_n)
-            roll = fx.drum_roll(src, beat, nb)
+                _extract(dr, sb(k), sb(k + 1)) ** 2)))
+            src = _extract(dr, sb(k0), sb(k0 + 2))
+            roll = fx.drum_roll(src, bd, nb)
             # nivel: al final, algo por debajo de lo que suena antes de entrar el tema
             ref = np.sqrt(np.mean(out[:, d - nb:d] ** 2)) + 1e-6
             top = np.sqrt(np.mean(roll[:, -nb // 4:] ** 2)) + 1e-9
@@ -949,7 +994,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
             sp = next((x for x in spans if x[0] <= probe < x[0] + x[1] and x[3].kind == ACAPELLA), None)
             if sp:
                 spos, sn, sa0, ss = sp
-                r0 = max(d - int(round(bar_len * SR)), spos)
+                r0 = max(d - bars_before(d), spos)
                 re = spos + sn - f                     # antes del fundido con el tema
                 v = t.clean_vocals() if p.clean_vocals else t.stems["vocals"]
                 gv = np.float32(gains[ACAPELLA])
@@ -960,7 +1005,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
                     cands = [r0 + k * b for k in range(2) if r0 + k * b + b <= spos + sn]
                     best = max(cands or [r0], key=lambda o: np.sum(_extract(v, src_at(o), src_at(o) + b) ** 2))
                     chunk = _extract(v, src_at(best), src_at(best) + b) * gv
-                    st = fx.stutter(chunk, beat, d - r0)
+                    st = fx.stutter(chunk, bd, d - r0)
                     st[:, -64:] *= np.linspace(1, 0, 64)
                     out[:, r0:d] += st
         if p.gap:
@@ -985,6 +1030,9 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
 
     # Final.
     last = secs[-1]
+    if var:                                 # el pulso del último compás
+        beat = bars_before(end) / SR / 4
+    b = int(round(beat * SR))
     if last.kind == OUTRO:
         k = fx.echo_source(out[:, max(end - 8 * b, 0):end], beat)
         if p.ending == "echo":
@@ -996,7 +1044,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
             out[:, o:o + m] += tail[:, :m]
             stop = o + min(m, int(8 * beat * SR))
         elif p.ending == "reverb":
-            src = out[:, max(end - int(bar_len * SR), 0):end]
+            src = out[:, max(end - bars_before(end), 0):end]
             wet = fx.reverb(src, 0.8, tail_s=4.0)
             o = end - src.shape[1]
             m = min(wet.shape[1], out.shape[1] - o)
@@ -1051,7 +1099,8 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
             out = normalize_lufs(out, p.lufs)
         out = true_peak_limit(out, -1.0)
 
-    return Result(out, secs, make_cues(t, secs), bar_len, warn)
+    return Result(out, secs, make_cues(t, secs), bar_len, warn,
+                  [float(x) for x in obars], var)
 
 
 def make_cues(t: Track, secs: list[Section]) -> list[tuple[str, str, float]]:
