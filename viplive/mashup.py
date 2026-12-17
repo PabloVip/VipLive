@@ -275,7 +275,9 @@ def plan(ta: R.Track, tb: R.Track, p: MashParams) -> Plan:
         kp = KeyPlan(int(p.shift), shift_camelot(a.camelot, int(p.shift)),
                      MP.key_match(shift_camelot(a.camelot, int(p.shift)), b.camelot))
     if tp.far:
-        warn.append(f"Tempos muy distintos: la voz cambia un {tp.diff * 100:.0f} % de "
+        # con «el tempo de la voz» lo que se estira es la base, no la voz
+        who = "la base" if p.tempo == "a" else "la voz"
+        warn.append(f"Tempos muy distintos: {who} cambia un {tp.diff * 100:.0f} % de "
                     "velocidad y puede sonar rara")
     if kp.level == "clash":
         warn.append("Los tonos no casan ni moviendo la voz 3 semitonos: puede chocar")
@@ -548,7 +550,7 @@ def render(ta: R.Track, tb: R.Track, p: MashParams, master: bool = True,
         fo = min(int(0.05 * SR), stop)
         out = out[:, :stop]
         out[:, stop - fo:] *= np.linspace(1, 0, fo, dtype=np.float32)
-    fi = min(F, out.shape[1])
+    fi = min(R.FADE_IN, out.shape[1])          # corto: no se come el ataque del 1.er golpe
     out[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
     out = np.nan_to_num(out).astype(np.float32)
     if master:

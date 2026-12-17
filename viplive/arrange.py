@@ -245,7 +245,8 @@ def tempo_warnings(a: Analysis, p: LiveParams) -> list[str]:
     out = []
     tb, rate = p.target_bpm, tempo_rate(a, p)
     if tb and rate == 1.0 and min(abs(tb / (a.grid.bpm * k) - 1) for k in (0.5, 1, 2)) > 1e-6:
-        out.append(f"{tb:g} BPM queda muy lejos de su tempo ({a.grid.bpm:.0f}): se deja como está")
+        bpm = f"{tb:.2f}".rstrip("0").rstrip(".").replace(".", ",")     # 112,64 (con coma)
+        out.append(f"{bpm} BPM queda muy lejos de su tempo ({a.grid.bpm:.0f}): se deja como está")
     elif abs(rate - 1) > WARN_TEMPO:
         out.append(f"Un {abs(rate - 1) * 100:.0f} % más {'rápida' if rate > 1 else 'lenta'}: "
                    "puede sonar artificial")
@@ -334,6 +335,26 @@ def _drum_levels(t: Track) -> tuple[list[float], float]:
     return lev, float(np.percentile(lev, 90))
 
 
+def _own_intro(t: Track, kind: str, b0: int, b1: int, stems: tuple[str, ...]
+               ) -> list[Section]:
+    """La intro del original (compases b0..b1). Si su primer compás casi no suena (el
+    compás 0 suele empezar antes que el archivo, o el archivo empieza con un silencio),
+    en su lugar va el que está 4 compases después (el mismo sitio de la frase): si no,
+    la versión empezaría con uno o dos segundos de silencio."""
+    if b1 - b0 > 4 and _mostly_silent(t, stems, b0):
+        return [Section(kind, b0 + 4, b0 + 5, stems, note="intro original"),
+                Section(kind, b0 + 1, b1, stems, note="intro original")]
+    return [Section(kind, b0, b1, stems, note="intro original")]
+
+
+def _mostly_silent(t: Track, stems: tuple[str, ...], b: int) -> bool:
+    """¿Más de medio compás b sin sonar desde su inicio?"""
+    a = t.analysis
+    x = _source(t, stems, False, int(round(a.bar_times[b] * SR)),
+                int(round(a.bar_times[b + 1] * SR)))
+    return _silent_head(x) >= x.shape[1] // 2
+
+
 def _beat_intro(t: Track, sb: int, eb: int, m: int) -> list[Section]:
     """m compases de intro con ritmo antes del compás sb: la intro original si ya la tiene
     con batería; si no, 1 compás de batería sola y el instrumental del tema en bucle."""
@@ -344,7 +365,7 @@ def _beat_intro(t: Track, sb: int, eb: int, m: int) -> list[Section]:
     # Si el original ya tiene esos compases con ritmo antes de la voz (p. ej. ya es una
     # versión extended), se deja su intro tal cual: suena más natural que un bucle.
     if sb >= m and all(lev[i] > ref - 8 for i in range(sb - m, sb)):
-        return [Section(BEAT_INTRO, sb - m, sb, ("mix",), note="intro original")]
+        return _own_intro(t, BEAT_INTRO, sb - m, sb, ("mix",))
     bb = beat_bar(t, sb, eb)
     loop = max(1, min(4, nb - bb))
     # 1.er compás: la batería sola; después, el instrumental del tema en bucle
@@ -372,10 +393,23 @@ def _beat_outro(t: Track, start: int, eb: int, n_out: int) -> list[Section]:
     if follow:
         secs.append(Section(BEAT_OUTRO, eb, eb + follow, INSTRUMENTAL, note="sigue el tema"))
     loop = max(1, min(4, eb - start))
+    # El bucle: los últimos compases antes de eb con la batería a su nivel. Al acabar la
+    # voz muchos temas ya se están apagando (o acaban a capela): un bucle de ahí deja el
+    # final instrumental con huecos o en silencio. Se busca hacia atrás de 4 en 4 (en la
+    # misma frase) y, si no hay ninguno con ritmo, se queda el de siempre. También el
+    # último pulso: el final de una frase a veces es un parón, y en bucle se oiría un
+    # hueco cada vez.
+    bt = t.analysis.bar_times
+
+    def steady(k: int) -> bool:
+        q = (bt[k] - bt[k - 1]) / 4
+        return all(lev[i] > ref - 10 for i in range(k - loop, k)) and \
+            level_db(t.stems["drums"], bt[k] - q, bt[k]) > ref - 10
+    e = next((k for k in range(eb, start + loop - 1, -4) if steady(k)), eb)
     done = follow
     while done < n_out:
         n = min(loop, n_out - done)
-        secs.append(Section(BEAT_OUTRO, eb - loop, eb - loop + n, INSTRUMENTAL,
+        secs.append(Section(BEAT_OUTRO, e - loop, e - loop + n, INSTRUMENTAL,
                             note="ritmo en bucle"))
         done += n
     return secs
@@ -638,13 +672,17 @@ def make_sections(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
         own = sb >= m and level_db(t.stems["other"], a.bar_times[sb - m], a.bar_times[sb]) > \
             level_db(t.stems["other"], a.bar_times[sb], a.bar_times[min(sb + m, eb)]) - 12
         if own:
-            secs.append(Section(INTRO, sb - m, sb, ("other",), note="intro original"))
+            secs += _own_intro(t, INTRO, sb - m, sb, ("other",))
         else:
             loop = max(1, min(m, max(drop - sb, 4), 8, nb - sb))
+            # si la voz entra ya en el compás 0 (que suele empezar antes que el archivo) y
+            # ahí no suena la melodía, el bucle sale de 4 compases después (misma frase):
+            # si no, la versión empezaría en silencio
+            ls = sb + 4 if sb + 4 + loop <= nb and _mostly_silent(t, ("other",), sb) else sb
             done = 0
             while done < m:
                 n = min(loop, m - done)
-                secs.append(Section(INTRO, sb, sb + n, ("other",), note="melodía en bucle"))
+                secs.append(Section(INTRO, ls, ls + n, ("other",), note="melodía en bucle"))
                 done += n
         if p.intro_filter:
             for s in secs:
@@ -689,13 +727,18 @@ def _extract(x: np.ndarray, a: int, b: int) -> np.ndarray:
 
 def _silent_head(x: np.ndarray, floor_db: float = -45.0) -> int:
     """Muestras de silencio al principio de x (hasta que algo supera floor_db dBFS o queda
-    a menos de 30 dB de lo más fuerte del trozo)."""
-    hop = int(0.005 * SR)
-    m = np.abs(x).max(0)
+    a menos de 30 dB de lo más fuerte del trozo). Si todo x es silencio, todo x: p. ej.
+    un compás 0 que empieza antes que el archivo, donde no suena nada.
+    Se mide el nivel (RMS) cada 10 ms, no el pico: unos tics sueltos de otra pista que
+    se cuelan en la separación (a −30 dB del resto) no son música."""
+    hop = int(0.010 * SR)
+    m = (np.asarray(x, np.float32) ** 2).mean(0)
     n = len(m) // hop
     if n == 0:
         return 0
-    pk = m[:n * hop].reshape(n, hop).max(1)
+    pk = np.sqrt(m[:n * hop].reshape(n, hop).mean(1))
+    if pk.max() <= 10 ** (floor_db / 20):
+        return x.shape[1]
     thr = max(10 ** (floor_db / 20), pk.max() * 10 ** (-30 / 20))
     loud = np.nonzero(pk > thr)[0]
     return int(loud[0] * hop) if len(loud) else 0
@@ -730,6 +773,10 @@ def _loudness(t: Track, secs: list[Section], clean: bool) -> float:
     return t._loud[key]
 
 
+FADE_IN = 32        # fundido al empezar la versión (0,7 ms): la línea del compás 1 cae en el
+                    # inicio del ataque del bombo, así que ahí la señal ya parte de casi 0
+
+
 def drums_out_bars(secs: list[Section], p: LiveParams) -> int:
     """Compases que la batería de la intro sigue bajo la voz (como mucho, la mitad de la
     parte a capela: el resto queda limpio para la preparación del tema)."""
@@ -737,10 +784,13 @@ def drums_out_bars(secs: list[Section], p: LiveParams) -> int:
     return int(min(max(p.drums_out, 0), acap // 2))
 
 
-def intro_drum_layer(t: Track, secs: list[Section], p: LiveParams) -> np.ndarray | None:
+def intro_drum_layer(t: Track, secs: list[Section], p: LiveParams,
+                     extra: int = 0) -> np.ndarray | None:
     """Batería para la intro: los primeros compases del tema completo en bucle, cuadrados
     al compás de la intro. Acaba justo donde entra la voz (y la batería se va) o, con
-    drums_out, sigue unos compases bajo la voz mientras se cierra un paso bajo."""
+    drums_out, sigue unos compases bajo la voz mientras se cierra un paso bajo.
+    extra: muestras que sigue tras la línea de compás de la voz (si la voz empieza tarde
+    en el compás, la batería sigue hasta que canta y se apaga en 30 ms)."""
     intro = [s for s in secs if s.kind == INTRO]
     full = next((s for s in secs if s.kind == FULL), None)
     if p.intro_drums not in ("half", "all") or not intro or not full:
@@ -758,6 +808,9 @@ def intro_drum_layer(t: Track, secs: list[Section], p: LiveParams) -> np.ndarray
             o_bar.append(o_bar[-1] + a.bar_times[b + 1] - a.bar_times[b])
     n_all = nbars + n_out
     total = int(round(o_bar[n_all] * SR))
+    extra = int(extra) if not n_out and len(o_bar) > n_all + 1 else 0
+    n_draw = n_all + (1 if extra > 0 else 0)
+    total += max(extra, 0)
     lay = np.zeros((2, total), np.float32)
     c, f = int(0.012 * SR), 256
     drums = t.stems["drums"]
@@ -765,9 +818,9 @@ def intro_drum_layer(t: Track, secs: list[Section], p: LiveParams) -> np.ndarray
         # Con tempo variable los compases de la intro y los del arranque del tema no duran
         # lo mismo: en bucles de varios compases la batería se iría descuadrando. Se pone
         # compás a compás, cada uno en su línea (y como mucho tan largo como el de la intro).
-        chunks = [(k, 1, full.b0 + (k - first) % loop) for k in range(first, n_all)]
+        chunks = [(k, 1, full.b0 + (k - first) % loop) for k in range(first, n_draw)]
     else:
-        chunks = [(k, min(loop, n_all - k), full.b0) for k in range(first, n_all, loop)]
+        chunks = [(k, min(loop, n_draw - k), full.b0) for k in range(first, n_draw, loop)]
     for k, n, sb in chunks:
         s0, s1 = a.bar_times[sb], a.bar_times[sb + n]                # el arranque del tema
         o0 = int(round(o_bar[k] * SR))
@@ -780,11 +833,16 @@ def intro_drum_layer(t: Track, secs: list[Section], p: LiveParams) -> np.ndarray
         if pre:
             seg[:, :pre] *= np.linspace(0, 1, pre, dtype=np.float32)
         else:
-            seg[:, :f] *= np.linspace(0, 1, f, dtype=np.float32)
+            # el 1.er golpe: la línea está en el inicio del ataque del bombo; un fundido
+            # de 6 ms se comería la pegada, basta con 0,7 ms para que no haga clic
+            seg[:, :FADE_IN] *= np.linspace(0, 1, FADE_IN, dtype=np.float32)
         seg[:, -f:] *= np.linspace(1, 0, f, dtype=np.float32)
         p0 = o0 - (c if o0 > 0 else 0) - pre
         m = min(seg.shape[1], total - p0)
         lay[:, p0:p0 + m] += seg[:, :m]
+    if extra > 0:
+        fo = min(extra, int(0.03 * SR))
+        lay[:, total - fo:] *= np.linspace(1, 0, fo, dtype=np.float32)
     if n_out:
         # Se apaga como en las Hype Intro: un paso bajo que se cierra (a 1 compás de 2 ya
         # solo queda ~1 kHz) y el volumen que baja; lo último que se oye es el bombo.
@@ -906,7 +964,9 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
             seg = fx.sweep(seg, "lp", 250, 20000, curve=curve)
         if pre:
             seg[:, :f] *= np.linspace(0, 1, f, dtype=np.float32)
-        if i < len(secs) - 1:
+        if i < len(secs) - 1 or (s.kind == OUTRO and p.ending in ("echo", "reverb")):
+            # (el final a capela con eco o reverb corta la voz en seco en la línea de
+            # compás: sin fundido, si la voz sigue sonando ahí, un clic justo antes de la cola)
             seg[:, -f:] *= np.linspace(1, 0, f, dtype=np.float32)
         o0 = pos - pre
         out[:, o0:o0 + seg.shape[1]] += seg
@@ -917,6 +977,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
     # Hueco al empezar una parte: si en el original arranca con silencio (el compás 1 del
     # archivo suele traer un respiro antes de la música), la parte anterior sigue sonando
     # —su continuación en el original— hasta que entra la música, y se funde con ella.
+    intro_gap = 0                           # (y la batería de la intro, si la lleva)
     for k in range(1, len(spans)):
         o, n, a0, s = spans[k]
         prev = spans[k - 1][3]
@@ -926,6 +987,12 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
         if gap < int(0.08 * SR):
             continue
         gap += c
+        if prev.kind == INTRO and s.kind == ACAPELLA:
+            intro_gap = gap - c             # tras la línea de compás donde entra la voz
+            if s.stems == ("vocals",) and p.intro_drums in ("half", "all"):
+                # «voz sola»: la melodía se va en la línea de compás; lo que sigue hasta
+                # que canta es la batería de la intro (drums_out, o intro_gap si no hay)
+                continue
         fo = min(gap // 2, int(0.03 * SR))
         if prev.kind in (INTRO, BEAT_INTRO) and prev.b1 - prev.b0 >= 1:
             # la intro va en bucle: sigue el bucle (repite su último compás), que la
@@ -940,7 +1007,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
         fill[:, -fo:] *= np.linspace(1, 0, fo, dtype=np.float32)   # y se va al entrar la música
         out[:, o - f:o - f + fill.shape[1]] += fill
 
-    lay = intro_drum_layer(t, secs, p)
+    lay = intro_drum_layer(t, secs, p, extra=intro_gap)
     if lay is not None:
         lay *= np.float32(gains["intro_drums"])
         if intro_len:
@@ -1194,8 +1261,10 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
         else:
             warn = warn + ["Falta python-stretch: no se cambia el tempo ni el tono"]
 
-    fi = min(256, out.shape[1])
+    fi = min(FADE_IN, out.shape[1])         # (corto: no se come el ataque del 1.er golpe)
     out[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
+    fo = min(256, out.shape[1])
+    out[:, -fo:] *= np.linspace(1, 0, fo, dtype=np.float32)    # y sin clic al acabar
     if master:
         if p.lufs is not None:
             out = normalize_lufs(out, p.lufs)
