@@ -461,8 +461,10 @@ def _anchors(ta: R.Track, s_a: int, n_a: int, obars: np.ndarray, at_bar: int, m:
     return out
 
 
-def render(ta: R.Track, tb: R.Track, p: MashParams, master: bool = True) -> MashResult:
-    """El mashup: la base (B) y la voz de A cuadrada encima."""
+def render(ta: R.Track, tb: R.Track, p: MashParams, master: bool = True,
+           names: tuple[str, str] | None = None) -> MashResult:
+    """El mashup: la base (B) y la voz de A cuadrada encima. names: cómo se llaman las
+    dos canciones en las partes («Voz de …», «Entra …»)."""
     pl = plan(ta, tb, p)
     secs = pl.sections
     obars = _out_bar_times(tb, secs)
@@ -553,8 +555,8 @@ def render(ta: R.Track, tb: R.Track, p: MashParams, master: bool = True) -> Mash
             out = normalize_lufs(out, p.lufs)
         out = true_peak_limit(out, -1.0)
 
-    cues = [(k, n, t * scale) for k, n, t in make_cues(ta, tb, pl, obars / scale)]
-    name_a, name_b = (ta.title or "A"), (tb.title or "B")
+    name_a, name_b = names or ((ta.title or "A"), (tb.title or "B"))
+    cues = [(k, n, t * scale) for k, n, t in make_cues(ta, tb, pl, obars / scale, name_b)]
     labels = {BEAT_INTRO: ("Intro", "Intro"),
               MASH: (f"Voz de {name_a}", "Voz"),
               MASH_B: (f"Entra {name_b}", "Entra B"),
@@ -565,7 +567,7 @@ def render(ta: R.Track, tb: R.Track, p: MashParams, master: bool = True) -> Mash
                       bpm=bpm, scale=scale)
 
 
-def make_cues(ta: R.Track, tb: R.Track, pl: Plan, obars: np.ndarray
+def make_cues(ta: R.Track, tb: R.Track, pl: Plan, obars: np.ndarray, name_b: str = "B"
               ) -> list[tuple[str, str, float]]:
     """Hot cues: intro, entra la voz, estribillos de A (donde caen), entra B y final."""
     cues = [(BEAT_INTRO, "Intro", 0.0)]
@@ -577,7 +579,7 @@ def make_cues(ta: R.Track, tb: R.Track, pl: Plan, obars: np.ndarray
                          _bar_pos(obars, pl.vocal_bar + (h - pl.s_a) * pl.tempo.m)))
     for s in pl.sections:
         if s.kind == MASH_B:
-            cues.append(("last_hook", "Entra B", s.out_start))
+            cues.append(("last_hook", f"Entra {name_b}"[:40], s.out_start))
             for h in tb.analysis.hook_bars():
                 if s.b0 + 4 <= h < s.b1 - 4:
                     cues.append(("full", "Estribillo",
@@ -590,5 +592,10 @@ def make_cues(ta: R.Track, tb: R.Track, pl: Plan, obars: np.ndarray
     return cues[:8]
 
 
-def title(ta_title: str, tb_title: str) -> str:
-    return f"{ta_title} x {tb_title} (Mashup)"
+def mash_bpm(a, b, p: MashParams) -> float:
+    """Tempo del mashup (análisis de la voz y de la base): el de B, o el de A."""
+    if p.tempo == "a":
+        tp = tempo_plan(a.grid.bpm, b.grid.bpm)
+        if abs(tp.rate - 1) > 1e-4:
+            return b.grid.bpm / tp.rate
+    return b.grid.bpm

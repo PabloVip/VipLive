@@ -165,7 +165,7 @@ def test_render_length_levels_and_no_nan(pair):
     assert r.bpm == pytest.approx(94)
     assert r.plan.key.semitones == 2
     names = [c[1] for c in r.cues]
-    assert names[0] == "Intro" and "Voz" in names and "Entra B" in names
+    assert names[0] == "Intro" and "Voz" in names and "Entra Base" in names
 
 
 def test_vocal_is_pitched_to_b(pair):
@@ -260,3 +260,26 @@ def test_phrase_start_lead_in():
     assert MX.phrase_start(t, 4) == (5, 1)
     assert MX.phrase_start(t, 6) == (5, 0)
     assert MX.phrase_start(t, 9) == (9, 0)
+
+
+def test_export(pair, tmp_path):
+    """Se exporta como «Voz x Base (Mashup) [94]» con el tempo y el tono de la base y
+    entra en el XML de rekordbox con su rejilla y sus hot cues."""
+    import xml.etree.ElementTree as ET
+
+    from viplive import export as X
+    ta, tb = pair
+    o = X.ExportOptions(out_dir=str(tmp_path), ext=".wav")
+    out = X.export_mashup(ta, tb, MX.MashParams(), o)
+    assert out.name == "Voz x Base (Mashup) [94].wav" and out.exists()
+    tr = ET.parse(tmp_path / X.XML_NAME).getroot().find("COLLECTION").find("TRACK")
+    assert tr.get("Name") == "Voz x Base (Mashup)"
+    assert float(tr.get("AverageBpm")) == pytest.approx(94, abs=0.01)
+    tempo = tr.find("TEMPO")
+    assert float(tempo.get("Bpm")) == pytest.approx(94, abs=0.01)
+    assert 0 <= float(tempo.get("Inizio")) < 60 / 94 * 4
+    names = [m.get("Name") for m in tr.findall("POSITION_MARK") if m.get("Num") != "-1"]
+    assert names[0] == "Intro" and "Voz" in names
+    # con el tempo de la voz, el nombre y el XML llevan el de A
+    out = X.export_mashup(ta, tb, MX.MashParams(tempo="a"), o)
+    assert out.name == "Voz x Base (Mashup) [100].wav"
