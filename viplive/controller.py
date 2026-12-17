@@ -62,6 +62,65 @@ SESSION = Path(os.environ.get("VIPLIVE_SESSION") or
                Path.home() / "Library" / "Application Support" / "VipLive" / "sesion.json")
 
 
+# --------------------------------------------------------------------------- tempo y tono
+
+def tk_of(it: Item) -> tuple[float | None, int]:
+    """(BPM de la versión, semitonos) de una canción, aunque aún no se haya abierto."""
+    if it.params is not None:
+        return it.params.target_bpm, it.params.semitones
+    d = {**(it.saved or {}), **(it.overrides or {})}
+    return d.get("target_bpm"), int(d.get("semitones") or 0)
+
+
+def tk_params(it: Item) -> R.LiveParams:
+    if it.params is not None:
+        return it.params
+    tb, st = tk_of(it)
+    return R.LiveParams(target_bpm=tb, semitones=st)
+
+
+# BPM habituales de un set (reguetón, hip hop, house, techno…) para los botones rápidos
+COMMON_BPM = (85, 90, 95, 100, 105, 110, 115, 120, 124, 126, 128, 130, 135, 140, 150, 160,
+              170, 174)
+
+
+def tempo_key_info(a: A.Analysis, p: R.LiveParams) -> dict:
+    num = lambda v: (f"{v:.2f}".rstrip("0").rstrip(".")).replace(".", ",")
+    orig = a.grid.bpm
+    rate = R.tempo_rate(a, p)
+    ver = orig * rate
+    pct = (rate - 1) * 100
+    lo, hi = orig * (1 - R.MAX_TEMPO), orig * (1 + R.MAX_TEMPO)
+    # atajos: el entero más cercano y los tempos de set más cercanos (hasta ±8 %)
+    near = [round(orig)] if abs(orig - round(orig)) > 0.05 else []
+    near += sorted((b for b in COMMON_BPM if abs(b / orig - 1) <= R.WARN_TEMPO and
+                    abs(b - orig) > 0.05), key=lambda b: abs(b - orig))[:3]
+    quick = sorted(set(near))
+    semis = R.key_shift(p)
+    key, cam = R.version_key(a, p)
+    keys = []
+    if a.camelot and a.key:
+        for st in sorted(range(-R.MAX_SEMITONES, R.MAX_SEMITONES + 1), key=lambda x: (abs(x), -x)):
+            k, c = A.transpose_key(a.key, st)
+            if st == R.MAX_SEMITONES * -1:
+                continue                        # ±6 es la misma tonalidad: una sola vez
+            keys.append({"camelot": c, "name": k, "semitones": st,
+                         "label": f"{c} · {k}", "shift": "Original" if st == 0 else f"{st:+d}".replace("-", "−")})
+    return {
+        "origBpm": orig, "origBpmText": num(orig), "bpm": ver, "bpmText": num(ver),
+        "tempoChanged": rate != 1.0, "pct": pct,
+        "pctText": ("+" if pct > 0 else "−") + num(round(abs(pct), 1)) + " %" if rate != 1.0 else "",
+        "tempoWarn": abs(rate - 1) > R.WARN_TEMPO,
+        "canUp": bool(np.floor(ver + 1e-6) + 1 <= hi + 1e-6),
+        "canDown": bool(np.ceil(ver - 1e-6) - 1 >= lo - 1e-6),
+        "range": f"{num(lo)}–{num(hi)}", "quick": quick,
+        "semitones": semis, "semiText": "0" if not semis else f"{semis:+d}".replace("-", "−"),
+        "origKey": f"{a.camelot} · {a.key}" if a.camelot else "",
+        "key": f"{cam} · {key}" if cam else "", "keyChanged": bool(semis),
+        "keyWarn": abs(semis) >= 4, "keys": keys,
+    }
+
+
 # --------------------------------------------------------------------------- lista
 
 class SongModel(QAbstractListModel):
@@ -122,7 +181,14 @@ class SongModel(QAbstractListModel):
                     return "Mashup · esperando a las dos canciones"
                 bpm = MX.mash_bpm(it.mash["a"].analysis, it.mash["b"].analysis, it.mash["params"])
                 return f"Mashup · {bpm:.0f} BPM" + ("  ·  Exportado" if it.status == "exportada" else "")
-            bpm = f"{it.analysis.grid.bpm:.0f} BPM" if it.analysis else ""
+            bpm = ""
+            if it.analysis:
+                p = tk_params(it)
+                vb = R.version_bpm(it.analysis, p)
+                bpm = f"{it.analysis.grid.bpm:.0f} → {vb:.0f} BPM" \
+                    if round(vb) != round(it.analysis.grid.bpm) else f"{vb:.0f} BPM"
+                if R.key_shift(p):
+                    bpm += f"  ·  {R.key_shift(p):+d} st".replace("-", "−")
             return bpm + ("  ·  Exportada" if it.status == "exportada" else "")
         return None
 
@@ -320,9 +386,13 @@ class Controller(QObject):
                     it.preset = e["preset"]
                 it.custom = bool(e.get("custom"))
                 it.saved = e.get("params") if it.custom else None
+                tk = {k: v for k, v in (e.get("params") or {}).items()
+                      if k in ("target_bpm", "semitones") and v}
                 it.was_exported = bool(e.get("exported"))
                 it.out_file = str(e.get("out_file") or "")
                 it.overrides = e.get("overrides") or None
+                if tk and not it.custom:     # tempo y tono, aunque el estilo esté sin tocar
+                    it.overrides = {**(it.overrides or {}), **tk}
             sel = data.get("selected", 0)
             self.select(sel if 0 <= sel < len(self.items) else 0)
         finally:
@@ -487,6 +557,15 @@ class Controller(QObject):
         d["max_bar"] = len(it.analysis.bar_times) - 1 if it.analysis else 999
         return d
 
+    @Property("QVariantMap", notify=paramsChanged)
+    def tempoKey(self):
+        """Tempo y tono de la versión (los chips de BPM y tonalidad y su panel)."""
+        it = self._cur_item()
+        a = it.analysis if it else None
+        if not it or not it.params or not a:
+            return {}
+        return tempo_key_info(a, it.params)
+
     @Property("QVariantList", notify=resultChanged)
     def sections(self):
         if not self.result or self._orig_on:
@@ -538,8 +617,9 @@ class Controller(QObject):
         """Tiempo en la versión -> tiempo en la canción original."""
         for s in self.result.sections:
             if s.out_start <= t < s.out_start + s.length:
-                return s.src_start + (t - s.out_start)
-        return min(t, self.track.mix.shape[1] / AU.SR)
+                return s.to_src(t)
+        rate = self.result.sections[-1].rate if self.result.sections else 1.0
+        return min(t * rate, self.track.mix.shape[1] / AU.SR)
 
     def _s2v(self, t: float) -> float:
         return self._s2v_with(self.result, t, self._ab_hint(t))
@@ -550,7 +630,8 @@ class Controller(QObject):
         if self._ab_anchor is None:
             return None
         v0, s0 = self._ab_anchor
-        return v0 + (t - s0)
+        rate = self.result.sections[0].rate if self.result and self.result.sections else 1.0
+        return v0 + (t - s0) / rate
 
     @staticmethod
     def _s2v_with(r: R.Result, t: float, hint: float | None = None) -> float:
@@ -558,7 +639,7 @@ class Controller(QObject):
         Un mismo trozo del original puede sonar varias veces (la intro reutiliza
         compases de la parte cantada): se elige el más cercano a `hint`."""
         secs = r.sections
-        cands = [s.out_start + (t - s.src_start) for s in secs if s.src_start <= t < s.src_end]
+        cands = [s.to_out(t) for s in secs if s.src_start <= t < s.src_end]
         if cands:
             return min(cands, key=lambda v: abs(v - hint)) if hint is not None else cands[0]
         if not secs:
@@ -1103,6 +1184,8 @@ class Controller(QObject):
         keep = it.params
         it.params = R.default_params(self.track, name)
         it.params.lufs = LUFS[self.lufs_i][0]
+        if keep:                       # el tempo y el tono no son del estilo: se quedan
+            it.params.target_bpm, it.params.semitones = keep.target_bpm, keep.semitones
         if keep and it.analysis and it.analysis.grid.source == "manual":
             it.params.start_bar, it.params.end_bar = keep.start_bar, keep.end_bar
         self._touch()
@@ -1155,8 +1238,9 @@ class Controller(QObject):
             self._restore(it, it.redo.pop())
             self.toast.emit("Rehecho")
 
-    # Lo que es de cada canción (dónde canta, dónde entra la batería) no se copia.
-    SONG_SPECIFIC = ("start_bar", "end_bar", "acapella_bars", "lufs")
+    # Lo que es de cada canción (dónde canta, dónde entra la batería, su tono) no se copia.
+    # El tempo sí: «todas a 100» (las que estén lejos de 100 se quedan como están).
+    SONG_SPECIFIC = ("start_bar", "end_bar", "acapella_bars", "lufs", "semitones")
 
     @Slot()
     def applyToAll(self):
@@ -1169,12 +1253,16 @@ class Controller(QObject):
         for it in self.items:
             if it is cur or it.status == "error" or it.mash:
                 continue
+            semis = tk_of(it)[1]
             it.preset, it.custom, it.saved = cur.preset, cur.custom, None
             if cur.custom and it.params is not None:
                 it.params = replace(it.params, **extra)
             else:
                 it.params = None
-                it.overrides = extra if cur.custom else None
+                it.overrides = dict(extra) if cur.custom else \
+                    {"target_bpm": cur.params.target_bpm}
+                if semis:
+                    it.overrides["semitones"] = semis
             n += 1
         self._touch()
         self.toast.emit(f"Aplicado a {n} canción" if n == 1 else f"Aplicado a {n} canciones")
@@ -1201,6 +1289,60 @@ class Controller(QObject):
         self.paramsChanged.emit()
         self.curChanged.emit()
         self.render_timer.start()
+
+    # ------------------------------------------------------------------ tempo y tono
+    # No cuentan como «personalizar el estilo»: van aparte y se quedan al cambiar de estilo.
+    def _set_tk(self, key: str, value):
+        it = self._cur_item()
+        if not it or not it.params or getattr(it.params, key) == value:
+            return
+        self._snapshot(it, key)
+        it.params = replace(it.params, **{key: value})
+        self._touch()
+        self.model.changed(self.idx)
+        self.paramsChanged.emit()
+        self.curChanged.emit()
+        self.render_timer.start()
+
+    @Slot(float)
+    def setTempo(self, bpm: float):
+        """BPM de la versión (0 = el original). Se queda dentro de ±12 %."""
+        it = self._cur_item()
+        if not it or not it.params or not it.analysis:
+            return
+        orig = it.analysis.grid.bpm
+        if not bpm or bpm <= 0 or abs(bpm - orig) < 0.005:
+            self._set_tk("target_bpm", None)
+            return
+        lo, hi = orig * (1 - R.MAX_TEMPO), orig * (1 + R.MAX_TEMPO)
+        self._set_tk("target_bpm", round(float(np.clip(bpm, lo, hi)), 2))
+
+    @Slot(int)
+    def nudgeTempo(self, d: int):
+        """± 1 BPM, a números redondos (94,37 → 95 o 94)."""
+        it = self._cur_item()
+        if not it or not it.params or not it.analysis:
+            return
+        cur = R.version_bpm(it.analysis, it.params)
+        new = np.floor(cur + 1e-6) + 1 if d > 0 else np.ceil(cur - 1e-6) - 1
+        orig = it.analysis.grid.bpm
+        if abs(new / orig - 1) > R.MAX_TEMPO + 1e-6:
+            return
+        self.setTempo(float(new))
+
+    @Slot(int)
+    def setSemitones(self, n: int):
+        self._set_tk("semitones", int(np.clip(int(n), -R.MAX_SEMITONES, R.MAX_SEMITONES)))
+
+    @Slot(str)
+    def setTargetKey(self, cam: str):
+        """Llevar la versión a una tonalidad de la rueda de Camelot."""
+        it = self._cur_item()
+        if not it or not it.params or not it.analysis or not it.analysis.camelot:
+            return
+        st = ST.semitones_between(it.analysis.camelot, cam)
+        if st is not None:
+            self.setSemitones(st)
 
     # ------------------------------------------------------------------ escucha
     def _start_render(self):
@@ -1362,14 +1504,16 @@ class Controller(QObject):
         return self.mix_player.position() / 1000
 
     @staticmethod
-    def mix_info(a: A.Analysis, b: A.Analysis) -> dict:
-        """Lo que se enseña de una pareja: tempos, si casan los tonos y avisos."""
-        ba, bb = a.grid.bpm, b.grid.bpm
+    def mix_info(a: A.Analysis, b: A.Analysis, pa=None, pb=None) -> dict:
+        """Lo que se enseña de una pareja: tempos, si casan los tonos y avisos (con el
+        tempo y el tono de cada versión: pa, pb)."""
+        ba, bb = R.version_bpm(a, pa), R.version_bpm(b, pb)
+        ca, cb = R.version_key(a, pa)[1], R.version_key(b, pb)[1]
         tm = MP.tempo_match(ba, bb)
         d = {"bpm": f"{ba:.0f} → {bb:.0f} BPM", "tempoNote": MP.tempo_note(ba, bb),
-             "tempoFar": tm.far, "keyLevel": MP.key_match(a.camelot, b.camelot)}
+             "tempoFar": tm.far, "keyLevel": MP.key_match(ca, cb)}
         d["key"] = MP.KEY_LABELS.get(d["keyLevel"], "")
-        d["keyText"] = f"{a.camelot} → {b.camelot}" if d["key"] else ""
+        d["keyText"] = f"{ca} → {cb}" if d["key"] else ""
         st = tm.semitones
         if tm.octave != 1:
             tip = "Una va al doble de tempo que la otra: se cuadran contando el doble."
@@ -1414,7 +1558,7 @@ class Controller(QObject):
                      "from": name(a), "to": name(b),
                      "coverA": f"image://cover/{covers.cover_id(a.path)}",
                      "coverB": f"image://cover/{covers.cover_id(b.path)}",
-                     **self.mix_info(a.analysis, b.analysis)}
+                     **self.mix_info(a.analysis, b.analysis, tk_params(a), tk_params(b))}
         self.mixChanged.emit()
         known = {p: v for p, v in self._mix_renders.items() if p in (a.path, b.path)}
         cur = self._cur_item()
@@ -1552,7 +1696,7 @@ class Controller(QObject):
                       if s.out_start <= t_out < s.out_start + s.length), None)
             if not s:
                 return
-            t_src = snap_to_kick(self.track.stems["drums"], s.src_start + (t_out - s.out_start), 0.07)
+            t_src = snap_to_kick(self.track.stems["drums"], s.to_src(t_out), 0.07)
         a = self._cur_item().analysis
         self._apply_analysis(a.with_grid(A.Grid(a.grid.bpm, t_src, "manual", a.grid.var)))
         self.toast.emit(f"«1» marcado en {fmt(t_src)} de la canción original")
@@ -1615,7 +1759,7 @@ class Controller(QObject):
                 ia, ib = it.mash["a"], it.mash["b"]
                 bpm = MX.mash_bpm(ia.analysis, ib.analysis, it.mash["params"])
                 return X.mashup_out_name(stub(ia), stub(ib), o, bpm, ib.analysis.camelot)
-            return X.out_name(stub(it), o, X.SUFFIXES.get(kind(it, p), X.SUFFIX))
+            return X.out_name(stub(it), o, X.SUFFIXES.get(kind(it, p), X.SUFFIX), p or tk_params(it))
         exist = sum(1 for it, p in jobs if (Path(o.out_dir) / name(it, p)).exists())
         self.pending_jobs = jobs
         if exist:

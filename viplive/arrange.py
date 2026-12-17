@@ -71,6 +71,9 @@ class LiveParams:
     balance: bool = True           # subir las partes sin batería al nivel de un live mashup
     lufs: float | None = None      # normalizar volumen (None = no)
     choruses: int = 2              # versión corta: estribillos que se quedan (1–3)
+    # Tempo y tono de la versión (se aplican al final del montaje, con stretch.py):
+    target_bpm: float | None = None  # BPM al que suena la versión (None = el original)
+    semitones: int = 0             # cambio de tono (+1 = medio tono arriba)
 
 
 PRESETS: dict[str, dict] = {
@@ -126,10 +129,20 @@ class Section:
     src_start: float = 0.0
     src_end: float = 0.0
     out_start: float = 0.0
+    rate: float = 1.0              # tempo de la versión / tempo del original
 
     @property
     def length(self) -> float:
-        return self.src_end - self.src_start
+        """Lo que dura en la versión."""
+        return (self.src_end - self.src_start) / self.rate
+
+    def to_src(self, t: float) -> float:
+        """Tiempo en la versión -> tiempo en el original."""
+        return self.src_start + (t - self.out_start) * self.rate
+
+    def to_out(self, t: float) -> float:
+        """Tiempo en el original -> tiempo en la versión."""
+        return self.out_start + (t - self.src_start) / self.rate
 
 
 @dataclass
@@ -170,11 +183,77 @@ def output_bars(bar_times, secs: list[Section], end: bool = False) -> np.ndarray
     out = []
     for s in secs:
         b = bars[max(s.b0, 0):max(min(s.b1, len(bars)), 0)]
-        t = s.out_start + (b - s.src_start)
+        t = s.out_start + (b - s.src_start) / s.rate
         out.append(t[(t >= s.out_start - 1e-3) & (t < s.out_start + s.length - 1e-3)])
     if end and secs:
         out.append(np.array([secs[-1].out_start + secs[-1].length]))
     return np.concatenate(out) if out else np.zeros(0)
+
+
+# --------------------------------------------------------------------------- tempo y tono
+# El DJ puede llevar la versión a otro tempo (98 → 100 para un set de reguetón, 126 → 128)
+# y a otro tono. Se aplica al final del montaje (stretch.py, como el Master Tempo de
+# rekordbox): todos los tiempos del Result salen ya en la versión.
+
+MAX_TEMPO = 0.12        # ±12 %: más ya no suena natural
+WARN_TEMPO = 0.08       # desde ±8 % se avisa
+MAX_SEMITONES = 6
+
+
+def tempo_rate(a: Analysis | None, p: LiveParams | None) -> float:
+    """Cuánto se acelera la versión para sonar a p.target_bpm (1 = como el original).
+    Doblar o partir el tempo no es cambiarlo: 200 en una de 98 BPM es 100 contado al doble.
+    Fuera de ±MAX_TEMPO (p. ej. el tempo de otra canción aplicado a todas) no se toca."""
+    tb = getattr(p, "target_bpm", None)
+    if not tb or a is None or tb <= 0:
+        return 1.0
+    bpm = a.grid.bpm
+    r = min((tb / (bpm * k) for k in (0.5, 1.0, 2.0)), key=lambda x: abs(np.log(x)))
+    if abs(r - 1) < 1e-9 or abs(r - 1) > MAX_TEMPO + 1e-9:
+        return 1.0
+    return float(r)
+
+
+def key_shift(p: LiveParams | None) -> int:
+    return int(np.clip(getattr(p, "semitones", 0) or 0, -MAX_SEMITONES, MAX_SEMITONES))
+
+
+def version_bpm(a: Analysis, p: LiveParams | None) -> float:
+    """El tempo al que suena la versión."""
+    return a.grid.bpm * tempo_rate(a, p)
+
+
+def version_key(a: Analysis, p: LiveParams | None) -> tuple[str | None, str | None]:
+    """La tonalidad de la versión: (nombre, camelot)."""
+    from .analysis import transpose_key
+    k = key_shift(p)
+    if not k or not a.key:
+        return a.key, a.camelot
+    return transpose_key(a.key, k)
+
+
+def tempo_warnings(a: Analysis, p: LiveParams) -> list[str]:
+    out = []
+    tb, rate = p.target_bpm, tempo_rate(a, p)
+    if tb and rate == 1.0 and min(abs(tb / (a.grid.bpm * k) - 1) for k in (0.5, 1, 2)) > 1e-6:
+        out.append(f"{tb:g} BPM queda muy lejos de su tempo ({a.grid.bpm:.0f}): se deja como está")
+    elif abs(rate - 1) > WARN_TEMPO:
+        out.append(f"Un {abs(rate - 1) * 100:.0f} % más {'rápida' if rate > 1 else 'lenta'}: "
+                   "puede sonar artificial")
+    if abs(key_shift(p)) >= 4:
+        out.append("Tanto cambio de tono puede sonar artificial en la voz")
+    return out
+
+
+def retime(audio: np.ndarray, secs: list[Section], cues, bars: np.ndarray, bar_len: float,
+           rate: float, semitones: int):
+    """Cambia el tempo y el tono de la versión ya montada y lleva sus tiempos (partes,
+    cues, compases) a donde suenan ahora: con rate > 1 todo llega antes (t / rate)."""
+    from . import stretch as ST
+    audio = ST.stretch(audio, rate, semitones)
+    secs = [replace(s, out_start=s.out_start / rate, rate=s.rate * rate) for s in secs]
+    cues = [(k, n, x / rate) for k, n, x in cues]
+    return audio, secs, cues, np.asarray(bars, float) / rate, bar_len / rate
 
 
 # --------------------------------------------------------------------------- estructura
@@ -1092,6 +1171,18 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
     else:
         out = out[:, :end]
 
+    # Tempo y tono de la versión: al final, sobre la versión entera (los cortes y los
+    # efectos ya están a compás) y antes de normalizar y limitar.
+    cues = make_cues(t, secs)
+    rate, semis = tempo_rate(a, p), key_shift(p)
+    warn = warn + tempo_warnings(a, p)
+    if rate != 1.0 or semis:
+        from . import stretch as ST
+        if ST.available():
+            out, secs, cues, obars, bar_len = retime(out, secs, cues, obars, bar_len, rate, semis)
+        else:
+            warn = warn + ["Falta python-stretch: no se cambia el tempo ni el tono"]
+
     fi = min(256, out.shape[1])
     out[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
     if master:
@@ -1099,7 +1190,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
             out = normalize_lufs(out, p.lufs)
         out = true_peak_limit(out, -1.0)
 
-    return Result(out, secs, make_cues(t, secs), bar_len, warn,
+    return Result(out, secs, cues, bar_len, warn,
                   [float(x) for x in obars], var)
 
 

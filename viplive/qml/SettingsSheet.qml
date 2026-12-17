@@ -236,11 +236,17 @@ Glass {
                 }
             }
 
+            Group { text: "Tempo y tono"; visible: sheet.has }
+            Card {
+                visible: sheet.has
+                TempoKeyPanel { Layout.fillWidth: true }
+            }
+
             Group { text: "Ritmo y compás"; visible: sheet.has }
             Card {
                 visible: sheet.has
                 SettingRow {
-                    label: "BPM"
+                    label: "BPM del original"; hint: "Para corregir la rejilla"
                     Row {
                         spacing: 6
                         Rectangle {
