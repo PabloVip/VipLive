@@ -144,14 +144,38 @@ def separate(path: str, audio: np.ndarray, model_name: str = "htdemucs_ft",
     (cdir / "source.txt").write_text(str(path))
     (cdir / "last_used").touch()
     progress("Separación terminada", 1.0)
-    clean_cache(keep=cdir)
+    clean_cache(keep=cdir, model=model_name)
     return stems
 
 
-def clean_cache(keep: Path | None = None, limit_gb: float = CACHE_LIMIT_GB) -> None:
-    """Borra las canciones menos usadas cuando la caché pasa del límite."""
+# Canciones de la lista abierta (lo rellena el controlador): su caché no se borra nunca,
+# aunque lleven horas sin tocarse; si no, al abrirlas habría que volver a separarlas.
+IN_USE: Callable[[], list[str]] = lambda: []
+MODEL = "htdemucs_ft"
+
+
+def _protected(model: str) -> set[str]:
+    """Nombres de las carpetas de caché de las canciones en uso."""
+    out = set()
+    try:
+        paths = list(IN_USE())
+    except Exception:
+        paths = []
+    for p in paths:
+        try:
+            out.add(file_key(p, model))
+        except OSError:
+            pass
+    return out
+
+
+def clean_cache(keep: Path | None = None, limit_gb: float = CACHE_LIMIT_GB,
+                model: str = MODEL) -> None:
+    """Borra las canciones menos usadas cuando la caché pasa del límite (nunca una de
+    la lista abierta)."""
     if not CACHE_DIR.is_dir():
         return
+    in_use = None
     entries = []
     for d in CACHE_DIR.iterdir():
         if d.is_dir():
@@ -165,6 +189,10 @@ def clean_cache(keep: Path | None = None, limit_gb: float = CACHE_LIMIT_GB) -> N
         if keep is not None and d == keep:
             continue
         if time.time() - (d / "last_used").stat().st_mtime < 3600 if (d / "last_used").exists() else False:
+            continue
+        if in_use is None:
+            in_use = _protected(model)
+        if d.name in in_use:
             continue
         shutil.rmtree(d, ignore_errors=True)
         total -= size
