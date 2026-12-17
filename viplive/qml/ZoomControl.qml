@@ -30,6 +30,9 @@ Item {
         signal clicked
         width: 24; height: 24
         opacity: active ? 1 : 0.35
+        Accessible.role: Accessible.Button
+        Accessible.name: btn.tip
+        Accessible.onPressAction: if (btn.active) btn.clicked()
         Rectangle {
             anchors.fill: parent; radius: height / 2
             color: Qt.rgba(1, 1, 1, ma.containsMouse && btn.active ? 0.18 : 0)

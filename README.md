@@ -71,7 +71,8 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 - **Espacio**: escuchar / pausa. **G**: hace «1» del compás el golpe de bombo más cercano
   al cursor. **⌘O**: añadir canciones. **⌘E**: exportar. **⇧⌘E**: exportar todas.
   **↑ / ↓**: canción anterior / siguiente. **1–5**: estilos de live. **X**: Live Mashup →
-  Extended → Corta. **O**: versión ↔ original. **V**: onda ↔ pistas. **M**: escuchar la mezcla con la siguiente. **⌘Z / ⇧⌘Z**: deshacer / rehacer.
+  Extended → Corta. **O**: versión ↔ original. **V**: onda ↔ pistas. **M**: escuchar la mezcla con la siguiente. **⌘Z / ⇧⌘Z**: deshacer / rehacer. **?** (o el botón «?» junto a Ajustes): todos
+  los atajos y gestos en una hoja.
 - **Escuchar la mezcla** (botón «Mezcla» entre dos canciones de la lista, clic derecho →
   «Escuchar la mezcla con la siguiente», o **M** con la abierta): el final de una versión
   y la intro de la siguiente a la vez, cuadradas a compás y frase (8 compases o lo que

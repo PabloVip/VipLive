@@ -7,6 +7,10 @@ Rectangle {
     property bool clickable: false
     property bool highlight: false        // valor cambiado (p. ej. otro tempo)
     signal clicked()
+    Accessible.role: clickable ? Accessible.Button : Accessible.StaticText
+    Accessible.name: text
+    Accessible.description: tip
+    Accessible.onPressAction: if (clickable) clicked()
     height: 26
     width: t.implicitWidth + 20
     radius: 13
