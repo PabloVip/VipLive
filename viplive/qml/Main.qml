@@ -23,6 +23,14 @@ ApplicationWindow {
     readonly property real gap: 28
 
     function toast(msg) { toastText.text = msg; toastBox.shown = true; toastTimer.restart() }
+    // cerrar (o ⌘Q) mientras se exporta: el archivo se quedaría a medias
+    property bool quitAnyway: false
+    onClosing: (close) => {
+        if (vl.busy && !quitAnyway) {
+            close.accepted = false
+            quitAsk.shown = true
+        }
+    }
     Connections {
         target: vl
         function onToast(msg) { win.toast(msg) }
@@ -59,7 +67,7 @@ ApplicationWindow {
         Text { id: lbl; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
     }
 
-    Shortcut { sequence: "Space"; enabled: !overwrite.shown; onActivated: vl.togglePlay() }
+    Shortcut { sequence: "Space"; enabled: !overwrite.shown && !quitAsk.shown; onActivated: vl.togglePlay() }
     Shortcut { sequence: "G"; onActivated: vl.markOne() }
     Shortcut { sequences: [StandardKey.Open]; onActivated: vl.openFiles() }
     Shortcut { sequence: "Ctrl+E"; onActivated: vl.exportCurrent() }
@@ -81,7 +89,7 @@ ApplicationWindow {
     Shortcut { sequences: ["-", StandardKey.ZoomOut]; enabled: wave.visible; onActivated: wave.zoomOut() }
     Shortcut { sequences: ["0", "Ctrl+0"]; enabled: wave.visible; onActivated: wave.fit() }
     Shortcut { sequence: "M"; enabled: vl.count > 1; onActivated: vl.mix.state === "idle" ? vl.mixWithNext(-1) : vl.stopMix() }
-    Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false; vl.stopMix() } }
+    Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false; quitAsk.shown = false; vl.stopMix() } }
 
     Backdrop {
         id: backdrop
@@ -1136,6 +1144,45 @@ ApplicationWindow {
                 GlassButton { text: "Cancelar"; size: 36; onClicked: { overwrite.shown = false; vl.confirmOverwrite(0) } }
                 GlassButton { text: "Guardar copia"; size: 36; onClicked: { overwrite.shown = false; vl.confirmOverwrite(2) } }
                 GlassButton { text: "Reemplazar"; accent: true; size: 36; onClicked: { overwrite.shown = false; vl.confirmOverwrite(1) } }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ ¿salir exportando?
+    Item {
+        id: quitAsk
+        objectName: "quitAsk"
+        property bool shown: false
+        anchors.fill: parent
+        z: 91
+        visible: opacity > 0
+        opacity: shown ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Connections {                // si termina mientras se pregunta, se sale
+            target: vl
+            function onBusyChanged() { if (quitAsk.shown && !vl.busy) { win.quitAnyway = true; Qt.quit() } }
+        }
+        Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.35) }
+        MouseArea { anchors.fill: parent }
+        Glass {
+            backdrop: backdrop
+            anchors.centerIn: parent
+            width: 440; height: 196
+            radius: 28; tint: 0.12
+            scale: quitAsk.shown ? 1 : 0.94
+            Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+            Column {
+                x: 26; y: 24; width: parent.width - 52
+                spacing: 8
+                Text { text: "Se está exportando"; color: "white"; font.pixelSize: 18; font.weight: Font.Bold }
+                Text { width: parent.width; wrapMode: Text.WordWrap; text: "Si sales ahora, la versión que se está guardando se queda a medias. Si esperas, la app se cierra sola al terminar."; color: Qt.rgba(1, 1, 1, 0.7); font.pixelSize: 13 }
+            }
+            Row {
+                anchors.right: parent.right; anchors.rightMargin: 22
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 22
+                spacing: 10
+                GlassButton { text: "No salir"; size: 36; onClicked: quitAsk.shown = false }
+                GlassButton { text: "Salir ya"; accent: true; size: 36; onClicked: { win.quitAnyway = true; Qt.quit() } }
             }
         }
     }
