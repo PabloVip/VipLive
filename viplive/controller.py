@@ -235,6 +235,8 @@ class Controller(QObject):
         self._level = 0.0
         self.gen = 0
         self.renderers: set = set()
+        self._busy = None                   # (generación, ruta) del montaje en marcha
+        self._again = False                 # volver a montar en cuanto acabe
         self._loading: set[str] = set()     # canciones que se están leyendo del disco
         self.analyzer: AnalyzeWorker | None = None
         self.exporter: ExportWorker | None = None
@@ -1369,6 +1371,13 @@ class Controller(QObject):
     # ------------------------------------------------------------------ escucha
     def _start_render(self):
         it = self._cur_item()
+        # Un montaje cada vez por canción: si ya hay uno en marcha (p. ej. al pulsar
+        # varias veces + BPM), el siguiente sale cuando acabe, con los ajustes de ese
+        # momento, en vez de amontonar montajes que compiten por el procesador.
+        if it is not None and self._busy is not None and self._busy[1] == it.path:
+            self._again = True
+            return
+        self._again = False
         if it and it.mash:
             if it.status not in READY:
                 return
@@ -1380,6 +1389,7 @@ class Controller(QObject):
             self.renderers.add(w)
             w.finished.connect(self._reap)
             w.start()
+            self._busy = (self.gen, it.path)
             return
         if not self.track or not it or not it.params:
             return
@@ -1391,13 +1401,23 @@ class Controller(QObject):
         self.renderers.add(w)
         w.finished.connect(self._reap)
         w.start()
+        self._busy = (self.gen, it.path)
 
     def _reap(self):
         # sin lambda que capture el hilo: así Python puede liberarlo al acabar
-        self.renderers.discard(self.sender())
+        w = self.sender()
+        self.renderers.discard(w)
+        if isinstance(w, (RenderWorker, MashWorker)) and self._busy and self._busy[0] == w.gen:
+            self._busy = None
+            if self._again:                 # se cambió algo mientras montaba
+                self._start_render()
+
+    def _superseded(self, gen) -> bool:
+        """El montaje en marcha ya no vale: se ha tocado algo y viene otro detrás."""
+        return self._again and self._busy is not None and self._busy[0] == gen
 
     def _render_failed(self, gen, msg):
-        if gen == self.gen:
+        if gen == self.gen and not self._superseded(gen):
             self.toast.emit(f"No se pudo montar la versión: {msg}")
 
     def _wav_name(self, kind: str) -> str:
@@ -1415,7 +1435,7 @@ class Controller(QObject):
 
     def _rendered(self, gen, r: R.Result, ready):
         bands, env, wav = ready
-        if gen != self.gen:
+        if gen != self.gen or self._superseded(gen):
             self._drop_wav(wav)            # un montaje que ya no vale
             return
         was = self.playing
