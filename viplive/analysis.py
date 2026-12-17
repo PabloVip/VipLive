@@ -1194,6 +1194,7 @@ def _write_json(cfile: Path, a: Analysis) -> None:
     import os
     import threading
     tmp = cfile.with_name(f".{cfile.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    cfile.parent.mkdir(parents=True, exist_ok=True)    # clean_cache puede haberla borrado
     try:
         tmp.write_text(a.to_json())
         os.replace(tmp, cfile)

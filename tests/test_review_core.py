@@ -180,3 +180,24 @@ def test_ab_in_the_final_tail(song, target):
     me = SimpleNamespace(result=r, track=t)
     v = end + 0.5
     assert Controller._v2s(me, v) == pytest.approx(last.to_src(v), abs=1e-6)
+
+
+def test_save_grid_after_cache_eviction(song, tmp_path, monkeypatch):
+    """La caché borra las canciones menos usadas al pasar de 8 GB (clean_cache), también
+    las que siguen en la lista. Corregir luego la rejilla de una de ellas no puede fallar
+    al guardar: se vuelve a crear su carpeta."""
+    import shutil
+
+    from viplive import separation as S
+    from viplive.filehints import FileHints
+    monkeypatch.setattr(S, "CACHE_DIR", tmp_path / "cache")
+    f = tmp_path / "tema.mp3"
+    f.write_bytes(b"no es audio")
+    a = make_track(song).analysis
+    S.cache_dir(str(f), "m").mkdir(parents=True)
+    A.save_grid(str(f), "m", a)
+    shutil.rmtree(S.cache_dir(str(f), "m"))                # la ha borrado clean_cache
+    manual = a.shift_downbeat(1)
+    A.save_grid(str(f), "m", manual)
+    monkeypatch.setattr(A, "analyze", lambda *a, **k: pytest.fail("no debería reanalizar"))
+    assert A.load_or_analyze(str(f), None, None, "m", hints=FileHints()).grid == manual.grid
