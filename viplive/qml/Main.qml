@@ -81,6 +81,9 @@ ApplicationWindow {
     Shortcut { sequence: "5"; enabled: win.ready; onActivated: vl.presetAt(4) }
     Shortcut { sequence: "X"; enabled: win.ready; onActivated: vl.toggleKind() }
     Shortcut { sequence: "O"; enabled: win.ready; onActivated: vl.toggleOriginal() }
+    // Inicio y Fin donde está el cursor (la O ya es versión ↔ original)
+    Shortcut { sequence: "I"; enabled: win.ready && !vl.original; onActivated: vl.trimHere("start") }
+    Shortcut { sequence: "F"; enabled: win.ready && !vl.original; onActivated: vl.trimHere("end") }
     Shortcut { sequence: "Ctrl+,"; onActivated: sheet.open = !sheet.open }
     Shortcut { sequences: [StandardKey.Undo]; onActivated: vl.undo() }
     Shortcut { sequences: [StandardKey.Redo]; onActivated: vl.redo() }
@@ -514,7 +517,11 @@ ApplicationWindow {
                     visible: !!win.cur.key
                     onClicked: tkPop.opened ? tkPop.close() : tkPop.open()
                 }
-                Chip { text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: ", "mashup": "Mashup: " }[win.cur.kind] || "Live: ") + Math.floor(vl.versionDuration / 60) + ":" + ("0" + Math.floor(vl.versionDuration % 60)).slice(-2) : (win.cur.duration || "") }
+                Chip {
+                    text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: ", "mashup": "Mashup: " }[win.cur.kind] || "Live: ") + wave.fmt(vl.versionDuration) : (win.cur.duration || "")
+                    highlight: vl.trimmed          // con Inicio o Fin: lo que dura recortada
+                    tip: vl.trimmed ? "Recortada (entera dura " + wave.fmt(vl.duration) + ")" : ""
+                }
             }
             Repeater {
                 model: win.cur.warnings || []
@@ -779,6 +786,13 @@ ApplicationWindow {
             original: vl.original
             songKey: win.cur.path || ""
             onSeek: (t) => vl.seek(t)
+            trimStart: vl.trimStart
+            trimEnd: vl.trimEnd
+            trimmed: vl.trimmed
+            trimBars: vl.trimBars
+            onStartAt: (t) => vl.setTrimStart(t)
+            onEndAt: (t) => vl.setTrimEnd(t)
+            onClearTrim: vl.clearTrim()
         }
 
         // preparando la canción / montando la versión
@@ -846,10 +860,18 @@ ApplicationWindow {
                 font.features: { "tnum": 1 }
             }
             Item { Layout.fillWidth: true }
+            GlassButton {
+                visible: vl.trimmed && !vl.original
+                size: 30; fontSize: 12; iconSize: 14
+                icon: "reset"; text: "Quitar recorte"
+                tip: "Vuelve a la versión entera (⌘Z también)"
+                onClicked: vl.clearTrim()
+            }
             Text {
                 text: vl.original ? "Estás escuchando la canción original"
                     : wave.zoomed ? "Arrastra o desliza para moverte"
-                    : "Pulsa una parte o la onda para escucharla"
+                    : vl.trimmed ? "Arrastra Inicio y Fin para cambiarlos"
+                    : "Pulsa la onda para escucharla · clic derecho para el Inicio y el Fin"
                 color: vl.original ? "#ffd08a" : Qt.rgba(1, 1, 1, 0.45); font.pixelSize: 12
                 elide: Text.ElideRight
                 Layout.fillWidth: true; Layout.maximumWidth: implicitWidth

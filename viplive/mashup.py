@@ -72,6 +72,8 @@ class MashParams:
     vocal_db: float = 0.0          # retoque del volumen de la voz sobre lo automático
     clean_vocals: bool = True
     lufs: float | None = None
+    trim_start: int | None = None  # Inicio y Fin, como en arrange.LiveParams
+    trim_end: int | None = None
 
 
 ENDINGS = {"b": "Entra B con su voz", "a": "Solo la voz de A"}
@@ -564,10 +566,11 @@ def render(ta: R.Track, tb: R.Track, p: MashParams, master: bool = True,
               MASH: (f"Voz de {name_a}", "Voz"),
               MASH_B: (f"Entra {name_b}", "Entra B"),
               BEAT_OUTRO: ("Final instrumental", "Final")}
-    return MashResult(out, secs, cues, tb.analysis.grid.bar * scale, list(pl.warnings),
-                      [float(x) for x in obars], tb.analysis.variable, plan=pl,
-                      labels=labels, vocal_gain_db=gain_db, key=tb.analysis.key,
-                      bpm=bpm, scale=scale)
+    r = MashResult(out, secs, cues, tb.analysis.grid.bar * scale, list(pl.warnings),
+                   [float(x) for x in obars], tb.analysis.variable, plan=pl,
+                   labels=labels, vocal_gain_db=gain_db, key=tb.analysis.key,
+                   bpm=bpm, scale=scale)
+    return R.trim_result(r, p, master)          # Inicio y Fin (como en arrange.render)
 
 
 def make_cues(ta: R.Track, tb: R.Track, pl: Plan, obars: np.ndarray, name_b: str = "B"

@@ -116,19 +116,22 @@ class TrackCache:
 
 def last_result(t: R.Track, p: R.LiveParams) -> R.Result | None:
     """La última versión montada de esta canción, si es con estos mismos ajustes (y la
-    misma rejilla): volver a una canción o exportarla no la monta otra vez."""
+    misma rejilla): volver a una canción o exportarla no la monta otra vez. Se guarda
+    sin recortar: el Inicio y el Fin se aplican aquí (mover el Inicio no vuelve a montar)."""
     last = getattr(t, "_last_result", None)
-    if last is not None and last[0] is t.analysis and last[1] == p:
-        return last[2]
+    if last is not None and last[0] is t.analysis and last[1] == R.untrimmed(p):
+        return R.trim_result(last[2], p)
     return None
 
 
 def render_cached(t: R.Track, p: R.LiveParams) -> R.Result:
     r = last_result(t, p)
     if r is None:
-        r = R.render(t, p)
+        full = R.untrimmed(p)
+        r = R.render(t, full)
         # solo la última (cada una ocupa lo que la canción: ~40 MB por minuto)
-        t._last_result = (t.analysis, p, r)
+        t._last_result = (t.analysis, full, r)
+        r = R.trim_result(r, p)
     return r
 
 
@@ -372,7 +375,7 @@ class MashWorker(QThread):
                  wav: str | None = None):
         super().__init__()
         self.gen, self.item, self.cache, self.model = gen, item, cache, model
-        self.params = item.mash["params"]
+        self.params = R.untrimmed(item.mash["params"])   # la onda se ve entera (Inicio y Fin aparte)
         self.wav = wav
 
     def run(self):
