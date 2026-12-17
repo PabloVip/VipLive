@@ -24,6 +24,7 @@ from . import audio as AU
 from . import covers
 from . import export as X
 from . import mixpreview as MP
+from . import stretch as ST
 from . import waveitem
 from .watch import FolderWatcher
 from .models import DOWNLOAD_PREFIX
@@ -1129,8 +1130,11 @@ class Controller(QObject):
             num = lambda v: f"{v:.1f}".replace(".", ",")
             tip = (f"Para igualar el tempo, la 2.ª suena un {num(abs(tm.rate - 1) * 100)} % más "
                    f"{'rápida' if tm.rate > 1 else 'lenta'}")
-            tip += (f" y su tono {'sube' if st > 0 else 'baja'} {num(abs(st))} semitonos "
-                    "(en rekordbox, con Master Tempo, no cambia)." if abs(st) >= 0.3 else ".")
+            if ST.available():
+                tip += ", sin cambiar de tono (como con Master Tempo)."
+            else:
+                tip += (f" y su tono {'sube' if st > 0 else 'baja'} {num(abs(st))} semitonos "
+                        "(en rekordbox, con Master Tempo, no cambia)." if abs(st) >= 0.3 else ".")
         d["bpmTip"] = tip
         return d
 
