@@ -465,6 +465,7 @@ def render(ta: R.Track, tb: R.Track, p: MashParams, master: bool = True,
            names: tuple[str, str] | None = None) -> MashResult:
     """El mashup: la base (B) y la voz de A cuadrada encima. names: cómo se llaman las
     dos canciones en las partes («Voz de …», «Entra …»)."""
+    ta, tb = ta.pinned(p.clean_vocals), tb.pinned()     # la rejilla de ahora (ver arrange)
     pl = plan(ta, tb, p)
     secs = pl.sections
     obars = _out_bar_times(tb, secs)

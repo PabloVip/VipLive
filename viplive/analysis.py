@@ -913,9 +913,11 @@ def parse_key_tag(s: str) -> tuple[str, str] | None:
             for minor in (False, True):
                 if camelot(pc, minor) == f"{num}{letter}":
                     return _NOTES[pc] + ("m" if minor else ""), f"{num}{letter}"
-    m = re.fullmatch(r"([A-Ga-g])([#b♯♭]?)\s*(m|min|minor|maj|major)?", s)
-    if m:
-        alias = {"Db": "C#", "D#": "Eb", "Gb": "F#", "G#": "Ab", "A#": "Bb"}
+    # «Am», «A min», «A Minor», «C MAJOR»… (una «M» sola no: no se sabe qué es)
+    m = re.fullmatch(r"([A-Ga-g])([#b♯♭]?)\s*(m|[A-Za-z]{3,5})?", s)
+    if m and (m.group(3) or "m").lower() in ("m", "min", "minor", "maj", "major"):
+        alias = {"Db": "C#", "D#": "Eb", "Gb": "F#", "G#": "Ab", "A#": "Bb",
+                 "Cb": "B", "Fb": "E", "E#": "F", "B#": "C"}
         name = m.group(1).upper() + m.group(2).replace("♯", "#").replace("♭", "b")
         name = alias.get(name, name)
         if name in _NOTES:
@@ -936,10 +938,18 @@ def transpose_key(key: str | None, semitones: int) -> tuple[str | None, str | No
     return _NOTES[pc] + ("m" if minor else ""), camelot(pc, minor)
 
 
-def detect_key(audio: np.ndarray) -> tuple[str, str]:
+def detect_key(audio: np.ndarray) -> tuple[str | None, str | None]:
+    """Tonalidad (nombre, camelot); (None, None) si no hay nada armónico (silencio, o
+    solo el resto que deja la separación en una pista de batería sola)."""
     import librosa
+    if level_db(audio, 0, audio.shape[-1] / SR) <= -60:          # (level_db no baja de -60)
+        return None, None
     y = librosa.resample(audio.mean(0), orig_sr=SR, target_sr=22050)
-    ch = librosa.feature.chroma_cqt(y=y, sr=22050, hop_length=2048).mean(1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ch = librosa.feature.chroma_cqt(y=y, sr=22050, hop_length=2048).mean(1)
+    if not np.isfinite(ch).all() or np.ptp(ch) < 1e-6:
+        return None, None
     best = (-9.0, 0, False)
     for minor, prof in ((False, _TEMPERLEY[0]), (True, _TEMPERLEY[1])):
         for k in range(12):
@@ -1164,20 +1174,36 @@ def load_or_analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], 
     if a is None:
         a = analyze(path, audio, stems, model, None, progress)
         cfile.parent.mkdir(parents=True, exist_ok=True)
-        cfile.write_text(a.to_json())
+        _write_json(cfile, a)
     elif (not a.var_checked or a.grid_rev < GRID_REV) and audio is not None \
             and stems is not None:
         if progress:
             progress("Ajustando la rejilla al bombo…", 0.5)
+        before = a.to_json()
         try:
             if update_grid(a, audio, stems):
-                cfile.write_text(a.to_json())
+                _write_json(cfile, a)
         except Exception:
             _debug_exc()
+            a = Analysis.from_json(before)       # como estaba, no a medias
     return apply_file_hints(a, hints)
+
+
+def _write_json(cfile: Path, a: Analysis) -> None:
+    """Escribe el análisis de una vez: primero a un temporal y luego lo cambia por el de
+    antes. Si se corta a medias (disco lleno, la app se cierra), queda el anterior entero
+    y no un JSON cortado (que obligaría a reanalizar y perdería la rejilla a mano)."""
+    import os
+    import threading
+    tmp = cfile.with_name(f".{cfile.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    cfile.parent.mkdir(parents=True, exist_ok=True)    # clean_cache puede haberla borrado
+    try:
+        tmp.write_text(a.to_json())
+        os.replace(tmp, cfile)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def save_grid(path: str, model: str, a: Analysis) -> None:
     """Guarda la rejilla elegida (p. ej. corregida a mano) para la próxima vez."""
-    cfile = cache_dir(path, model) / "analysis.json"
-    cfile.write_text(a.to_json())
+    _write_json(cache_dir(path, model) / "analysis.json", a)
