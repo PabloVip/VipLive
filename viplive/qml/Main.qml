@@ -28,6 +28,7 @@ ApplicationWindow {
         function onToast(msg) { win.toast(msg) }
         function onAskOverwrite(n) { overwrite.count = n; overwrite.shown = true }
     }
+    readonly property var watch: vl.watch
 
     Shortcut { sequence: "Space"; enabled: !overwrite.shown; onActivated: vl.togglePlay() }
     Shortcut { sequence: "G"; onActivated: vl.markOne() }
@@ -110,9 +111,50 @@ ApplicationWindow {
                            : k === "finder" ? vl.revealSong(row) : vl.removeAt(row)
         }
 
+        // carpeta vigilada: lo nuevo que llegue se prepara y se exporta solo
+        Rectangle {
+            id: watchPill
+            visible: win.watch.on
+            anchors.top: sideHead.bottom; anchors.topMargin: 12
+            x: 18
+            width: Math.min(watchRow.implicitWidth + 24, parent.width - 36)
+            height: 28; radius: 14
+            color: Qt.rgba(1, 1, 1, watchMa.containsMouse ? 0.16 : 0.09)
+            border.color: Qt.rgba(1, 1, 1, 0.14)
+            Behavior on color { ColorAnimation { duration: 140 } }
+            Row {
+                id: watchRow
+                x: 12; anchors.verticalCenter: parent.verticalCenter
+                spacing: 7
+                Rectangle {
+                    id: watchDot
+                    width: 7; height: 7; radius: 3.5
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#7ee2a8"
+                    SequentialAnimation on opacity {
+                        running: watchPill.visible; loops: Animation.Infinite
+                        NumberAnimation { to: 0.35; duration: 1100; easing.type: Easing.InOutSine }
+                        NumberAnimation { to: 1.0; duration: 1100; easing.type: Easing.InOutSine }
+                    }
+                }
+                Text {
+                    width: Math.min(implicitWidth, win.side - 36 - 24 - 14)
+                    elide: Text.ElideRight
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Vigilando " + win.watch.name + (win.watch.waiting > 0 ? " · " + win.watch.waiting + " en curso" : "")
+                    color: Qt.rgba(1, 1, 1, 0.85); font.pixelSize: 12; font.weight: Font.DemiBold
+                }
+            }
+            MouseArea { id: watchMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: sheet.open = true }
+            ToolTipLite {
+                text: "Lo nuevo de " + win.watch.dirShort + " se exporta solo (" + win.watch.style + ", " + win.watch.fmt + ")"
+                show: watchMa.containsMouse
+            }
+        }
+
         ListView {
             id: list
-            anchors.top: sideHead.bottom; anchors.topMargin: 12
+            anchors.top: watchPill.visible ? watchPill.bottom : sideHead.bottom; anchors.topMargin: watchPill.visible ? 8 : 12
             anchors.left: parent.left; anchors.right: parent.right
             anchors.bottom: exportAll.visible ? exportAll.top : parent.bottom
             anchors.leftMargin: 10; anchors.rightMargin: 10; anchors.bottomMargin: 10
@@ -264,7 +306,7 @@ ApplicationWindow {
             spacing: 6
             width: parent.width - 60
             Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: "Aún no hay canciones"; color: Qt.rgba(1, 1, 1, 0.75); font.pixelSize: 14; font.weight: Font.DemiBold }
-            Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: "Arrástralas a la ventana"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 12 }
+            Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; text: win.watch.on ? "Las nuevas de " + win.watch.name + " aparecerán aquí" : "Arrástralas a la ventana"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 12 }
         }
 
         GlassButton {
@@ -294,10 +336,11 @@ ApplicationWindow {
         id: empty
         backdrop: backdrop
         visible: !win.hasSong
-        width: 460; height: 300
+        width: 460; height: emptyCol.implicitHeight + 80
         anchors.centerIn: mainArea
         radius: 32
         Column {
+            id: emptyCol
             anchors.centerIn: parent
             spacing: 14
             Rectangle {
@@ -318,6 +361,14 @@ ApplicationWindow {
                 accent: true; size: 40; fontSize: 14
                 icon: "plus"; text: "Elegir canciones…"
                 onClicked: vl.openFiles()
+            }
+            GlassButton {
+                visible: !win.watch.on
+                anchors.horizontalCenter: parent.horizontalCenter
+                size: 32; fontSize: 12; iconSize: 15
+                icon: "eye"; text: "Vigilar una carpeta…"
+                tip: "Lo que llegue a la carpeta se prepara y se exporta solo"
+                onClicked: vl.setWatch(true)
             }
         }
     }
