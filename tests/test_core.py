@@ -761,7 +761,29 @@ def test_no_silent_gap_after_intro(song):
         for k in range(2):        # los dos pulsos que en el original son silencio
             seg = r.audio[:, o + int(k * beat * SR) + 400:o + int((k + 1) * beat * SR) - 400]
             assert _rms_db(seg) > -45, (preset, k, _rms_db(seg))
-        assert R._silent_head(np.zeros((2, SR), np.float32)) == 0
+        assert R._silent_head(np.zeros((2, SR), np.float32)) == SR
+
+
+def test_no_silent_bar_after_intro(song):
+    """La versión corta y la extended pueden empezar la canción en un compás que no suena
+    (el compás 0 suele empezar antes que el archivo): antes quedaba un compás entero en
+    silencio tras la intro; ahora la intro sigue sonando hasta que entra la música."""
+    t = make_track(song)
+    bt = t.analysis.bar_times
+    beat = t.analysis.grid.beat
+    a0, a1 = int(bt[12] * SR), int(bt[13] * SR)
+    t.mix = t.mix.copy(); t.mix[:, a0:a1] = 0
+    t.stems = {k: v.copy() for k, v in t.stems.items()}
+    for v in t.stems.values():
+        v[:, a0:a1] = 0
+    for preset in ("Extended", "Short Edit"):
+        p = R.replace(R.default_params(t, preset), start_bar=12)
+        r = R.render(t, p, master=False)
+        nxt = next(s for s in r.sections if s.kind == R.FULL)
+        o = int(nxt.out_start * SR)
+        for k in range(4):        # el compás entero, que en el original es silencio
+            seg = r.audio[:, o + int(k * beat * SR) + 400:o + int((k + 1) * beat * SR) - 400]
+            assert _rms_db(seg) > -45, (preset, k, _rms_db(seg))
 
 
 def test_voice_alone_at_entry(song):

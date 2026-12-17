@@ -680,13 +680,16 @@ def _extract(x: np.ndarray, a: int, b: int) -> np.ndarray:
 
 def _silent_head(x: np.ndarray, floor_db: float = -45.0) -> int:
     """Muestras de silencio al principio de x (hasta que algo supera floor_db dBFS o queda
-    a menos de 30 dB de lo más fuerte del trozo)."""
+    a menos de 30 dB de lo más fuerte del trozo). Si todo x es silencio, todo x: p. ej.
+    un compás 0 que empieza antes que el archivo, donde no suena nada."""
     hop = int(0.005 * SR)
     m = np.abs(x).max(0)
     n = len(m) // hop
     if n == 0:
         return 0
     pk = m[:n * hop].reshape(n, hop).max(1)
+    if pk.max() <= 10 ** (floor_db / 20):
+        return x.shape[1]
     thr = max(10 ** (floor_db / 20), pk.max() * 10 ** (-30 / 20))
     loud = np.nonzero(pk > thr)[0]
     return int(loud[0] * hop) if len(loud) else 0
