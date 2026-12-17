@@ -62,6 +62,7 @@ KINDS = ["live", "extended", "short"]      # orden del selector (y de la tecla X
 KIND_PRESET = {"extended": "Extended", "short": "Short Edit"}
 FORMATS = [(".mp3", "MP3"), (".wav", "WAV"), (".aiff", "AIFF"), (".flac", "FLAC")]
 LUFS = [(None, "Original"), (-9.0, "−9 LUFS"), (-11.0, "−11"), (-14.0, "−14")]
+TRIM_KEYS = ("trim_start", "trim_end")     # Inicio y Fin (arrange.LiveParams)
 SESSION = Path(os.environ.get("VIPLIVE_SESSION") or
                Path.home() / "Library" / "Application Support" / "VipLive" / "sesion.json")
 
@@ -79,6 +80,15 @@ def tk_of(it: Item) -> tuple[float | None, int]:
         return it.params.target_bpm, it.params.semitones
     d = {**(it.saved or {}), **(it.overrides or {})}
     return d.get("target_bpm"), int(d.get("semitones") or 0)
+
+
+def trim_of(it: Item) -> dict:
+    """El Inicio y el Fin de una canción (los que tenga), aunque aún no se haya abierto."""
+    if it.params is not None:
+        d = asdict(it.params)
+    else:
+        d = {**(it.saved or {}), **(it.overrides or {})}
+    return {k: d[k] for k in TRIM_KEYS if d.get(k) is not None}
 
 
 def tk_params(it: Item) -> R.LiveParams:
@@ -233,6 +243,7 @@ class Controller(QObject):
     askOverwrite = Signal(int)
     mixChanged = Signal()
     mixPositionChanged = Signal()
+    trimChanged = Signal()             # Inicio y Fin (también cuando cambia la versión)
 
     def __init__(self):
         super().__init__()
@@ -304,7 +315,13 @@ class Controller(QObject):
         # en cuanto está listo
         self._pending_pos = None
         self.player.mediaStatusChanged.connect(self._media_status)
-        self.player.positionChanged.connect(lambda _: self.positionChanged.emit())
+        self.player.positionChanged.connect(self._player_pos)
+        self.resultChanged.connect(self.trimChanged)
+        # con Fin, la escucha se para ahí (con precisión: el reproductor avisa cada ~50 ms)
+        self._prev_ms = 0
+        self.trim_timer = QTimer(singleShot=True)
+        self.trim_timer.setTimerType(Qt.PreciseTimer)
+        self.trim_timer.timeout.connect(self._trim_stop)
         self.player.playbackStateChanged.connect(lambda _: self.playingChanged.emit())
         # «Escuchar la mezcla»: un reproductor aparte, para no tocar el de la canción
         self._mix = {"state": "idle"}
@@ -405,11 +422,12 @@ class Controller(QObject):
                 it.custom = bool(e.get("custom"))
                 it.saved = e.get("params") if it.custom else None
                 tk = {k: v for k, v in (e.get("params") or {}).items()
-                      if k in ("target_bpm", "semitones") and v}
+                      if (k in ("target_bpm", "semitones") and v) or
+                      (k in TRIM_KEYS and v is not None)}
                 it.was_exported = bool(e.get("exported"))
                 it.out_file = str(e.get("out_file") or "")
                 it.overrides = e.get("overrides") or None
-                if tk and not it.custom:     # tempo y tono, aunque el estilo esté sin tocar
+                if tk and not it.custom:     # tempo, tono y recorte, aunque el estilo esté sin tocar
                     it.overrides = {**(it.overrides or {}), **tk}
             sel = data.get("selected", 0)
             self.select(sel if 0 <= sel < len(self.items) else 0)
@@ -653,9 +671,13 @@ class Controller(QObject):
             return self.track.mix.shape[1] / AU.SR
         return self.result.audio.shape[1] / AU.SR if self.result else 0.0
 
-    @Property(float, notify=resultChanged)
+    @Property(float, notify=trimChanged)
     def versionDuration(self):
-        return self.result.audio.shape[1] / AU.SR if self.result else 0.0
+        """Lo que dura la versión que se exporta (con Inicio y Fin)."""
+        if not self.result:
+            return 0.0
+        t0, t1 = self._trim_span()
+        return t1 - t0
 
     @Property(bool, notify=resultChanged)
     def original(self):
@@ -1063,7 +1085,9 @@ class Controller(QObject):
             self.select(other)
             return
         self._snapshot_mash(it)
-        self._set_mash(it, (ib, ia, replace(it.mash["params"], shift=None), "",
+        # (el Inicio y el Fin eran de la otra versión: se quitan)
+        self._set_mash(it, (ib, ia, replace(it.mash["params"], shift=None, trim_start=None,
+                                            trim_end=None), "",
                             "lista" if it.status in READY else it.status))
 
     # ⌘Z en un mashup: cada estado es (voz, base, ajustes, exportado, estado)
@@ -1080,7 +1104,15 @@ class Controller(QObject):
         path = f"{MASH_PREFIX}{ia.path}|{ib.path}"
         if path != it.path and (self._row(path) >= 0 or self.busy):
             return False      # ese mashup ya está en la lista, o se exporta con estas dos
+        only_trim = path == it.path and R.untrimmed(params) == R.untrimmed(it.mash["params"])
         it.mash["a"], it.mash["b"], it.mash["params"] = ia, ib, params
+        if only_trim:                        # solo el Inicio o el Fin: no se vuelve a montar
+            it.out_file, it.status = out_file, status
+            self.model.changed(self.idx)
+            self._touch()
+            self.curChanged.emit()
+            self.trimChanged.emit()
+            return True
         it.path, it.analysis = path, ib.analysis
         it.out_file, it.status = out_file, status
         self.model.changed(self.idx)
@@ -1385,7 +1417,16 @@ class Controller(QObject):
 
     def _restore(self, it: Item, state):
         params, preset, custom, analysis = state
+        only_trim = analysis is it.analysis and it.params is not None and params is not None \
+            and R.untrimmed(params) == R.untrimmed(it.params)
         it.params, it.preset, it.custom = params, preset, custom
+        if only_trim:                        # ⌘Z del Inicio o el Fin: no se vuelve a montar
+            self._last_change = None
+            self._touch()
+            self.curChanged.emit()
+            self.paramsChanged.emit()
+            self.trimChanged.emit()
+            return
         if analysis is not it.analysis:
             it.analysis = analysis
             if self.track:
@@ -1431,7 +1472,7 @@ class Controller(QObject):
 
     # Lo que es de cada canción (dónde canta, dónde entra la batería, su tono) no se copia.
     # El tempo sí: «todas a 100» (las que estén lejos de 100 se quedan como están).
-    SONG_SPECIFIC = ("start_bar", "end_bar", "acapella_bars", "lufs", "semitones")
+    SONG_SPECIFIC = ("start_bar", "end_bar", "acapella_bars", "lufs", "semitones", *TRIM_KEYS)
 
     @Slot()
     def applyToAll(self):
@@ -1445,6 +1486,7 @@ class Controller(QObject):
             if it is cur or it.status == "error" or it.mash:
                 continue
             semis = tk_of(it)[1]
+            trims = trim_of(it)               # su Inicio y Fin se quedan
             it.preset, it.custom, it.saved = cur.preset, cur.custom, None
             if cur.custom and it.params is not None:
                 it.params = replace(it.params, **extra)
@@ -1454,6 +1496,7 @@ class Controller(QObject):
                     {"target_bpm": cur.params.target_bpm}
                 if semis:
                     it.overrides["semitones"] = semis
+                it.overrides.update(trims)
             n += 1
         self.model.changed_all()            # el tempo nuevo sale en la lista
         self._touch()
@@ -1536,6 +1579,152 @@ class Controller(QObject):
         if st is not None:
             self.setSemitones(st)
 
+    # ------------------------------------------------------------------ Inicio y Fin
+    # Dónde empieza y acaba la versión que se exporta. Se marcan sobre la versión entera
+    # (lo de fuera se ve apagado), en líneas de compás; se guardan en compases (el Inicio
+    # desde el principio, el Fin desde el final: ver arrange.trim). Como el tempo y el
+    # tono, no son del estilo: no lo marcan como tocado, ni se copian con «Aplicar a
+    # todas»; al cambiar de estilo se quitan (la versión es otra).
+    def _trim_params(self):
+        it = self._cur_item()
+        if not it:
+            return None
+        return it.mash["params"] if it.mash else it.params
+
+    def _trim_span(self) -> tuple[float, float]:
+        """(Inicio, Fin) en segundos de la versión entera que se ve."""
+        r, p = self.result, self._trim_params()
+        if r is None:
+            return 0.0, 0.0
+        dur = r.audio.shape[1] / AU.SR
+        if p is None:
+            return 0.0, dur
+        return R.trim_span(r.bar_times, dur, p.trim_start, p.trim_end)
+
+    @Property(bool, notify=trimChanged)
+    def trimmed(self):
+        p = self._trim_params()
+        return bool(self.result is not None and p is not None and
+                    R.trim_bars(self.result.bar_times, p.trim_start, p.trim_end) is not None)
+
+    @Property(float, notify=trimChanged)
+    def trimStart(self):
+        """Inicio, en segundos de la versión entera (0 sin recorte)."""
+        return self._trim_span()[0]
+
+    @Property(float, notify=trimChanged)
+    def trimEnd(self):
+        """Fin, en segundos de la versión entera (su duración sin recorte)."""
+        return self._trim_span()[1]
+
+    @Property("QVariantList", notify=resultChanged)
+    def trimBars(self):
+        """Líneas de compás de la versión (donde pueden ir el Inicio y el Fin), con el
+        final de la última parte."""
+        return R.version_bars(self.result.bar_times) if self.result else []
+
+    def _set_trim(self, start: int | None, end: int | None):
+        it, p = self._cur_item(), self._trim_params()
+        if p is None or (p.trim_start, p.trim_end) == (start, end):
+            return
+        if it.mash:
+            self._snapshot_mash(it)
+            it.mash["params"] = replace(p, trim_start=start, trim_end=end)
+        else:
+            self._snapshot(it)
+            it.params = replace(p, trim_start=start, trim_end=end)
+        self._touch()
+        self.paramsChanged.emit()
+        self.trimChanged.emit()
+        self._arm_trim_stop()
+
+    def _trim_bars_now(self) -> tuple[list[float], int, int, int | None] | None:
+        """(compases, cuántos hay, Inicio, Fin) de la versión abierta."""
+        p = self._trim_params()
+        if self.result is None or p is None or self._orig_on:
+            return None
+        bt = R.version_bars(self.result.bar_times)
+        n = len(bt) - 1
+        if n < 1:
+            return None
+        tb = R.trim_bars(self.result.bar_times, p.trim_start, p.trim_end) or (0, None)
+        return bt, n, tb[0], tb[1]
+
+    @Slot(float)
+    def setTrimStart(self, t: float):
+        """El Inicio en la línea de compás más cercana a t (s de la versión entera)."""
+        now = self._trim_bars_now()
+        if now is None:
+            return
+        bt, n, i0, i1 = now
+        i = int(np.argmin(np.abs(np.asarray(bt[:n]) - t)))
+        if i1 is not None and i >= i1:
+            i = i1 - 1                       # siempre antes del Fin
+        self._set_trim(i or None, self._trim_params().trim_end if i1 is not None else None)
+
+    @Slot(float)
+    def setTrimEnd(self, t: float):
+        """El Fin en la línea de compás más cercana a t (o al final de todo, con la cola
+        del final)."""
+        now = self._trim_bars_now()
+        if now is None:
+            return
+        bt, n, i0, i1 = now
+        dur = self.result.audio.shape[1] / AU.SR
+        cands = list(bt[i0 + 1:n + 1])
+        tail = dur - bt[n] > 0.05            # hay cola (eco, fundido…) tras el último compás
+        if tail:
+            cands.append(dur)
+        k = int(np.argmin(np.abs(np.asarray(cands) - t)))
+        if tail and k == len(cands) - 1 or not tail and i0 + 1 + k == n:
+            end = None                       # hasta el final: sin Fin
+        else:
+            end = n - (i0 + 1 + k)
+        self._set_trim(self._trim_params().trim_start if i0 else None, end)
+
+    @Slot(str)
+    def trimHere(self, which: str):
+        """Inicio («start») o Fin («end») donde está el cursor (teclas I y F)."""
+        if self.result is None or self._orig_on:
+            return
+        t = self._pos_ms() / 1000
+        if which == "start":
+            self.setTrimStart(t)
+        else:
+            self.setTrimEnd(t)
+
+    @Slot()
+    def clearTrim(self):
+        if self._trim_params() is not None:
+            self._set_trim(None, None)
+
+    def _player_pos(self, ms: int):
+        self.positionChanged.emit()
+        prev, self._prev_ms = self._prev_ms, ms
+        if not self.playing or not self.trimmed or self._orig_on:
+            return
+        t1 = int(self._trim_span()[1] * 1000)
+        if prev < t1 <= ms:
+            self._trim_stop()                # se ha pasado (el temporizador no llegó)
+        elif ms < t1 and t1 - ms < 400 and not self.trim_timer.isActive():
+            self.trim_timer.start(t1 - ms)
+
+    def _arm_trim_stop(self):
+        self.trim_timer.stop()
+        self._prev_ms = self.player.position()
+
+    def _trim_stop(self):
+        """La escucha llega al Fin: se para ahí (lo de después no sale en la versión)."""
+        if not self.playing or not self.trimmed or self._orig_on:
+            return
+        t1 = self._trim_span()[1]
+        ms = self.player.position()
+        if ms > t1 * 1000 + 400 or ms < t1 * 1000 - 450:
+            return                           # se ha movido a otro sitio entretanto
+        self.player.pause()
+        self._set_pos(int(t1 * 1000))
+        self._prev_ms = int(t1 * 1000)
+
     # ------------------------------------------------------------------ escucha
     def _start_render(self):
         it = self._cur_item()
@@ -1565,8 +1754,11 @@ class Controller(QObject):
         if not self.track or not it or not it.params:
             return
         self.gen += 1
-        self._gen_params = (self.gen, it.path, it.analysis, it.params)
-        w = RenderWorker(self.gen, self.track, it.params, self._wav_name("preview"))
+        # se monta entera: el Inicio y el Fin se ven sobre ella (y no hace falta volver
+        # a montar al moverlos)
+        full = R.untrimmed(it.params)
+        self._gen_params = (self.gen, it.path, it.analysis, full)
+        w = RenderWorker(self.gen, self.track, full, self._wav_name("preview"))
         w.done.connect(self._rendered)
         w.failed.connect(self._render_failed)
         self.renderers.add(w)
@@ -1615,10 +1807,13 @@ class Controller(QObject):
         bands, env, wav = ready
         was = self.playing
         pos = self._pos_ms()
+        opened = self.result is None
         if self._orig_on and self.result is not None:   # se estaba escuchando el original
             pos = int(1000 * self._s2v_with(r, pos / 1000, self._ab_hint(pos / 1000)))
             self._orig_on = False
         self.result = r
+        if opened and pos == 0:              # recién abierta: se escucha desde el Inicio
+            pos = int(self._trim_span()[0] * 1000)
         g = getattr(self, "_gen_params", None)
         self._result_params = g[1:] if g and g[0] == gen else None
         self._set_wave(bands)
@@ -1664,6 +1859,10 @@ class Controller(QObject):
         if self.playing:
             self.player.pause()
         else:
+            t0, t1 = self._trim_span()
+            pos = self._pos_ms() / 1000
+            if not self._orig_on and self.trimmed and (pos >= t1 - 0.05 or pos < 0.01):
+                self._set_pos(int(t0 * 1000))   # en el Fin (o al principio): desde el Inicio
             self.player.play()
 
     @Slot(float)
@@ -1671,7 +1870,9 @@ class Controller(QObject):
         if not self.result:
             return
         self.stopMix()                       # se vuelve a la canción
+        self._arm_trim_stop()
         self._set_pos(int(max(t, 0) * 1000))
+        self._prev_ms = int(max(t, 0) * 1000)
         if not self.playing:
             self.player.play()
 

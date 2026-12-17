@@ -3,6 +3,9 @@
 // alrededor del ratón; desplazar en horizontal o arrastrar mueve la vista; mientras suena,
 // la vista sigue al cursor (salvo que la muevas tú). Con zoom aparece abajo la canción
 // entera con la ventana que se ve, que también se puede arrastrar.
+// Inicio y Fin: dos marcas que se arrastran (con imán a las líneas de compás; con ⇧, de
+// 4 en 4 compases), o clic derecho «Empezar aquí» / «Acabar aquí», o ⌥ + clic (Inicio)
+// y ⌥⇧ + clic (Fin). Lo que queda fuera se ve apagado y no sale en la versión.
 import QtQuick
 import QtQuick.Effects
 import VipLive
@@ -19,6 +22,42 @@ Item {
     property string songKey: ""          // al cambiar de canción se ve entera otra vez
     property bool original: false
     signal seek(real t)
+
+    // ---- Inicio y Fin (segundos de la versión entera); trimBars: líneas de compás
+    property real trimStart: 0
+    property real trimEnd: duration
+    property bool trimmed: false
+    property var trimBars: []
+    readonly property bool canTrim: !original && trimBars.length > 1
+    signal startAt(real t)
+    signal endAt(real t)
+    signal clearTrim()
+
+    // la línea de compás más cercana a t para el Inicio (antes del Fin) o para el Fin
+    // (después del Inicio, o el final de todo si hay cola). Con phrase, de 4 en 4.
+    // Devuelve {t, bar} (bar: número de compás, desde 1, de la línea; 0 = el final)
+    function snapTrim(t, which, phrase) {
+        var b = trimBars, n = b.length - 1, best = -1, bd = 1e9, i, d
+        if (n < 1) return { t: which === "start" ? 0 : duration, bar: 0 }
+        if (which === "start") {
+            for (i = 0; i < n && b[i] < trimEnd - 1e-3; i++) {
+                if (phrase && i % 4 !== 0) continue
+                d = Math.abs(b[i] - t)
+                if (d < bd) { bd = d; best = i }
+            }
+            if (best < 0) best = 0
+            return { t: b[best], bar: best + 1 }
+        }
+        for (i = 1; i <= n; i++) {
+            if (b[i] <= trimStart + 1e-3 || (phrase && i % 4 !== 0 && i !== n)) continue
+            d = Math.abs(b[i] - t)
+            if (d < bd) { bd = d; best = i }
+        }
+        var tail = duration - b[n] > 0.05
+        if (best < 0 || (tail && Math.abs(duration - t) < bd) || (!tail && best === n))
+            return { t: duration, bar: 0 }
+        return { t: b[best], bar: best + 1 }
+    }
 
     // ---- vista: [viewStart, viewStart + viewLen] segundos
     property real viewStart: 0
@@ -296,14 +335,30 @@ Item {
             property real pressX: 0
             property real startView: 0
             cursorShape: dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-            onPressed: (m) => { pressX = m.x; startView = w.viewStart; dragging = false }
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onPressed: (m) => {
+                if (m.button === Qt.RightButton) {          // Inicio y Fin aquí
+                    if (w.canTrim) {
+                        trimMenu.at = w.tAt(m.x)
+                        trimMenu.showAt(area, Math.min(m.x, area.width - trimMenu.width), m.y)
+                    }
+                    return
+                }
+                pressX = m.x; startView = w.viewStart; dragging = false
+            }
             onPositionChanged: (m) => {
-                if (!pressed || !w.zoomed) return
+                if (!pressed || !w.zoomed || !(pressedButtons & Qt.LeftButton)) return
                 if (!dragging && Math.abs(m.x - pressX) > 4) { dragging = true; zoomAnim.stop(); w.follow = false }
                 if (dragging) w.viewStart = w.clampStart(startView - (m.x - pressX) / area.width * w.viewLen)
             }
             onReleased: (m) => {
-                if (!dragging) { w.follow = true; w.seek(w.tAt(Math.max(0, Math.min(m.x, area.width)))) }
+                if (m.button === Qt.RightButton) return
+                var t = w.tAt(Math.max(0, Math.min(m.x, area.width)))
+                if (!dragging && (m.modifiers & Qt.AltModifier) && w.canTrim) {
+                    // ⌥ + clic: Inicio; ⌥⇧ + clic: Fin
+                    if (m.modifiers & Qt.ShiftModifier) w.endAt(t)
+                    else w.startAt(t)
+                } else if (!dragging) { w.follow = true; w.seek(t) }
                 dragging = false
             }
             onCanceled: dragging = false
@@ -363,6 +418,148 @@ Item {
         }
     }
 
+    // ---- Inicio y Fin: lo de fuera, apagado; y las dos marcas
+    Rectangle {
+        visible: w.canTrim && width > 0.5
+        x: 0; y: 0
+        width: Math.max(0, Math.min(w.xOf(startMark.t), w.width))
+        height: area.y + area.height + 14
+        color: Qt.rgba(0.02, 0.02, 0.05, 0.55)
+    }
+    Rectangle {
+        visible: w.canTrim && width > 0.5
+        x: Math.max(0, Math.min(w.xOf(endMark.t), w.width))
+        y: 0; width: w.width - x
+        height: area.y + area.height + 14
+        color: Qt.rgba(0.02, 0.02, 0.05, 0.55)
+    }
+    TrimMark { id: startMark; which: "start"; t: dragging ? dragT : w.trimStart }
+    TrimMark { id: endMark; which: "end"; t: dragging ? dragT : w.trimEnd }
+
+    component TrimMark: Item {
+        id: mk
+        property string which: "start"
+        property real t: 0
+        property bool dragging: false
+        property real dragT: 0
+        property int dragBar: 0
+        readonly property bool isStart: which === "start"
+        readonly property bool moved: isStart ? w.trimStart > 1e-3 : w.trimEnd < w.duration - 1e-3
+        readonly property bool hot: dragging || grip.containsMouse || pillMa.containsMouse
+        visible: w.canTrim && x >= -8 && x <= w.width + 8
+        x: Math.max(0, Math.min(w.xOf(t), w.width))
+        y: 30
+        height: area.y + area.height + 14 - 30
+        opacity: moved || hot ? 1 : 0.5
+        Behavior on opacity { NumberAnimation { duration: 140 } }
+        // la línea
+        Rectangle {
+            x: mk.isStart ? 0 : -2; width: 2; height: parent.height; radius: 1
+            color: "#ffd166"
+        }
+        // la etiqueta (Inicio hacia dentro, Fin hacia dentro)
+        Rectangle {
+            id: pill
+            y: area.y - 30 + 4
+            x: mk.isStart ? 0 : -width
+            width: pillTxt.implicitWidth + 14; height: 20
+            topLeftRadius: mk.isStart ? 0 : 7; bottomLeftRadius: mk.isStart ? 0 : 7
+            topRightRadius: mk.isStart ? 7 : 0; bottomRightRadius: mk.isStart ? 7 : 0
+            color: mk.hot ? "#ffd166" : Qt.rgba(1, 0.82, 0.4, 0.88)
+            Text {
+                id: pillTxt; anchors.centerIn: parent
+                text: mk.dragging ? (mk.dragBar > 0 ? "Compás " + mk.dragBar : "Final")
+                                  : (mk.isStart ? "Inicio" : "Fin")
+                color: "#1d1606"; font.pixelSize: 10; font.weight: Font.Bold
+            }
+            MouseArea {
+                id: pillMa
+                anchors.fill: parent; anchors.margins: -2
+                hoverEnabled: true
+                cursorShape: Qt.SizeHorCursor
+                onPressed: (m) => mk.grab(mapToItem(w, m.x, m.y).x, m.modifiers)
+                onPositionChanged: (m) => { if (pressed) mk.drag(mapToItem(w, m.x, m.y).x, m.modifiers) }
+                onReleased: mk.drop()
+                onCanceled: mk.dragging = false
+            }
+            ToolTipLite {
+                anchors.horizontalCenter: undefined
+                x: mk.isStart ? 0 : pill.width - width
+                text: mk.isStart ? "Dónde empieza la versión (I) · ⇧: de 4 en 4 compases"
+                                 : "Dónde acaba la versión (F) · ⇧: de 4 en 4 compases"
+                show: (pillMa.containsMouse || grip.containsMouse) && !mk.dragging
+            }
+        }
+        // mientras se arrastra: lo que va a durar
+        Rectangle {
+            visible: mk.dragging
+            y: pill.y + pill.height + 4
+            x: mk.isStart ? 0 : -width
+            width: durTxt.implicitWidth + 12; height: 18; radius: 6
+            color: Qt.rgba(0, 0, 0, 0.6)
+            Text {
+                id: durTxt; anchors.centerIn: parent
+                text: "Dura " + w.fmt(mk.isStart ? w.trimEnd - mk.dragT : mk.dragT - w.trimStart)
+                color: "white"; font.pixelSize: 10; font.features: { "tnum": 1 }
+            }
+        }
+        // agarre a lo largo de la línea (un clic sin arrastrar escucha desde ahí)
+        MouseArea {
+            id: grip
+            x: -6; width: 12; height: parent.height
+            hoverEnabled: true
+            cursorShape: Qt.SizeHorCursor
+            property real pressX: 0               // (en la onda: la marca se mueve al arrastrar)
+            property bool moved: false
+            onPressed: (m) => {
+                pressX = mapToItem(w, m.x, m.y).x; moved = false
+                mk.grab(pressX, m.modifiers)
+            }
+            onPositionChanged: (m) => {
+                if (!pressed) return
+                var x = mapToItem(w, m.x, m.y).x
+                if (Math.abs(x - pressX) >= 3) moved = true
+                if (moved) mk.drag(x, m.modifiers)
+            }
+            onReleased: (m) => {
+                if (!moved) {                             // clic: escuchar desde ahí
+                    mk.dragging = false
+                    w.follow = true
+                    w.seek(w.tAt(Math.max(0, Math.min(pressX, w.width))))
+                } else mk.drop()
+            }
+            onCanceled: mk.dragging = false
+        }
+        property real grabDx: 0             // dónde se ha cogido, respecto a la línea
+        function grab(px, mods) {
+            zoomAnim.stop()
+            grabDx = px - w.xOf(t)
+            var s = w.snapTrim(t, which, false)
+            dragT = t; dragBar = s.bar
+            dragging = true
+        }
+        function drag(px, mods) {
+            var s = w.snapTrim(w.tAt(Math.max(0, Math.min(px - grabDx, w.width))), which,
+                               (mods & Qt.ShiftModifier) !== 0)
+            dragT = s.t; dragBar = s.bar
+        }
+        function drop() {
+            if (!dragging) return
+            if (isStart) w.startAt(dragT); else w.endAt(dragT)
+            dragging = false
+        }
+    }
+
+    GlassMenu {
+        id: trimMenu
+        property real at: 0
+        width: 200
+        title: w.fmt(at)
+        actions: [{ key: "start", label: "Empezar aquí" }, { key: "end", label: "Acabar aquí" }]
+                 .concat(w.trimmed ? [{ key: "clear", label: "Quitar recorte" }] : [])
+        onChosen: (k) => k === "start" ? w.startAt(at) : k === "end" ? w.endAt(at) : w.clearTrim()
+    }
+
     // ---- la canción entera con la ventana que se ve (solo con zoom)
     Item {
         id: ov
@@ -394,6 +591,16 @@ Item {
             height: parent.height; radius: 6
             color: Qt.rgba(1, 1, 1, ovMa.containsMouse || ovMa.pressed ? 0.20 : 0.13)
             border.color: Qt.rgba(1, 1, 1, 0.65); border.width: 1
+        }
+        Rectangle {
+            visible: w.canTrim && w.trimmed
+            width: ov.xOf(w.trimStart); height: parent.height; radius: 7
+            color: Qt.rgba(0.02, 0.02, 0.05, 0.6)
+        }
+        Rectangle {
+            visible: w.canTrim && w.trimmed
+            x: ov.xOf(w.trimEnd); width: parent.width - x; height: parent.height; radius: 7
+            color: Qt.rgba(0.02, 0.02, 0.05, 0.6)
         }
         Rectangle { x: ov.xOf(w.shownPos) - 0.75; width: 1.5; height: parent.height; color: "white" }
         MouseArea {

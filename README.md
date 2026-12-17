@@ -80,6 +80,18 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   distinto, la siguiente se acelera o frena como en un plato sin Master Tempo (cambia un
   poco el tono); con más de un 8 % de diferencia avisa. También dice si los tonos casan
   (rueda Camelot). **Espacio** la pausa, **Esc** la cierra y la canción sigue donde estaba.
+- **Inicio y Fin** (recortar la versión): dos marcas en la onda que se arrastran, con imán
+  a las líneas de compás (con **⇧**, de 4 en 4 compases); también clic derecho en la onda →
+  «Empezar aquí» / «Acabar aquí», **⌥ + clic** (Inicio) y **⌥⇧ + clic** (Fin), o las teclas
+  **I** y **F** donde está el cursor. Lo de fuera se ve apagado, la escucha se para en el
+  Fin y el chip de duración dice lo que dura recortada; «Quitar recorte» (o ⌘Z) la deja
+  entera. Se corta en la línea de compás (el Fin, 12 ms antes del golpe siguiente y con un
+  fundido de 6 ms: sin clic) y el archivo exportado, la rejilla y los hot cues del XML
+  empiezan en el Inicio (si el Inicio cae a mitad de una parte, su cue pasa al principio).
+  Se guarda en compases: el Inicio contado desde el principio y el Fin desde el final, así
+  al cambiar los compases de la intro el Fin sigue en el mismo sitio de la música; al
+  cambiar de estilo se quita. Es de cada canción: no se copia con «Aplicar a todas». Vale
+  también en el Extended, la Corta y los mashups.
 - **Comparar con el original** (Versión | Original, junto al botón de escuchar): salta a la
   canción original en el mismo momento musical, y al volver, a ese punto de la versión.
 - **Arrastrar a rekordbox**: una canción ya exportada se arrastra desde la lista a
