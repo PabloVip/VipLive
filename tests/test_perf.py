@@ -127,6 +127,7 @@ def test_cached_analysis_same_as_full_load(tmp_path, monkeypatch):
     from viplive import separation as S
     from viplive import workers as W
     path, cdir = _fake_cached_song(tmp_path, monkeypatch)
+    (cdir / "voice.txt").write_text(S.VOICE_TAG)       # con la voz del modelo de voz
     got = W.cached_analysis(path, S.MODEL, FH.from_file(path))
     ref = A.load_or_analyze(path, None, None, S.MODEL, FH.from_file(path))
     assert got is not None and got.to_json() == ref.to_json()

@@ -1,4 +1,5 @@
-"""Separación en pistas (voz, batería, bajo, melodía) con Demucs, con caché en disco."""
+"""Separación en pistas (voz, batería, bajo, melodía), con caché en disco: la voz con el
+modelo de voz (voice.py) si está, y Demucs para el resto."""
 
 from __future__ import annotations
 
@@ -63,25 +64,119 @@ def _device() -> str:
 
 _models: dict = {}
 
+# La voz sale del modelo de voz (voice.py) si está descargado; se apunta en voice.txt de
+# la caché de la canción. Una canción separada antes solo con Demucs rehace la voz (y la
+# melodía, que es lo que queda) la próxima vez: conserva su análisis y su rejilla.
+VOICE_TAG = "kim-mbr-ac9b0614"
+
+
+def vocals_ok(cdir: Path) -> bool:
+    """La voz guardada ya es la del modelo de voz (o no hay modelo de voz que usar)."""
+    try:
+        return (cdir / "voice.txt").read_text().strip() == VOICE_TAG
+    except OSError:
+        return False
+
+
+def voice_ready() -> bool:
+    """Se puede separar la voz con el modelo de voz (pesos descargados y torch)."""
+    try:
+        from . import models as M
+        import torch  # noqa: F401
+        return M.kim_file().local() is not None
+    except Exception:
+        return False
+
+
+def _write(cdir: Path, stems: dict[str, np.ndarray], names=STEMS) -> None:
+    import soundfile as sf
+    cdir.mkdir(parents=True, exist_ok=True)
+    for s in names:
+        # a un temporal y luego al nombre final: nunca queda una pista a medias con el
+        # nombre que da la caché por buena
+        tmp = cdir / f".{s}.{os.getpid()}.part.flac"
+        try:
+            sf.write(tmp, stems[s].T, SR, subtype="PCM_24")
+            os.replace(tmp, cdir / f"{s}.flac")
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def _kim(audio: np.ndarray, progress: Progress, lo: float, hi: float) -> np.ndarray:
+    from . import voice
+    progress("Separando la voz…", lo)
+    return voice.separate_vocals(
+        audio, lambda f: progress("Separando la voz…", lo + (hi - lo) * min(f, 0.999)))
+
+
+def _upgrade(cdir: Path, audio: np.ndarray, stems: dict[str, np.ndarray],
+             progress: Progress) -> dict[str, np.ndarray]:
+    """Pistas de Demucs guardadas antes: la voz pasa a ser la del modelo de voz y la
+    melodía, lo que queda (así las cuatro siguen sumando la canción). Si algo falla, se
+    quedan como estaban."""
+    try:
+        v = _kim(audio, progress, 0.0, 1.0)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return stems
+    out = dict(stems)
+    out["vocals"] = v.astype(np.float32)
+    out["other"] = np.ascontiguousarray(audio - v - stems["drums"] - stems["bass"],
+                                        dtype=np.float32)
+    _write(cdir, out, ("vocals", "other"))
+    (cdir / "voice.txt").write_text(VOICE_TAG)
+    return out
+
 
 def separate(path: str, audio: np.ndarray, model_name: str = "htdemucs_ft",
              progress: Progress | None = None) -> dict[str, np.ndarray]:
-    import soundfile as sf
-
     progress = progress or (lambda m, p: None)
     cdir = cache_dir(path, model_name)
     cached = load_cached(cdir) if has_stems(cdir) else None
     if cached is not None:
+        if not vocals_ok(cdir) and voice_ready():
+            cached = _upgrade(cdir, audio, cached, progress)
         progress("Pistas en caché", 1.0)
         (cdir / "last_used").touch()
         return cached
 
+    vocals = None
+    if voice_ready():
+        try:
+            vocals = _kim(audio, progress, 0.0, 0.6)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    if vocals is not None:
+        # Demucs sobre el instrumental, solo con sus modelos de batería y bajo; la
+        # melodía es lo que queda (las cuatro pistas suman la canción)
+        inst = np.ascontiguousarray(audio - vocals, dtype=np.float32)
+        d = _demucs(model_name, inst, progress, 0.6, 1.0, only=("drums", "bass"))
+        stems = {"vocals": vocals.astype(np.float32), "drums": d["drums"], "bass": d["bass"],
+                 "other": np.ascontiguousarray(inst - d["drums"] - d["bass"], dtype=np.float32)}
+    else:
+        stems = _demucs(model_name, audio, progress, 0.0, 1.0)
+    _write(cdir, stems)
+    if vocals is not None:
+        (cdir / "voice.txt").write_text(VOICE_TAG)
+    (cdir / "source.txt").write_text(str(path))
+    (cdir / "last_used").touch()
+    progress("Separación terminada", 1.0)
+    clean_cache(keep=cdir, model=model_name)
+    return stems
+
+
+def _demucs(model_name: str, audio: np.ndarray, progress: Progress, lo: float, hi: float,
+            only: tuple[str, ...] | None = None) -> dict[str, np.ndarray]:
+    """Demucs sobre audio. `only`: solo los modelos de la «bolsa» de esas pistas (htdemucs_ft
+    tiene uno por pista), y solo esas pistas son fiables en lo que devuelve."""
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
     import torch
     from demucs import apply as dapply
     from demucs.pretrained import get_model
 
-    progress("Cargando el modelo de separación…", 0.0)
+    progress("Cargando el modelo de separación…", lo)
     if model_name not in _models:
         from . import models as M
         # desde la caché local, sin red; si falta algo, Demucs lo descarga a su manera
@@ -89,9 +184,19 @@ def separate(path: str, audio: np.ndarray, model_name: str = "htdemucs_ft",
         m.eval()
         _models[model_name] = m
     model = _models[model_name]
+    if only and getattr(model, "weights", None):
+        from demucs.apply import BagOfModels
+        idx = [model.sources.index(s) for s in only]
+        keep = [k for k, w in enumerate(model.weights) if any(w[i] > 0 for i in idx)]
+        if keep and len(keep) < len(model.models):
+            # cada modelo vale para sus pistas; el resto de pistas, a partes iguales
+            # (no se usan, pero así no se divide por cero)
+            ws = [[w if (j in idx) else 1.0 for j, w in enumerate(model.weights[k])]
+                  for k in keep]
+            model = BagOfModels([model.models[k] for k in keep], ws)   # segmento: el de cada modelo
     n_models = len(getattr(model, "models", [model]))
 
-    wav = torch.from_numpy(audio)
+    wav = torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32))
     ref = wav.mean(0)
     mean, std = ref.mean(), ref.std() + 1e-8
     wav = (wav - mean) / std
@@ -106,7 +211,9 @@ def separate(path: str, audio: np.ndarray, model_name: str = "htdemucs_ft",
             n = len(self.items)
             for i, it in enumerate(self.items):
                 frac = (state["model"] + i / max(n, 1)) / n_models
-                progress("Separando voz, batería, bajo y melodía…", min(frac, 0.999))
+                progress("Separando batería, bajo y melodía…" if only else
+                         "Separando voz, batería, bajo y melodía…",
+                         lo + (hi - lo) * min(frac, 0.999))
                 yield it
             state["model"] += 1
 
@@ -124,28 +231,13 @@ def separate(path: str, audio: np.ndarray, model_name: str = "htdemucs_ft",
             except Exception:
                 if dev == "cpu":
                     raise
-                progress("Reintentando en CPU…", 0.0)
+                progress("Reintentando en CPU…", lo)
     finally:
         dapply.tqdm = real
 
     out = out * std + mean
-    stems = {name: np.ascontiguousarray(out[i].cpu().numpy(), dtype=np.float32)
-             for i, name in enumerate(model.sources)}
-    cdir.mkdir(parents=True, exist_ok=True)
-    for s in STEMS:
-        # a un temporal y luego al nombre final: nunca queda una pista a medias con el
-        # nombre que da la caché por buena
-        tmp = cdir / f".{s}.{os.getpid()}.part.flac"
-        try:
-            sf.write(tmp, stems[s].T, SR, subtype="PCM_24")
-            os.replace(tmp, cdir / f"{s}.flac")
-        finally:
-            tmp.unlink(missing_ok=True)
-    (cdir / "source.txt").write_text(str(path))
-    (cdir / "last_used").touch()
-    progress("Separación terminada", 1.0)
-    clean_cache(keep=cdir, model=model_name)
-    return stems
+    return {name: np.ascontiguousarray(out[i].cpu().numpy(), dtype=np.float32)
+            for i, name in enumerate(model.sources)}
 
 
 # Canciones de la lista abierta (lo rellena el controlador): su caché no se borra nunca,

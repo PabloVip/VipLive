@@ -58,7 +58,10 @@ def test_archivos_de_las_librerias():
     assert bt[0].dest.name == "beat_this-final0.ckpt" and bt[0].dest.parent.name == "checkpoints"
     a1 = [f for f in fs if f.label == "partes"]
     assert len(a1) == 16 and all(len(f.sha256) == 64 for f in a1)
-    assert 380 < M.total_mb(fs) < 480
+    assert 380 < M.total_mb([f for f in fs if f.label != "voz"]) < 480
+    voz = [f for f in fs if f.label == "voz"]
+    assert len(voz) == 1 and not voz[0].required and voz[0].revision == M.KIM_REVISION
+    assert 1290 < M.total_mb(fs) < 1400
     assert M.files("htdemucs_ft", separation=False, analysis=False) == []
 
 
@@ -72,7 +75,7 @@ def fake_fetchers(monkeypatch, fail: set[str] = frozenset()):
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(b"ok")
 
-    def hf(repo, filename, report):
+    def hf(repo, filename, report, revision=None):
         if filename in fail:
             raise OSError("sin red")
         for i in range(1, 5):
@@ -181,7 +184,7 @@ def test_worker_avisa_una_vez(tmp_path, fake_hf, monkeypatch):
     f1 = M.ModelFile("ritmo", "u", 100, dest=tmp_path / "b.ckpt", required=False)
     asked = []
 
-    def files(model, separation=True, analysis=True):
+    def files(model, separation=True, analysis=True, voice=None):
         asked.append((separation, analysis))
         return [f1]
     monkeypatch.setattr(M, "files", files)
