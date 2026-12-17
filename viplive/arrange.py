@@ -398,7 +398,7 @@ def bar_chroma(t: Track) -> np.ndarray:
     el bajo y la melodía, normalizado. Sirve para saber qué compases suenan igual (p. ej.
     dónde empieza otra vez el estribillo). Forma (compases, 4, 12)."""
     a = t.analysis
-    key = ("bar-chroma", a.grid.bpm, a.grid.t0, len(a.bar_times))
+    key = ("bar-chroma",) + tuple(a.bar_times)
     if key in t._loud:
         return t._loud[key]
     import librosa
@@ -711,7 +711,8 @@ BALANCE = {INTRO: (-5.0, 9.0), ACAPELLA: (-2.5, 5.0), OUTRO: (-4.0, 5.0)}
 
 
 def _loudness(t: Track, secs: list[Section], clean: bool) -> float:
-    key = (clean,) + tuple((s.stems, s.b0, s.b1) for s in secs)
+    # por tiempos, no por números de compás: con otra rejilla son otro trozo de audio
+    key = (clean,) + tuple((s.stems, s.src_start, s.src_end) for s in secs)
     if key not in t._loud:
         x = np.concatenate([_source(t, s.stems, clean, int(round(s.src_start * SR)),
                                     int(round(s.src_end * SR))) for s in secs], axis=1)
@@ -798,7 +799,7 @@ INTRO_MELODY_REL, INTRO_DRUMS_REL = -7.0, -3.0
 def _intro_gains(t: Track, secs: list[Section], intro: list[Section], p: LiveParams,
                  ref: float) -> tuple[float, float]:
     key = ("intro-gains", p.intro_drums, p.clean_vocals, ref) + \
-        tuple((s.kind, s.stems, s.b0, s.b1) for s in secs)
+        tuple((s.kind, s.stems, s.b0, s.b1, s.src_start, s.src_end) for s in secs)
     if key in t._loud:
         return t._loud[key]
     mel = np.concatenate([_source(t, s.stems, p.clean_vocals, int(round(s.src_start * SR)),
