@@ -224,3 +224,19 @@ def test_failed_grid_update_leaves_analysis_as_it_was(song, tmp_path, monkeypatc
     got = A.load_or_analyze(str(f), mix, st, "m", hints=FileHints())
     assert got.grid_rev == 0 and got.kick_lead == 0.0 and got.refine_hits == old.refine_hits
     assert got.grid == old.grid and got.auto_grid == old.auto_grid
+
+
+def test_old_rekordbox_grid_is_reread(monkeypatch):
+    """Un análisis con la rejilla de rekordbox de antes (rb_rev 0) la vuelve a leer y, si
+    era la elegida, la elegida pasa a ser la nueva."""
+    from types import SimpleNamespace
+    from viplive import analysis as A
+    old = A.Grid(bpm=100.0, t0=0.5, source="rekordbox")
+    a = SimpleNamespace(rb_grid=old, grid=old, auto_grid=A.Grid(bpm=100.0, t0=0.48, source="auto"),
+                        rb_dynamic=False, rb_rev=0, duration=60.0, rebuilt=0)
+    a.rebuild_bars = lambda: setattr(a, "rebuilt", a.rebuilt + 1)
+    from viplive import rekordbox
+    monkeypatch.setattr(rekordbox, "find_grid", lambda p, d: SimpleNamespace(
+        bpm=100.0, first_downbeat=0.474, dynamic=False))
+    assert A.refresh_rb_grid(a, "x.mp3")
+    assert a.rb_rev == A.RB_REV and a.rb_grid.t0 == 0.474 and a.grid.t0 == 0.474 and a.rebuilt == 1
