@@ -23,13 +23,14 @@ from . import arrange as R
 from . import audio as AU
 from . import covers
 from . import export as X
+from . import mashup as MX
 from . import mixpreview as MP
 from . import stretch as ST
 from . import waveitem
 from .watch import FolderWatcher
 from .models import DOWNLOAD_PREFIX
-from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, MixWorker, RenderWorker, TrackCache, band_peaks,
-                      bar_grid, fmt, resolve_params, snap_to_kick)
+from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, MashWorker, MixWorker, RenderWorker,
+                      TrackCache, band_peaks, bar_grid, fmt, resolve_params, snap_to_kick)
 
 READY = ("lista", "exportada")
 AUDIO_EXT = {".mp3", ".wav", ".aiff", ".aif", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
@@ -49,6 +50,8 @@ SECTION_COLORS = {R.BEAT_INTRO: "#34d1bf", R.BEAT_OUTRO: "#f5a524", R.INTRO: "#4
                   R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae", R.LAST_HOOK: "#facc15"}
 SECTION_SHORT = {R.BEAT_INTRO: "Intro", R.BEAT_OUTRO: "Final", R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema", R.OUTRO: "Final",
                  R.TAIL: "Cola", R.LAST_HOOK: "Estribillo"}
+SECTION_COLORS.update({MX.MASH: "#c084fc", MX.MASH_B: "#e5e7eb"})
+MASH_PREFIX = "mashup:"              # «ruta» de un mashup: mashup:<voz>|<base>
 CUE_COLORS = {"beat_intro": "#28e214", "beat_outro": "#ff8c00", "intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b",
               "last_hook": "#e0c800"}
 KINDS = ["live", "extended", "short"]      # orden del selector (y de la tecla X)
@@ -62,7 +65,8 @@ SESSION = Path(os.environ.get("VIPLIVE_SESSION") or
 # --------------------------------------------------------------------------- lista
 
 class SongModel(QAbstractListModel):
-    ROLES = ["path", "title", "artist", "subtitle", "status", "progress", "cover", "outFile", "mix"]
+    ROLES = ["path", "title", "artist", "subtitle", "status", "progress", "cover", "outFile", "mix",
+             "mashup", "cover2"]
 
     def __init__(self, ctl: "Controller"):
         super().__init__()
@@ -82,7 +86,11 @@ class SongModel(QAbstractListModel):
         if r == "path":
             return it.path
         if r == "title":   # sin «[102 Bpm] [1A]» y similares del nombre del archivo
-            return X.clean_stem(it.title or Path(it.path).stem)
+            return self.ctl.item_name(it)
+        if r == "mashup":
+            return bool(it.mash)
+        if r == "cover2":    # mashup: la carátula de la base
+            return f"image://cover/{covers.cover_id(it.mash['b'].path)}" if it.mash else ""
         if r == "artist":
             return it.artist
         if r == "status":
@@ -90,10 +98,10 @@ class SongModel(QAbstractListModel):
         if r == "progress":
             return float(it.progress)
         if r == "cover":
-            return f"image://cover/{covers.cover_id(it.path)}"
+            return f"image://cover/{covers.cover_id(self.ctl.cover_path(it))}"
         if r == "mix":       # 0 = es la última, 1 = la mezcla con la siguiente aún no, 2 = sí
             items = self.ctl.items
-            if index.row() + 1 >= len(items):
+            if index.row() + 1 >= len(items) or it.mash or items[index.row() + 1].mash:
                 return 0
             return 2 if all(x.status in READY and x.analysis
                             for x in (it, items[index.row() + 1])) else 1
@@ -109,6 +117,11 @@ class SongModel(QAbstractListModel):
                 return "En cola"
             if it.status == "error":
                 return "No se pudo procesar"
+            if it.mash:
+                if it.status == "pendiente":
+                    return "Mashup · esperando a las dos canciones"
+                bpm = MX.mash_bpm(it.mash["a"].analysis, it.mash["b"].analysis, it.mash["params"])
+                return f"Mashup · {bpm:.0f} BPM" + ("  ·  Exportado" if it.status == "exportada" else "")
             bpm = f"{it.analysis.grid.bpm:.0f} BPM" if it.analysis else ""
             return bpm + ("  ·  Exportada" if it.status == "exportada" else "")
         return None
@@ -246,6 +259,12 @@ class Controller(QObject):
     def save_session(self):
         items = []
         for it in self.items:
+            if it.mash:
+                items.append({"path": it.path, "exported": it.status == "exportada",
+                              "out_file": it.out_file,
+                              "mash": {"a": it.mash["a"].path, "b": it.mash["b"].path,
+                                       "params": asdict(it.mash["params"])}})
+                continue
             d = {"path": it.path, "preset": it.preset, "custom": it.custom,
                  "exported": it.status == "exportada", "out_file": it.out_file}
             if it.params is not None:
@@ -269,13 +288,30 @@ class Controller(QObject):
             data = json.loads(SESSION.read_text())
         except (OSError, ValueError):
             return
-        entries = [e for e in data.get("items", []) if os.path.exists(e.get("path", ""))]
+        songs = [e for e in data.get("items", []) if not e.get("mash")
+                 and os.path.exists(e.get("path", ""))]
+        known = {e["path"] for e in songs}
+        mashes = [e for e in data.get("items", []) if e.get("mash")
+                  and e["mash"].get("a") in known and e["mash"].get("b") in known]
+        entries = songs + mashes
         if not entries:
             return
         self.restoring = True
         try:
-            self.add_paths([e["path"] for e in entries], select=False)
-            for e in entries:
+            self.add_paths([e["path"] for e in songs], select=False)
+            for e in mashes:       # en su sitio de la lista (después de lo que tenía delante)
+                order = [x["path"] for x in data["items"]]
+                before = [x for x in order[:order.index(e["path"])] if self._row(x) >= 0]
+                at = self._row(before[-1]) + 1 if before else 0
+                params = MX.MashParams(**{k: v for k, v in (e["mash"].get("params") or {}).items()
+                                          if k in MX.MashParams.__dataclass_fields__})
+                it = self._insert_mash(self.items[self._row(e["mash"]["a"])],
+                                       self.items[self._row(e["mash"]["b"])], params, at)
+                it.was_exported = bool(e.get("exported"))
+                it.out_file = str(e.get("out_file") or "")
+                if it.was_exported and it.status == "lista":
+                    it.status = "exportada"
+            for e in songs:
                 r = self._row(e["path"])
                 if r < 0:
                     continue
@@ -323,11 +359,78 @@ class Controller(QObject):
     def currentIndex(self):
         return self.idx
 
+    def item_name(self, it: Item) -> str:
+        """Nombre en la lista: el título sin etiquetas de BPM ni tono; en un mashup,
+        «Voz x Base (Mashup)»."""
+        if it.mash:
+            a, b = it.mash["a"], it.mash["b"]
+            return f"{X.song_name(a.title, a.path)} x {X.song_name(b.title, b.path)}" + \
+                X.MASHUP_SUFFIX
+        return X.clean_stem(it.title or Path(it.path).stem)
+
+    def cover_path(self, it: Item) -> str:
+        """De dónde sale la carátula (en un mashup, la de la canción de la voz)."""
+        return it.mash["a"].path if it.mash else it.path
+
+    def _mash_cur(self, it: Item) -> dict:
+        ia, ib = it.mash["a"], it.mash["b"]
+        p = it.mash["params"]
+        name = lambda x: X.song_name(x.title, x.path)
+        artist = ", ".join(dict.fromkeys(x.artist for x in (ia, ib) if x.artist))
+        d = {"status": it.status, "path": it.path, "title": self.item_name(it),
+             "artist": artist, "cover": f"image://cover/{covers.cover_id(ia.path)}",
+             "message": it.message or "Esperando a que estén listas las dos canciones",
+             "progress": float(min(ia.progress, ib.progress)), "downloading": False,
+             "palette": covers.palette(ia.path), "warnings": [], "kind": "mashup",
+             "preset": "", "custom": False}
+        a, b = ia.analysis, ib.analysis
+        if a and b:
+            bpm = MX.mash_bpm(a, b, p)
+            d["bpm"] = f"{bpm:.2f}".rstrip("0").rstrip(".")
+            d["key"] = (f"{b.camelot} · {b.key}" + ("" if b.key_from_tags else " (aprox.)")
+                        if b.camelot else "")
+            d["keyTip"] = "La tonalidad de la base"
+            tp = MX.tempo_plan(a.grid.bpm, b.grid.bpm)
+            kp = MX.key_plan(a.camelot, b.camelot)
+            if p.shift is not None:
+                kp = MX.KeyPlan(int(p.shift), None, "")
+            num = lambda v: f"{v:.1f}".replace(".", ",")
+            pct = (tp.rate - 1) * 100
+            if p.tempo == "a":
+                tempo = ("Mismo tempo" if abs(pct) < 0.2 else
+                         f"Base {'+' if pct < 0 else '−'}{num(abs(pct))} %")
+            else:
+                tempo = ("Mismo tempo" if abs(pct) < 0.2 else
+                         f"Voz {'+' if pct > 0 else '−'}{num(abs(pct))} %")
+            if tp.m != 1:
+                tempo += " (a doble tempo)"
+            st = kp.semitones
+            key = ("Mismo tono" if st == 0 and kp.level in ("same", "") else
+                   "Tonos compatibles" if st == 0 and kp.level == "good" else
+                   "Tonos que chocan" if kp.level == "clash" else
+                   f"Voz {'+' if st > 0 else '−'}{abs(st)} semitono{'s' if abs(st) != 1 else ''}")
+            d["mash"] = {"voice": name(ia), "base": name(ib),
+                         "coverA": f"image://cover/{covers.cover_id(ia.path)}",
+                         "coverB": f"image://cover/{covers.cover_id(ib.path)}",
+                         "bpmA": f"{a.grid.bpm:.0f}", "bpmB": f"{b.grid.bpm:.0f}",
+                         "keyA": a.camelot or "", "keyB": b.camelot or "",
+                         "tempo": tempo, "tempoFar": tp.far, "keyText": key,
+                         "keyClash": kp.level == "clash", "ending": p.ending,
+                         "tempoFrom": p.tempo, "vocalStart": p.vocal_start,
+                         "introBars": p.intro_bars}
+        if self.result is not None and isinstance(self.result, MX.MashResult) and \
+                self._result_params and self._result_params[0] == it.path:
+            d["warnings"] += self.result.warnings
+            d["bpm"] = f"{self.result.bpm:.2f}".rstrip("0").rstrip(".")
+        return d
+
     @Property("QVariantMap", notify=curChanged)
     def cur(self):
         it = self._cur_item()
         if not it:
             return {"status": "none"}
+        if it.mash:
+            return self._mash_cur(it)
         d = {"status": it.status, "path": it.path, "title": X.clean_stem(it.title or Path(it.path).stem),
              "artist": it.artist, "cover": f"image://cover/{covers.cover_id(it.path)}",
              "message": it.message, "progress": float(it.progress),
@@ -377,7 +480,7 @@ class Controller(QObject):
     @Property("QVariantMap", notify=paramsChanged)
     def params(self):
         it = self._cur_item()
-        if not it or not it.params:
+        if not it or not it.params or it.mash:
             return {}
         d = asdict(it.params)
         d["start_bar"] += 1            # para la interfaz, los compases empiezan en 1
@@ -388,6 +491,9 @@ class Controller(QObject):
     def sections(self):
         if not self.result or self._orig_on:
             return []
+        if isinstance(self.result, MX.MashResult):
+            return [dict(x, color=SECTION_COLORS.get(x["kind"], "#e5e7eb"))
+                    for x in self.result.display_sections()]
         out, last = [], None
         for s in self.result.sections:
             if last and last["kind"] == s.kind:
@@ -463,7 +569,9 @@ class Controller(QObject):
     def _set_wave(self, bands):
         """La onda que se ve (versión u original) con su rejilla de compases."""
         bars = None
-        if self.track is not None:
+        if isinstance(self.result, MX.MashResult) and not self._orig_on:
+            bars = np.asarray(self.result.bar_times[:-1], float)
+        elif self.track is not None:
             bt = self.track.analysis.bar_times
             bars = bar_grid(bt, None if self._orig_on or self.result is None else self.result.sections)
         waveitem.set_wave(bands, PEAK_RATE, bars)
@@ -565,7 +673,7 @@ class Controller(QObject):
     @Property("QVariantMap", notify=rhythmChanged)
     def rhythm(self):
         it = self._cur_item()
-        if not it or not it.analysis:
+        if not it or not it.analysis or it.mash:
             return {}
         a = it.analysis
         opts = [{"key": "auto", "label": "VipLive"}]
@@ -702,10 +810,113 @@ class Controller(QObject):
             self.curChanged.emit()
         self._touch()
 
+    # ------------------------------------------------------------------ mashups
+    # La voz de una canción de la lista sobre la base de otra (mashup.py). Sale como un
+    # elemento más de la lista: se escucha, se ve y se exporta como las demás versiones.
+    def _ready_song(self, i: int) -> Item | None:
+        if 0 <= i < len(self.items):
+            it = self.items[i]
+            if not it.mash and it.status in READY and it.analysis:
+                return it
+        return None
+
+    @Slot(int, result="QVariantList")
+    def mashCandidates(self, row: int):
+        """Canciones con las que hacer un mashup con la de la fila `row` (su voz)."""
+        if self._ready_song(row) is None:
+            return []
+        out = []
+        for i, it in enumerate(self.items):
+            if i != row and self._ready_song(i) is not None:
+                a = it.analysis
+                info = f"{a.grid.bpm:.0f} BPM" + (f" · {a.camelot}" if a.camelot else "")
+                out.append({"row": i, "title": f"{self.item_name(it)}  ·  {info}"})
+        return out
+
+    def _insert_mash(self, ia: Item, ib: Item, params, at: int) -> Item:
+        it = Item(f"{MASH_PREFIX}{ia.path}|{ib.path}")
+        it.mash = {"a": ia, "b": ib, "params": params}
+        it.analysis = ib.analysis
+        it.status = "lista" if all(x.status in READY and x.analysis for x in (ia, ib)) \
+            else "pendiente"
+        at = int(np.clip(at, 0, len(self.items)))
+        self.model.beginInsertRows(QModelIndex(), at, at)
+        self.items.insert(at, it)
+        self.model.endInsertRows()
+        if at > 0:
+            self.model.changed(at - 1)
+        if self.idx >= at:
+            self.idx += 1
+        self.countChanged.emit()
+        return it
+
+    @Slot(int, int)
+    def makeMashup(self, voice: int, base: int):
+        """Mashup con la voz de la fila `voice` sobre la base de la fila `base`. Aparece
+        justo debajo de la canción de la voz y se abre."""
+        ia, ib = self._ready_song(voice), self._ready_song(base)
+        if ia is None or ib is None or ia is ib:
+            self.toast.emit("Espera a que estén listas las dos canciones")
+            return
+        r = self._row(f"{MASH_PREFIX}{ia.path}|{ib.path}")
+        if r < 0:
+            self._insert_mash(ia, ib, MX.MashParams(lufs=LUFS[self.lufs_i][0]), voice + 1)
+            r = self._row(f"{MASH_PREFIX}{ia.path}|{ib.path}")
+            self._touch()
+        self.select(r)
+
+    @Slot()
+    def swapMashup(self):
+        """La voz pasa a ser la base y al revés."""
+        it = self._cur_item()
+        if not it or not it.mash or self.busy:
+            return
+        ia, ib = it.mash["a"], it.mash["b"]
+        other = self._row(f"{MASH_PREFIX}{ib.path}|{ia.path}")
+        if other >= 0:                 # ya estaba hecho al revés: se va a ese
+            self.select(other)
+            return
+        it.mash["a"], it.mash["b"] = ib, ia
+        it.path = f"{MASH_PREFIX}{ib.path}|{ia.path}"
+        it.analysis = ia.analysis
+        it.mash["params"] = replace(it.mash["params"], shift=None)
+        it.out_file, it.status = "", ("lista" if it.status in READY else it.status)
+        self.model.changed(self.idx)
+        self._touch()
+        self.curChanged.emit()
+        self.render_timer.start()
+
+    @Slot(str, "QVariant")
+    def setMashParam(self, key: str, value):
+        it = self._cur_item()
+        if not it or not it.mash:
+            return
+        if key in ("intro_bars", "a_bars", "outro_bars"):
+            value = int(value)
+        elif key == "vocal_db":
+            value = float(value)
+        it.mash["params"] = replace(it.mash["params"], **{key: value})
+        self._touch()
+        self.curChanged.emit()
+        self.model.changed(self.idx)
+        self.render_timer.start()
+
+    def _check_mashups(self):
+        """Mashups que esperaban a sus canciones (al abrir la sesión): ya se pueden montar."""
+        for r, it in enumerate(self.items):
+            if it.mash and it.status == "pendiente" and all(
+                    x.status in READY and x.analysis for x in (it.mash["a"], it.mash["b"])):
+                it.analysis = it.mash["b"].analysis
+                it.status = "exportada" if it.was_exported else "lista"
+                self.model.changed(r)
+                self.countChanged.emit()
+                if r == self.idx:
+                    self._open(it)
+
     @Slot(int)
     def revealSong(self, i: int):
         if 0 <= i < len(self.items):
-            subprocess.run(["open", "-R", self.items[i].path])
+            subprocess.run(["open", "-R", self.cover_path(self.items[i])])
 
     @Slot(int)
     def revealExported(self, i: int):
@@ -722,6 +933,8 @@ class Controller(QObject):
     def presetAt(self, i: int):
         """Teclas 1–5: estilos de live mashup en el orden de las tarjetas."""
         live = [n for n, *_ in PRESET_UI if R.PRESETS[n].get("kind", "live") == "live"]
+        if self._cur_item() and self._cur_item().mash:
+            return
         if 0 <= i < len(live):
             self.setPreset(live[i])
 
@@ -729,6 +942,8 @@ class Controller(QObject):
     def toggleKind(self):
         """Tecla X: Live Mashup → Extended → Corta → Live Mashup…"""
         it = self._cur_item()
+        if it and it.mash:
+            return
         cur = R.PRESETS.get((it.preset if it else None) or self.default_preset, {}).get("kind", "live")
         self.setKind(KINDS[(KINDS.index(cur) + 1) % len(KINDS)] if cur in KINDS else "live")
 
@@ -798,6 +1013,7 @@ class Controller(QObject):
             self._open(it)
         if path in self.auto:
             self._auto_export(it)
+        self._check_mashups()
 
     @Slot()
     def retryCurrent(self):
@@ -841,6 +1057,12 @@ class Controller(QObject):
             self._open(it)
 
     def _open(self, it: Item):
+        if it.mash:
+            self.curChanged.emit()
+            self.paramsChanged.emit()
+            self.rhythmChanged.emit()
+            self._start_render()
+            return
         try:
             self.track = self.cache.get(it, MODEL)
         except Exception as e:
@@ -867,6 +1089,8 @@ class Controller(QObject):
     @Slot(str)
     def setPreset(self, name: str):
         it = self._cur_item()
+        if it and it.mash:
+            return
         self.default_preset = name
         if R.PRESETS.get(name, {}).get("kind", "live") == "live":
             self.last_live = name
@@ -943,7 +1167,7 @@ class Controller(QObject):
         extra = {k: v for k, v in asdict(cur.params).items() if k not in self.SONG_SPECIFIC}
         n = 0
         for it in self.items:
-            if it is cur or it.status == "error":
+            if it is cur or it.status == "error" or it.mash:
                 continue
             it.preset, it.custom, it.saved = cur.preset, cur.custom, None
             if cur.custom and it.params is not None:
@@ -958,7 +1182,7 @@ class Controller(QObject):
     @Slot(str, "QVariant")
     def setParam(self, key: str, value):
         it = self._cur_item()
-        if not it or not it.params:
+        if not it or not it.params or it.mash:
             return
         if key == "start_bar":
             value = int(value) - 1
@@ -981,6 +1205,18 @@ class Controller(QObject):
     # ------------------------------------------------------------------ escucha
     def _start_render(self):
         it = self._cur_item()
+        if it and it.mash:
+            if it.status not in READY:
+                return
+            self.gen += 1
+            self._gen_params = (self.gen, it.path, None, it.mash["params"])
+            w = MashWorker(self.gen, it, self.cache, MODEL)
+            w.done.connect(self._rendered)
+            w.failed.connect(self._render_failed)
+            self.renderers.add(w)
+            w.finished.connect(lambda w=w: self.renderers.discard(w))
+            w.start()
+            return
         if not self.track or not it or not it.params:
             return
         self.gen += 1
@@ -1065,6 +1301,11 @@ class Controller(QObject):
     def jump(self, kind: str):
         if not self.result:
             return
+        if isinstance(self.result, MX.MashResult):
+            s = next((x for x in self.result.display_sections() if x["kind"] == kind), None)
+            if s:
+                self.seek(max(s["start"] - (4 if kind == MX.MASH else 6), 0))
+            return
         s = next((s for s in self.result.sections if s.kind == kind), None)
         if s:
             self.seek(max(s.out_start - (4 if kind == R.ACAPELLA else 6), 0))
@@ -1073,6 +1314,14 @@ class Controller(QObject):
     def preview(self, where: str):
         """Escuchar un efecto: «drop» (la preparación y la entrada del tema) o «end»."""
         it = self._cur_item()
+        if it and it.mash and isinstance(self.result, MX.MashResult):
+            ds = {x["kind"]: x for x in self.result.display_sections()}
+            bar = self.result.bar_len
+            if where == "voice" and MX.MASH in ds:
+                self.seek(max(ds[MX.MASH]["start"] - 2 * bar, 0))
+            elif where == "take" and MX.MASH_B in ds:
+                self.seek(max(ds[MX.MASH_B]["start"] - 4 * bar, 0))
+            return
         if not self.result or not it or not it.params:
             return
         self.setOriginal(False)          # los botones de escuchar son de la versión
@@ -1147,6 +1396,9 @@ class Controller(QObject):
                 self.toast.emit("Es la última de la lista: no tiene siguiente")
             return
         a, b = self.items[row], self.items[row + 1]
+        if a.mash or b.mash:
+            self.toast.emit("Escuchar la mezcla es entre canciones, no con un mashup")
+            return
         if not all(x.status in READY and x.analysis for x in (a, b)):
             self.toast.emit("Espera a que estén listas las dos canciones")
             return
@@ -1242,6 +1494,8 @@ class Controller(QObject):
     # ------------------------------------------------------------------ ritmo
     def _apply_analysis(self, a: A.Analysis):
         it = self._cur_item()
+        if it is None or it.mash:
+            return
         self._snapshot(it)
         it.analysis = a
         self.track.analysis = a
@@ -1284,6 +1538,10 @@ class Controller(QObject):
     @Slot()
     def markOne(self):
         """El golpe de bombo más cercano al cursor pasa a ser el «1» del compás."""
+        it = self._cur_item()
+        if it and it.mash:
+            self.toast.emit("En un mashup, el ritmo se corrige en cada canción")
+            return
         if not self.track or not self.result:
             return
         t_out = self._pos_ms() / 1000
@@ -1347,11 +1605,18 @@ class Controller(QObject):
         if self.busy or not jobs:
             return
         o = self._opts()
-        stub = lambda it: R.Track(it.path, np.zeros((2, 1), np.float32), {}, it.analysis)
+        stub = lambda it: R.Track(it.path, np.zeros((2, 1), np.float32), {}, it.analysis,
+                                  it.title, it.artist)
         kind = lambda it, p: p.kind if p else \
             R.PRESETS.get(it.preset or self.default_preset, {}).get("kind", "live")
-        exist = sum(1 for it, p in jobs if (Path(o.out_dir) / X.out_name(
-            stub(it), o, X.SUFFIXES.get(kind(it, p), X.SUFFIX))).exists())
+
+        def name(it, p):
+            if it.mash:
+                ia, ib = it.mash["a"], it.mash["b"]
+                bpm = MX.mash_bpm(ia.analysis, ib.analysis, it.mash["params"])
+                return X.mashup_out_name(stub(ia), stub(ib), o, bpm, ib.analysis.camelot)
+            return X.out_name(stub(it), o, X.SUFFIXES.get(kind(it, p), X.SUFFIX))
+        exist = sum(1 for it, p in jobs if (Path(o.out_dir) / name(it, p)).exists())
         self.pending_jobs = jobs
         if exist:
             self.askOverwrite.emit(exist)
@@ -1388,12 +1653,15 @@ class Controller(QObject):
     @Slot()
     def exportCurrent(self):
         it = self._cur_item()
-        if it and it.params:
+        if it and it.mash and it.status in READY:
+            self._queue_export([(it, it.mash["params"])])
+        elif it and it.params:
             self._queue_export([(it, it.params)])
 
     @Slot()
     def exportAll(self):
-        self._queue_export([(it, it.params) for it in self.items
+        self._queue_export([(it, it.mash["params"] if it.mash else it.params)
+                            for it in self.items
                             if it.status in ("lista", "exportada") and it.analysis])
 
     def _exported(self, path, out):

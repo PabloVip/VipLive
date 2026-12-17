@@ -99,7 +99,8 @@ def unique_path(path: Path) -> Path:
 # --------------------------------------------------------------------------- exportar
 
 def encode(audio: np.ndarray, out_path: str | os.PathLike, source: str | None = None,
-           title: str | None = None, bpm: float | None = None, key: str | None = None) -> None:
+           title: str | None = None, bpm: float | None = None, key: str | None = None,
+           artist: str | None = None) -> None:
     """Escribe (2, N) float32. El formato sale de la extensión. Conserva etiquetas y
     carátula del original (MP3 y FLAC)."""
     out_path = str(out_path)
@@ -123,6 +124,8 @@ def encode(audio: np.ndarray, out_path: str | os.PathLike, source: str | None = 
         cmd += ["-map", "0:a"]
     if title:
         cmd += ["-metadata", f"title={title}"]
+    if artist:
+        cmd += ["-metadata", f"artist={artist}"]
     if bpm:
         cmd += ["-metadata", f"TBPM={round(bpm)}"]
     if key:
@@ -132,7 +135,7 @@ def encode(audio: np.ndarray, out_path: str | os.PathLike, source: str | None = 
     r = subprocess.run(cmd, input=data, capture_output=True)
     if r.returncode != 0 and source:
         # carátula rara o metadatos que el formato no admite: reintenta sin ellos
-        encode(audio, out_path, None, title, bpm, key)
+        encode(audio, out_path, None, title, bpm, key, artist)
     elif r.returncode != 0:
         raise RuntimeError(r.stderr.decode(errors="ignore")[-500:])
 
