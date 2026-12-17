@@ -25,6 +25,7 @@ ANALYSIS_VERSION = 3
 # cargarlo (solo la rejilla; el resto se conserva). 1: la línea cae donde empieza el golpe
 # del bombo, no donde sube su grave, y se corrige la rejilla en los charles (fixed_grid).
 GRID_REV = 1
+RB_REV = 1      # 1: el retardo del decodificador de MP3 de rekordbox, medido bien
 BPM_MIN, BPM_MAX = 76.0, 152.0   # rango al que se pliega el tempo (88 y no 176; 150 y no 75)
 Progress = Callable[[str, float], None]
 
@@ -75,6 +76,7 @@ class Analysis:
     var_checked: bool = False
     grid_rev: int = GRID_REV     # con qué revisión se calculó la rejilla automática
     kick_lead: float = 0.0       # adelanto del ataque del bombo sobre su grave (attack_lead)
+    rb_rev: int = RB_REV         # con qué revisión se leyó la rejilla de rekordbox
     # lo que dice el archivo (etiquetas o nombre); se recalcula al cargar, no se guarda
     key_source: str = ""         # «etiqueta» | «nombre» | «» (detectada)
     file_bpm: float | None = None
@@ -101,6 +103,7 @@ class Analysis:
                 d[k] = Grid(**d[k])
         d["segments"] = [tuple(x) for x in d["segments"]]
         d.setdefault("grid_rev", 0)              # guardado antes de que existiera
+        d.setdefault("rb_rev", 0)
         if d.get("tempo_range"):
             d["tempo_range"] = tuple(d["tempo_range"])
         names = {f.name for f in fields(cls)}
@@ -1096,7 +1099,7 @@ def analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], model: s
                  key_from_tags=from_tags, tempo_variable=variable, tempo_range=trange,
                  segments=segments, hooks=[], vocal_env=vocal_envelope(stems["vocals"]),
                  refine_hits=hits, var_beats=var_beats, var_checked=beats is not None,
-                 grid_rev=GRID_REV, kick_lead=lead)
+                 grid_rev=GRID_REV, kick_lead=lead, rb_rev=RB_REV)
     a.rebuild_bars()
     a.hooks = find_hooks(stems, np.array(a.bar_times), a.vocal_frac, segments)
     progress("Análisis terminado", 1.0)
@@ -1186,7 +1189,33 @@ def load_or_analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], 
         except Exception:
             _debug_exc()
             a = Analysis.from_json(before)       # como estaba, no a medias
+    if a.rb_rev < RB_REV and refresh_rb_grid(a, path):
+        try:
+            _write_json(cfile, a)
+        except OSError:
+            pass
     return apply_file_hints(a, hints)
+
+
+def refresh_rb_grid(a: "Analysis", path: str) -> bool:
+    """Vuelve a leer la rejilla de rekordbox de un análisis guardado con una revisión
+    anterior (se leía con un retardo del MP3 mal calculado, unos 26 ms antes). Si era la
+    rejilla elegida, la elegida pasa a ser la nueva. Devuelve si ha cambiado algo."""
+    from . import rekordbox as rb
+    old = a.rb_grid
+    try:
+        g = rb.find_grid(path, a.duration)
+    except Exception:
+        g = None
+    new = Grid(bpm=g.bpm, t0=g.first_downbeat, source="rekordbox") if g else None
+    a.rb_rev = RB_REV
+    if new is None and old is None:
+        return True
+    a.rb_grid, a.rb_dynamic = new, (g.dynamic if g else False)
+    if old is not None and a.grid == old:
+        a.grid = new or a.auto_grid
+        a.rebuild_bars()
+    return True
 
 
 def _write_json(cfile: Path, a: Analysis) -> None:
