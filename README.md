@@ -131,21 +131,48 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   - La voz se estira por tramos, compás a compás contra la rejilla de B, así cae en su sitio
     también con tempo variable (en las pruebas, a menos de 5 ms de cada «1»).
   - Al exportar: `A x B (Mashup) [BPM].mp3` con la carátula de A, el tempo y la tonalidad
-    de la base, y en el XML de rekordbox con su rejilla y hot cues (Intro, Voz, Estribillo,
-    Entra B).
+    de la base, y en el XML de rekordbox con su rejilla y hot cues (E = Intro, A = Voz y
+    luego Estribillo, Entra B, Final).
 
 La interfaz está hecha con Qt Quick (`viplive/qml/`) con estilo cristal: el fondo toma los
 colores de la carátula de la canción.
 
 ### Exportar
 
-- MP3 320, WAV/AIFF 24 bits o FLAC, con las etiquetas y la carátula del original.
-- Nombre: `Original (Live Mashup) [BPM].mp3` (opcional la tonalidad Camelot, aproximada).
+- MP3 320, WAV/AIFF 24 bits o FLAC, con las etiquetas y la carátula del original (título,
+  artista, álbum, carátula), el BPM y la tonalidad de la versión. No pasa lo que ponen las
+  DJ pools: el comentario (su URL o la tonalidad y energía de Mixed In Key del original),
+  el «Mix Name» (TIT3) ni ninguna etiqueta cuyo valor sea una URL. El comentario queda
+  vacío.
+- Nombre: `Original (Live Mashup) [BPM].mp3`. Los live mashup llevan además la tonalidad
+  Camelot (`[8A]`) si la del original es fiable (de su etiqueta o su nombre, p. ej. de
+  Mixed In Key), como el 61 % de los Live de una biblioteca real; con «Tonalidad en el
+  nombre» la llevan todos, también con la detectada (aproximada).
+- El nombre (y el título) sale limpio del original: sin sus etiquetas de BPM y tonalidad
+  (`[81] [10B]`, `(100 Bpm)`, `4A - `, `- 9A`, `… Mashup 88Bpm)`) ni lo que añaden las
+  pools y los renombradores (`[None]`, `[Reggaeton]`, `[89-123]`, `(Boxremixes)`,
+  `[LOW-QL]`, `085 - Artista - …`, `@usuario`). Lo que es del título se queda:
+  `(Remix)`, `(feat. X)`, `(Original Mix)`, `A x B`.
 - Volumen: original, o normalizado a LUFS. Siempre con limitador de pico real a −1 dB.
 - **XML para rekordbox** (`VipLive_rekordbox.xml` en la carpeta de salida) con la rejilla
-  (con tempo variable, una marca de tempo por compás) y hot cues (Intro, Voz, Entra el tema, Estribillos, Final a capela). En rekordbox:
-  *Preferencias → Avanzado → Base de datos → rekordbox xml*, elige el archivo y arrastra
-  las pistas desde «rekordbox xml» a tu colección.
+  (con tempo variable, una marca de tempo por compás) y los hot cues en los pads como se
+  usan en el XDJ (sacado de los cues de una biblioteca real, 511 pistas: A+E o solo A,
+  1–2 pads por pista):
+  - **E** = el principio de la versión (compás 1, «Intro»).
+  - **A** = donde entra la voz o el tema al acabar la intro: «Voz» en el live y el mashup,
+    «Entra el tema» en la extended y la corta. Sin intro (o con el Inicio después de
+    ella) A es el compás 1, como E.
+  - **B, C, D** = los siguientes en orden de tiempo: las partes («Entra el tema»,
+    «Entra B», «Último estribillo», «Final…») y, si sobran pads, los estribillos.
+    Como mucho 5; un estribillo nunca va en E.
+  - Una sola **memory cue**, en el compás 1: con *Auto Cue* en MEMORY la pista se carga
+    ahí.
+  - Listas: una carpeta «VipLive» con una lista por tipo (`LIVE`, `EXTENDED`, `CORTA`,
+    `MASHUP`, `ACAPELLA`, `INSTRUMENTAL`, `STEMS`) y `Fechas/DD-MM-AAAA` con lo
+    exportado cada día. Se rehacen en cada exportación sin duplicar pistas.
+
+  En rekordbox: *Preferencias → Avanzado → Base de datos → rekordbox xml*, elige el
+  archivo y arrastra las pistas o las listas desde «rekordbox xml» a tu colección.
 - **Pistas separadas (stems)**: con clic derecho en una canción → «Separar en pistas», o
   con «También las pistas separadas» (Ajustes → Al exportar) al exportar cada versión,
   sale la canción entera en cuatro archivos: `Canción (Vocals) [BPM]`, `(Drums)`,
