@@ -913,9 +913,11 @@ def parse_key_tag(s: str) -> tuple[str, str] | None:
             for minor in (False, True):
                 if camelot(pc, minor) == f"{num}{letter}":
                     return _NOTES[pc] + ("m" if minor else ""), f"{num}{letter}"
-    m = re.fullmatch(r"([A-Ga-g])([#b♯♭]?)\s*(m|min|minor|maj|major)?", s)
-    if m:
-        alias = {"Db": "C#", "D#": "Eb", "Gb": "F#", "G#": "Ab", "A#": "Bb"}
+    # «Am», «A min», «A Minor», «C MAJOR»… (una «M» sola no: no se sabe qué es)
+    m = re.fullmatch(r"([A-Ga-g])([#b♯♭]?)\s*(m|[A-Za-z]{3,5})?", s)
+    if m and (m.group(3) or "m").lower() in ("m", "min", "minor", "maj", "major"):
+        alias = {"Db": "C#", "D#": "Eb", "Gb": "F#", "G#": "Ab", "A#": "Bb",
+                 "Cb": "B", "Fb": "E", "E#": "F", "B#": "C"}
         name = m.group(1).upper() + m.group(2).replace("♯", "#").replace("♭", "b")
         name = alias.get(name, name)
         if name in _NOTES:

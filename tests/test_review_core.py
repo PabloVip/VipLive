@@ -94,3 +94,18 @@ def test_broken_stem_cache_is_not_a_dead_end(tmp_path, monkeypatch):
         sf.write(cdir / f"{s}.flac", x, SR, subtype="PCM_24")
     st = S.load_cached(cdir)
     assert set(st) == set(S.STEMS) and st["vocals"].shape == (2, SR)
+
+
+@pytest.mark.parametrize("tag,want", [
+    ("A Minor", ("Am", "8A")), ("C Major", ("C", "8B")), ("F# MAJOR", ("F#", "2B")),
+    ("Eb MIN", ("Ebm", "2A")), ("Cb", ("B", "1B")), ("Fb", ("E", "12B")),
+    ("E#m", ("Fm", "4A")), ("B#", ("C", "8B")), ("Abm", ("Abm", "1A")),
+    ("G#m", ("Abm", "1A")), ("8a", ("Am", "8A")), ("1m", ("Am", "8A")),
+])
+def test_key_tag_spellings(tag, want):
+    """Las etiquetas de tonalidad como las escriben otros programas: «A Minor», «C
+    Major» (mayúsculas) y las enarmonías raras (Cb = B, E# = F). «A Minor» se leía
+    como La mayor (11B): se partía por el espacio y quedaba solo la «A»."""
+    from viplive import filehints as FH
+    assert A.parse_key_tag(tag) == want
+    assert FH.tag_key(tag) == want
