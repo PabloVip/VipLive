@@ -69,3 +69,29 @@ def test_cache_eviction_keeps_songs_in_list(tmp_path, monkeypatch):
     assert dirs[3] in left                              # la que se acaba de separar
     assert dirs[1] not in left                          # la menos usada de las demás
     assert S.cache_size_gb() <= 0.0009 + 1e-9 or len(left) == 2
+
+
+def test_stale_tmp_dirs_are_removed(tmp_path):
+    """Las carpetas temporales de sesiones cerradas de golpe se borran; la de una sesión
+    abierta (y las recientes sin dueño conocido) se quedan."""
+    import os
+    import subprocess
+    import time
+    from viplive import tmpfiles as T
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    mine = tmp_path / "viplive-mine"
+    gone = tmp_path / "viplive-gone"
+    legacy_old = tmp_path / "viplive-legacy-old"
+    legacy_new = tmp_path / "viplive-legacy-new"
+    other = tmp_path / "otra-cosa"
+    for d in (mine, gone, legacy_old, legacy_new, other):
+        d.mkdir()
+        (d / "preview1.wav").write_bytes(b"0" * 10)
+    (mine / "pid").write_text(str(os.getpid()))
+    (gone / "pid").write_text(str(dead.pid))
+    old = time.time() - 2 * T.OLD_S
+    os.utime(legacy_old, (old, old))
+    assert T.clean_stale(tmp_path) == 2
+    assert mine.exists() and legacy_new.exists() and other.exists()
+    assert not gone.exists() and not legacy_old.exists()

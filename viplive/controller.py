@@ -27,6 +27,7 @@ from . import mashup as MX
 from . import mixpreview as MP
 from . import separation as _sep
 from . import stretch as ST
+from . import tmpfiles
 from . import waveitem
 from .watch import FolderWatcher
 from .models import DOWNLOAD_PREFIX
@@ -247,7 +248,7 @@ class Controller(QObject):
         self.pending: list[str] = []
         self.export_wait: list = []        # exportaciones a la espera de la que está en marcha
         self.auto: set[str] = set()        # llegadas de la carpeta vigilada, sin exportar aún
-        self.tmp = tempfile.TemporaryDirectory(prefix="viplive-")
+        self.tmp = tmpfiles.session_dir()   # y borra las de sesiones cerradas de golpe
         self.preview_n = 0
         self._last_wav = None              # el WAV de la última versión montada
         self.wave_version = 0
