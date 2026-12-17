@@ -317,3 +317,21 @@ def test_open_missing_file_marks_row(ctl, tmp_path):
     assert ctl.cur["status"] == "error" and ctl.cur["message"] == W.MISSING
     assert subtitle(ctl, 1) == "No se pudo procesar"
     assert any(x <= 1 <= y for x, y in changed) and ctl.readyCount == 1
+
+
+def test_mix_row_follows_list_changes(ctl, tmp_path, monkeypatch):
+    """El botón «Mezcla» encendido sigue en su pareja aunque se quite una canción de
+    arriba (antes se quedaba en el número de fila y se encendía en otra)."""
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    monkeypatch.setattr(C_MixWorker(), "start", lambda self: None)
+    a, b, c = ready_songs(ctl, tmp_path, "a.mp3", "b.mp3", "c.mp3")
+    ctl.mixWithNext(1)                    # b → c
+    assert ctl.mix["state"] == "loading" and ctl.mix["row"] == 1
+    ctl.removeAt(0)
+    assert ctl.mix["state"] == "loading" and ctl.mix["row"] == 0
+    ctl.stopMix()
+
+
+def C_MixWorker():
+    from viplive import controller as C
+    return C.MixWorker

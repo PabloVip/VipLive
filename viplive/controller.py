@@ -924,6 +924,8 @@ class Controller(QObject):
             self.auto.discard(p)
             self.watchChanged.emit()
         self.countChanged.emit()
+        if self._mix["state"] != "idle":
+            self.mixChanged.emit()            # su fila puede haberse movido
         if i == self.idx:
             self.idx = -1
             self._unload()
@@ -975,6 +977,8 @@ class Controller(QObject):
         if self.idx >= at:
             self.idx += 1
         self.countChanged.emit()
+        if self._mix["state"] != "idle":
+            self.mixChanged.emit()
         return it
 
     @Slot(int, int)
@@ -1599,6 +1603,8 @@ class Controller(QObject):
     @Property("QVariantMap", notify=mixChanged)
     def mix(self):
         d = dict(self._mix)
+        if "pathA" in d:              # la fila de ahora (la lista puede haber cambiado)
+            d["row"] = self._row(d["pathA"])
         d["playing"] = self.mix_player.playbackState() == QMediaPlayer.PlayingState
         return d
 
@@ -1649,7 +1655,7 @@ class Controller(QObject):
         if not all(x.status in READY and x.analysis for x in (a, b)):
             self.toast.emit("Espera a que estén listas las dos canciones")
             return
-        if self._mix["state"] != "idle" and self._mix.get("row") == row and \
+        if self._mix["state"] != "idle" and self._row(self._mix.get("pathA", "")) == row and \
                 self._mix.get("pathA") == a.path and self._mix.get("pathB") == b.path:
             self.toggleMix()
             return
