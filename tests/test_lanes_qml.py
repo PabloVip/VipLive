@@ -40,11 +40,22 @@ Item {
         property bool zoomed: false; property bool playing: false; property bool follow: true
         width: 900
         function inView(t) { return t >= viewStart && t <= viewStart + viewLen }
+        // Inicio y Fin como en WaveView: imán a los compases de 2 s
+        property real trimStart: 4; property real trimEnd: 100; property bool trimmed: true
+        property bool canTrim: true
+        property real startedAt: -1; property real endedAt: -1
+        function snapTrim(t, which, phrase) {
+            var k = Math.round(t / 2)
+            return { t: Math.max(0, Math.min(k * 2, duration)), bar: k + 1 }
+        }
+        function startAt(t) { startedAt = t }
+        function endAt(t) { endedAt = t }
+        function clearTrim() { }
     }
     LanesView {
         objectName: "lanes"
         anchors.fill: parent; wv: fakeWv; lanes: lanesData; version: 1
-        stems: root.stemsOn; trimStart: 4; trimEnd: 100
+        stems: root.stemsOn
         onSeek: (t) => root.seeked = t
     }
 }
@@ -106,6 +117,39 @@ def test_click_clip_plays_from_its_start(app, tmp_path):
     QTest.mouseClick(view, Qt.LeftButton, Qt.NoModifier, QPoint(int(x), 8))
     QTest.qWait(50)
     assert root.property("seeked") == pytest.approx(0.5 * d["duration"], abs=0.5)
+    assert not warns, warns
+    view.close()
+
+
+def test_drag_trim_marks(app, tmp_path):
+    """El Inicio y el Fin se arrastran también en las pistas, con el imán de la onda."""
+    view, d, warns = show(app, tmp_path, 320)
+    root = view.rootObject()
+    lv = root.findChild(type(root), "lanes")
+    wv = root.childItems()[0]
+    head, tl_w = lv.property("headW"), 1000 - lv.property("headW")
+    px = lambda t: int(head + t / d["duration"] * tl_w)
+    y = int(lv.property("rulerH") + 30)          # en la línea, debajo de la regla
+    # el Inicio (en 4 s) hasta ~21 s: se queda en la línea de compás de 22 s
+    QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, QPoint(px(4) + 1, y))
+    for t in (8, 14, 21.2):
+        QTest.mouseMove(view, QPoint(px(t) + 1, y))
+        QTest.qWait(10)
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.NoModifier, QPoint(px(21.2) + 1, y))
+    QTest.qWait(30)
+    assert wv.property("startedAt") == pytest.approx(22)
+    # el Fin, por su etiqueta en la regla
+    QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, QPoint(px(100) - 10, 10))
+    for t in (95, 90.3):
+        QTest.mouseMove(view, QPoint(px(t) - 10, 10))
+        QTest.qWait(10)
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.NoModifier, QPoint(px(90.3) - 10, 10))
+    QTest.qWait(30)
+    assert wv.property("endedAt") == pytest.approx(90)
+    # ⌥ + clic: Inicio ahí
+    QTest.mouseClick(view, Qt.LeftButton, Qt.AltModifier, QPoint(px(40), y + 20))
+    QTest.qWait(30)
+    assert wv.property("startedAt") == pytest.approx(40, abs=0.5)
     assert not warns, warns
     view.close()
 

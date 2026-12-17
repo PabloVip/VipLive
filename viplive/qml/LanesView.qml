@@ -12,10 +12,6 @@ Item {
     property bool stems: true
     property int version: 0
     property bool compact: false
-    // recorte de la versión (segundos): lo de antes de trimStart y lo de después de
-    // trimEnd sale más oscuro (trimEnd 0: hasta el final)
-    property real trimStart: 0
-    property real trimEnd: 0
     signal seek(real t)
     signal stemsToggled(bool on)
 
@@ -41,6 +37,10 @@ Item {
     readonly property real shownPos: live ? wv.shownPos : 0
     readonly property real tileStart: live ? wv.tileStart : 0
     readonly property real tileEnd: live ? wv.tileEnd : 0
+    // Inicio y Fin: los de la onda (con su imán a los compases y sus señales)
+    readonly property bool canTrim: live && wv.canTrim
+    readonly property real trimStart: live ? wv.trimStart : 0
+    readonly property real trimEnd: live ? wv.trimEnd : 0
     readonly property real barPx: bars.length > 1 ? (bars[bars.length - 1] - bars[0]) / (bars.length - 1) / viewLen * tl.width : 40
     // cada cuántos compases va el número: que no se pisen
     readonly property int labelStep: [1, 2, 4, 8, 16, 32, 64].find(s => s * barPx >= 30) || 64
@@ -285,18 +285,16 @@ Item {
             }
         }
 
-        // fuera del recorte: más oscuro
+        // fuera del recorte (antes del Inicio y después del Fin): más oscuro
         Rectangle {
-            readonly property bool on: lv.trimStart > 0.001
-            visible: on && x1 > 0
-            readonly property real x1: lv.xOf(lv.trimStart)
+            readonly property real x1: lv.xOf(startMark.t)
+            visible: lv.canTrim && x1 > 0.5
             x: 0; width: Math.max(0, Math.min(x1, tl.width)); height: lv.usedH
             color: Qt.rgba(0.02, 0.02, 0.05, 0.55)
         }
         Rectangle {
-            readonly property bool on: lv.trimEnd > lv.trimStart && lv.wv !== null && lv.trimEnd < lv.wv.duration - 0.001
-            readonly property real x0: lv.xOf(lv.trimEnd)
-            visible: on && x0 < tl.width
+            readonly property real x0: lv.xOf(endMark.t)
+            visible: lv.canTrim && x0 < tl.width - 0.5
             x: Math.max(0, x0); width: tl.width - x; height: lv.usedH
             color: Qt.rgba(0.02, 0.02, 0.05, 0.55)
         }
@@ -330,14 +328,30 @@ Item {
             property var clip: containsMouse && !dragging ? lv.clipAt(mouseX, mouseY) : null
             readonly property var block: containsMouse && !dragging && !clip ? lv.blockAt(mouseX, mouseY) : null
             cursorShape: dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-            onPressed: (m) => { pressX = m.x; startView = lv.viewStart; dragging = false }
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onPressed: (m) => {
+                if (m.button === Qt.RightButton) {          // Inicio y Fin aquí
+                    if (lv.canTrim) {
+                        trimMenu.at = lv.tAt(m.x)
+                        trimMenu.showAt(tl, Math.min(m.x, tl.width - trimMenu.width), m.y)
+                    }
+                    return
+                }
+                pressX = m.x; startView = lv.viewStart; dragging = false
+            }
             onPositionChanged: (m) => {
-                if (!pressed || !lv.wv.zoomed) return
+                if (!pressed || !lv.wv.zoomed || !(pressedButtons & Qt.LeftButton)) return
                 if (!dragging && Math.abs(m.x - pressX) > 4) { dragging = true; lv.wv.follow = false }
                 if (dragging) lv.wv.viewStart = lv.wv.clampStart(startView - (m.x - pressX) / tl.width * lv.viewLen)
             }
             onReleased: (m) => {
-                if (!dragging) {
+                if (m.button === Qt.RightButton) return
+                if (!dragging && (m.modifiers & Qt.AltModifier) && lv.canTrim) {
+                    // ⌥ + clic: Inicio; ⌥⇧ + clic: Fin (como en la onda)
+                    var t = lv.tAt(Math.max(0, Math.min(m.x, tl.width)))
+                    if (m.modifiers & Qt.ShiftModifier) lv.wv.endAt(t)
+                    else lv.wv.startAt(t)
+                } else if (!dragging) {
                     var c = lv.clipAt(m.x, m.y)
                     lv.wv.follow = true
                     lv.seek(c ? c.start : Math.max(0, lv.tAt(Math.max(0, Math.min(m.x, tl.width)))))
@@ -373,6 +387,20 @@ Item {
                 last = activeScale
                 if (f > 0 && Math.abs(f - 1) > 1e-4) lv.wv.zoomAt(f, centroid.position.x / tl.width * lv.wv.width)
             }
+        }
+
+        // Inicio y Fin: se arrastran (imán a los compases; con ⇧, de 4 en 4)
+        TrimMark { id: startMark; which: "start"; t: dragging ? dragT : lv.trimStart }
+        TrimMark { id: endMark; which: "end"; t: dragging ? dragT : lv.trimEnd }
+
+        GlassMenu {
+            id: trimMenu
+            property real at: 0
+            width: 200
+            title: lv.fmt(at)
+            actions: [{ key: "start", label: "Empezar aquí" }, { key: "end", label: "Acabar aquí" }]
+                     .concat(lv.live && lv.wv.trimmed ? [{ key: "clear", label: "Quitar recorte" }] : [])
+            onChosen: (k) => k === "start" ? lv.wv.startAt(at) : k === "end" ? lv.wv.endAt(at) : lv.wv.clearTrim()
         }
 
         // etiqueta del ratón: compás y tiempo, o lo que es el clip / el stem
@@ -413,6 +441,104 @@ Item {
                 Icon { name: back.ahead ? "chevR" : "chevL"; size: 14; anchors.verticalCenter: parent.verticalCenter }
             }
             MouseArea { id: backMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lv.wv.followNow() }
+        }
+    }
+
+    component TrimMark: Item {
+        id: mk
+        property string which: "start"
+        property real t: 0
+        property bool dragging: false
+        property real dragT: 0
+        property int dragBar: 0
+        property real grabDx: 0
+        readonly property bool isStart: which === "start"
+        readonly property bool moved: isStart ? lv.trimStart > 1e-3 : lv.trimEnd < lv.wv.duration - 1e-3
+        readonly property bool hot: dragging || grip.containsMouse || pillMa.containsMouse
+        visible: lv.canTrim && x >= -8 && x <= tl.width + 8
+        x: Math.max(0, Math.min(lv.xOf(t), tl.width))
+        height: lv.usedH
+        opacity: moved || hot ? 1 : 0.5
+        Behavior on opacity { NumberAnimation { duration: 140 } }
+        Rectangle { x: mk.isStart ? 0 : -2; width: 2; height: parent.height; radius: 1; color: "#ffd166" }
+        // la etiqueta, en la regla y hacia dentro
+        Rectangle {
+            id: pill
+            y: 2
+            x: mk.isStart ? 0 : -width
+            width: pillTxt.implicitWidth + 12; height: lv.rulerH - 4
+            topLeftRadius: mk.isStart ? 0 : 6; bottomLeftRadius: mk.isStart ? 0 : 6
+            topRightRadius: mk.isStart ? 6 : 0; bottomRightRadius: mk.isStart ? 6 : 0
+            color: mk.hot ? "#ffd166" : Qt.rgba(1, 0.82, 0.4, 0.88)
+            Text {
+                id: pillTxt; anchors.centerIn: parent
+                text: mk.dragging ? (mk.dragBar > 0 ? "Compás " + mk.dragBar : "Final")
+                                  : (mk.isStart ? "Inicio" : "Fin")
+                color: "#1d1606"; font.pixelSize: 10; font.weight: Font.Bold
+            }
+            MouseArea {
+                id: pillMa
+                anchors.fill: parent; anchors.margins: -2
+                hoverEnabled: true
+                cursorShape: Qt.SizeHorCursor
+                onPressed: (m) => mk.grab(mapToItem(tl, m.x, m.y).x)
+                onPositionChanged: (m) => { if (pressed) mk.drag(mapToItem(tl, m.x, m.y).x, m.modifiers) }
+                onReleased: mk.drop()
+                onCanceled: mk.dragging = false
+            }
+        }
+        // mientras se arrastra: lo que va a durar
+        Rectangle {
+            visible: mk.dragging
+            y: lv.rulerH + 2
+            x: mk.isStart ? 3 : -width - 3
+            width: durTxt.implicitWidth + 12; height: 18; radius: 6
+            color: Qt.rgba(0, 0, 0, 0.6)
+            Text {
+                id: durTxt; anchors.centerIn: parent
+                text: "Dura " + lv.fmt(mk.isStart ? lv.trimEnd - mk.dragT : mk.dragT - lv.trimStart)
+                color: "white"; font.pixelSize: 10; font.features: { "tnum": 1 }
+            }
+        }
+        // agarre a lo largo de la línea (un clic sin arrastrar escucha desde ahí)
+        MouseArea {
+            id: grip
+            x: -6; y: lv.rulerH; width: 12; height: parent.height - y
+            hoverEnabled: true
+            cursorShape: Qt.SizeHorCursor
+            property real pressX: 0
+            property bool moved: false
+            onPressed: (m) => { pressX = mapToItem(tl, m.x, m.y).x; moved = false; mk.grab(pressX) }
+            onPositionChanged: (m) => {
+                if (!pressed) return
+                var x = mapToItem(tl, m.x, m.y).x
+                if (Math.abs(x - pressX) >= 3) moved = true
+                if (moved) mk.drag(x, m.modifiers)
+            }
+            onReleased: {
+                if (!moved) {
+                    mk.dragging = false
+                    lv.wv.follow = true
+                    lv.seek(Math.max(0, lv.tAt(Math.max(0, Math.min(pressX, tl.width)))))
+                } else mk.drop()
+            }
+            onCanceled: mk.dragging = false
+        }
+        function grab(px) {
+            grabDx = px - lv.xOf(t)
+            var s = lv.wv.snapTrim(t, which, false)
+            dragT = t; dragBar = s.bar
+            dragging = true
+        }
+        function drag(px, mods) {
+            var s = lv.wv.snapTrim(lv.tAt(Math.max(0, Math.min(px - grabDx, tl.width))), which,
+                                   (mods & Qt.ShiftModifier) !== 0)
+            dragT = s.t; dragBar = s.bar
+        }
+        function drop() {
+            if (!dragging) return
+            if (isStart) lv.wv.startAt(dragT); else lv.wv.endAt(dragT)
+            dragging = false
         }
     }
 }
