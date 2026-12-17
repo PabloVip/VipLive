@@ -74,6 +74,11 @@ class LiveParams:
     # Tempo y tono de la versión (se aplican al final del montaje, con stretch.py):
     target_bpm: float | None = None  # BPM al que suena la versión (None = el original)
     semitones: int = 0             # cambio de tono (+1 = medio tono arriba)
+    # Inicio y Fin (se marcan en la onda): compases de la versión que se quitan. Son de
+    # cada canción y no cambian el montaje: se recorta la versión ya hecha (trim_result).
+    trim_start: int | None = None  # compases que se quitan al principio (None = ninguno)
+    trim_end: int | None = None    # compases que se quitan al final, contados desde el final
+                                   # de la última parte (0 = solo la cola; None = nada)
 
 
 PRESETS: dict[str, dict] = {
@@ -264,6 +269,138 @@ def retime(audio: np.ndarray, secs: list[Section], cues, bars: np.ndarray, bar_l
     secs = [replace(s, out_start=s.out_start / rate, rate=s.rate * rate) for s in secs]
     cues = [(k, n, x / rate) for k, n, x in cues]
     return audio, secs, cues, np.asarray(bars, float) / rate, bar_len / rate
+
+
+# --------------------------------------------------------------------------- Inicio y Fin
+# El DJ marca en la onda dónde empieza y acaba la versión (p. ej. sin la mitad de la
+# intro o sin el final a capela). Se cuenta en compases de la versión: el Inicio, desde
+# el principio; el Fin, desde el final, así al cambiar los compases de la intro el Fin
+# sigue en el mismo sitio de la música (y al revés). Se corta en la línea de compás y
+# se recolocan partes, cues y rejilla: la versión recortada empieza en su compás 1.
+
+TRIM_CUT = int(0.012 * SR)      # el Fin se adelanta 12 ms (como los cortes entre partes:
+TRIM_FADE = 256                 # el golpe del compás siguiente empieza antes) y se funde en 6 ms
+
+
+def has_trim(p) -> bool:
+    return bool(getattr(p, "trim_start", None)) or getattr(p, "trim_end", None) is not None
+
+
+def untrimmed(p):
+    """Los mismos ajustes sin Inicio ni Fin (lo que se monta: el recorte va aparte)."""
+    return replace(p, trim_start=None, trim_end=None) if has_trim(p) else p
+
+
+def version_bars(bar_times) -> list[float]:
+    """Las líneas de compás de la versión (desde 0:00), con el final de la última parte."""
+    return [float(x) for x in bar_times if x >= -1e-6]
+
+
+def trim_bars(bar_times, start: int | None, end: int | None) -> tuple[int, int | None] | None:
+    """(compás donde empieza, compás donde acaba o None = hasta el final del audio), en
+    índices de version_bars; None si no hay recorte. Si no caben (la versión tiene ahora
+    menos compases), el Inicio se queda dentro y el Fin deja al menos un compás."""
+    n = len(version_bars(bar_times)) - 1          # compases (la última línea es el final)
+    if n < 1:
+        return None
+    i0 = int(np.clip(start or 0, 0, n - 1))
+    i1 = None if end is None else n - int(np.clip(end, 0, n))
+    if i1 is not None and i1 <= i0:
+        i1 = i0 + 1
+    if i0 == 0 and i1 is None:
+        return None
+    return i0, i1
+
+
+def trim_span(bar_times, duration: float, start: int | None, end: int | None
+              ) -> tuple[float, float]:
+    """(Inicio, Fin) en segundos de la versión entera; sin recorte, (0, duración)."""
+    tb = trim_bars(bar_times, start, end)
+    if tb is None:
+        return 0.0, float(duration)
+    bt = version_bars(bar_times)
+    return bt[tb[0]], (bt[tb[1]] if tb[1] is not None else float(duration))
+
+
+def trim(audio: np.ndarray, secs: list[Section], cues, bar_times, start: int | None,
+         end: int | None, scale: float = 1.0):
+    """Recorta la versión montada: (audio, partes, cues, compases) desde el compás start
+    y quitando end compases del final. Las partes que quedan a medias se acortan (con
+    su compás y su tiempo en el original, para el A/B), las que quedan fuera se quitan
+    y todo se mueve para que la versión empiece en 0:00. scale: duración en la versión
+    / duración en las partes (el mashup al tempo de la voz)."""
+    tb = trim_bars(bar_times, start, end)
+    if tb is None:
+        return audio, secs, cues, bar_times
+    bt = version_bars(bar_times)
+    n = audio.shape[1]
+    t0 = bt[tb[0]]
+    t1 = bt[tb[1]] if tb[1] is not None else n / SR
+    s0 = int(round(t0 * SR))
+    s1 = n if tb[1] is None else min(int(round(t1 * SR)), n)
+    out = np.array(audio[:, s0:s1], dtype=np.float32, copy=True)
+    m = out.shape[1]
+    if s0 > 0:                       # sin clic: el corte cae en el «1», como el compás 1
+        fi = min(FADE_IN, m)
+        out[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
+    if tb[1] is not None and m:
+        e = max(m - TRIM_CUT, 0)
+        f = min(TRIM_FADE, e)
+        if f:
+            out[:, e - f:e] *= np.linspace(1, 0, f, dtype=np.float32)
+        out[:, e:] = 0
+
+    # partes (en su escala): las que quedan fuera se van, las de los bordes se acortan
+    eps = 1e-3
+    a, b = t0 / scale, (None if tb[1] is None else t1 / scale)
+    pbars = np.asarray(bt, float) / scale
+
+    def inside(lo, hi):              # compases de la versión en [lo, hi)
+        return int(np.sum((pbars >= lo - eps) & (pbars < hi - eps)))
+
+    new = []
+    for s in secs:
+        o0, o1 = s.out_start, s.out_start + s.length
+        if o1 <= a + eps or (b is not None and o0 >= b - eps):
+            continue
+        s = replace(s)
+        if o0 < a - eps:
+            s.b0 += inside(o0, a)
+            s.src_start = s.to_src(a)
+            s.out_start = a
+        if b is not None and o1 > b + eps:
+            s.b1 -= inside(b, o1)
+            s.src_end = s.to_src(b)
+        s.out_start -= a
+        new.append(s)
+
+    # cues: los de fuera se quitan; si el Inicio cae a mitad de una parte, el cue de esa
+    # parte pasa al principio (sigue habiendo un cue en el compás 1)
+    end_t = t1 if tb[1] is not None else float("inf")
+    kept = [(k, nm, x - t0) for k, nm, x in cues if t0 - eps <= x < end_t - eps]
+    if not any(abs(x) < eps for _, _, x in kept):
+        here = next((s for s in secs if s.out_start - eps < a < s.out_start + s.length - eps),
+                    None)
+        before = [c for c in cues if c[2] < t0 - eps]
+        if here is not None and before and before[-1][0] == here.kind and \
+                before[-1][1] != "Estribillo":
+            kept.insert(0, (before[-1][0], before[-1][1], 0.0))
+    bars = [x - t0 for x in bt if x >= t0 - 1e-6 and x <= end_t + 1e-6]
+    return out, new, kept, bars
+
+
+def trim_result(r: "Result", p, master: bool = True) -> "Result":
+    """La versión con el Inicio y el Fin de p (la misma si no hay). Se recorta la
+    versión ya acabada, así suena igual que lo que se ve en la onda; si se normaliza el
+    volumen (LUFS), se vuelve a medir sobre lo que queda."""
+    start, end = getattr(p, "trim_start", None), getattr(p, "trim_end", None)
+    if trim_bars(r.bar_times, start, end) is None:
+        return r
+    audio, secs, cues, bars = trim(r.audio, r.sections, r.cues, r.bar_times, start, end,
+                                   getattr(r, "scale", 1.0))
+    if master and getattr(p, "lufs", None) is not None:
+        audio = true_peak_limit(normalize_lufs(audio, p.lufs), -1.0)
+    return replace(r, audio=audio, sections=secs, cues=cues, bar_times=bars)
 
 
 # --------------------------------------------------------------------------- estructura
@@ -1270,8 +1407,9 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
             out = normalize_lufs(out, p.lufs)
         out = true_peak_limit(out, -1.0)
 
-    return Result(out, secs, cues, bar_len, warn,
-                  [float(x) for x in obars], var)
+    # Inicio y Fin: lo último, sobre la versión acabada (trim_result)
+    return trim_result(Result(out, secs, cues, bar_len, warn, [float(x) for x in obars], var),
+                       p, master)
 
 
 def make_cues(t: Track, secs: list[Section]) -> list[tuple[str, str, float]]:

@@ -116,19 +116,22 @@ class TrackCache:
 
 def last_result(t: R.Track, p: R.LiveParams) -> R.Result | None:
     """La última versión montada de esta canción, si es con estos mismos ajustes (y la
-    misma rejilla): volver a una canción o exportarla no la monta otra vez."""
+    misma rejilla): volver a una canción o exportarla no la monta otra vez. Se guarda
+    sin recortar: el Inicio y el Fin se aplican aquí (mover el Inicio no vuelve a montar)."""
     last = getattr(t, "_last_result", None)
-    if last is not None and last[0] is t.analysis and last[1] == p:
-        return last[2]
+    if last is not None and last[0] is t.analysis and last[1] == R.untrimmed(p):
+        return R.trim_result(last[2], p)
     return None
 
 
 def render_cached(t: R.Track, p: R.LiveParams) -> R.Result:
     r = last_result(t, p)
     if r is None:
-        r = R.render(t, p)
+        full = R.untrimmed(p)
+        r = R.render(t, full)
         # solo la última (cada una ocupa lo que la canción: ~40 MB por minuto)
-        t._last_result = (t.analysis, p, r)
+        t._last_result = (t.analysis, full, r)
+        r = R.trim_result(r, p)
     return r
 
 
@@ -372,7 +375,7 @@ class MashWorker(QThread):
                  wav: str | None = None):
         super().__init__()
         self.gen, self.item, self.cache, self.model = gen, item, cache, model
-        self.params = item.mash["params"]
+        self.params = R.untrimmed(item.mash["params"])   # la onda se ve entera (Inicio y Fin aparte)
         self.wav = wav
 
     def run(self):
@@ -391,6 +394,7 @@ class MashWorker(QThread):
 class ExportWorker(QThread):
     progress = Signal(str, str)               # ruta, mensaje
     item_done = Signal(str, str)              # ruta, archivo exportado
+    stems_done = Signal(str, str)             # ruta, carpeta con sus pistas separadas
     failed = Signal(str, str)
     finished_all = Signal(int)
 
@@ -399,12 +403,22 @@ class ExportWorker(QThread):
         super().__init__()
         self.jobs, self.cache, self.model, self.opts = jobs, cache, model, opts
         self.preset, self.lufs = preset, lufs
+        self.n_stems = 0                      # de ellas, solo pistas separadas
+        self.stems_dir = ""
 
     def run(self):
         ok = 0
-        for it, params in self.jobs:
+        for it, params, *mode in self.jobs:
             try:
                 self.progress.emit(it.path, "Exportando…")
+                if mode == ["stems"]:
+                    t = self.cache.get(it, self.model)
+                    outs = X.export_stems(t, params, self.opts)
+                    self.stems_dir = str(outs[0].parent)
+                    self.stems_done.emit(it.path, self.stems_dir)
+                    ok += 1
+                    self.n_stems += 1
+                    continue
                 if it.mash:
                     ta, tb = it.mash_tracks(self.cache, self.model)
                     out = X.export_mashup(ta, tb, params or it.mash["params"], self.opts)

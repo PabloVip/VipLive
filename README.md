@@ -71,7 +71,7 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 - **Espacio**: escuchar / pausa. **G**: hace «1» del compás el golpe de bombo más cercano
   al cursor. **⌘O**: añadir canciones. **⌘E**: exportar. **⇧⌘E**: exportar todas.
   **↑ / ↓**: canción anterior / siguiente. **1–5**: estilos de live. **X**: Live Mashup →
-  Extended → Corta. **O**: versión ↔ original. **M**: escuchar la mezcla con la siguiente. **⌘Z / ⇧⌘Z**: deshacer / rehacer.
+  Extended → Corta. **O**: versión ↔ original. **V**: onda ↔ pistas. **M**: escuchar la mezcla con la siguiente. **⌘Z / ⇧⌘Z**: deshacer / rehacer.
 - **Escuchar la mezcla** (botón «Mezcla» entre dos canciones de la lista, clic derecho →
   «Escuchar la mezcla con la siguiente», o **M** con la abierta): el final de una versión
   y la intro de la siguiente a la vez, cuadradas a compás y frase (8 compases o lo que
@@ -80,6 +80,26 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   distinto, la siguiente se acelera o frena como en un plato sin Master Tempo (cambia un
   poco el tono); con más de un 8 % de diferencia avisa. También dice si los tonos casan
   (rueda Camelot). **Espacio** la pausa, **Esc** la cierra y la canción sigue donde estaba.
+- **Inicio y Fin** (recortar la versión): dos marcas en la onda que se arrastran, con imán
+  a las líneas de compás (con **⇧**, de 4 en 4 compases); también clic derecho en la onda →
+  «Empezar aquí» / «Acabar aquí», **⌥ + clic** (Inicio) y **⌥⇧ + clic** (Fin), o las teclas
+  **I** y **F** donde está el cursor. Lo de fuera se ve apagado, la escucha se para en el
+  Fin y el chip de duración dice lo que dura recortada; «Quitar recorte» (o ⌘Z) la deja
+  entera. Se corta en la línea de compás (el Fin, 12 ms antes del golpe siguiente y con un
+  fundido de 6 ms: sin clic) y el archivo exportado, la rejilla y los hot cues del XML
+  empiezan en el Inicio (si el Inicio cae a mitad de una parte, su cue pasa al principio).
+  Se guarda en compases: el Inicio contado desde el principio y el Fin desde el final, así
+  al cambiar los compases de la intro el Fin sigue en el mismo sitio de la música; al
+  cambiar de estilo se quita. Es de cada canción: no se copia con «Aplicar a todas». Vale
+  también en el Extended, la Corta y los mashups.
+- **Vista de pistas** (Onda | Pistas, junto al zoom, o **V**): la versión como en la
+  Playlist de FL Studio, con la regla de compases y una fila para la intro, la voz, el
+  tema y el final (en un mashup: intro, voz de A, entra B y final), cada parte como un clip
+  con su trozo de onda; pulsar un clip lo escucha desde su inicio. Debajo, si está
+  activado «Stems», dónde suenan la voz, la batería, el bajo y la melodía, con las capas de
+  efectos más claras (batería de la intro y cómo se apaga, redoble, cola del final). Usa
+  el mismo zoom que la onda, el Inicio y el Fin también se ven y se arrastran ahí, y la app
+  recuerda la vista elegida.
 - **Comparar con el original** (Versión | Original, junto al botón de escuchar): salta a la
   canción original en el mismo momento musical, y al volver, a ese punto de la versión.
 - **Arrastrar a rekordbox**: una canción ya exportada se arrastra desde la lista a
@@ -126,6 +146,20 @@ colores de la carátula de la canción.
   (con tempo variable, una marca de tempo por compás) y hot cues (Intro, Voz, Entra el tema, Estribillos, Final a capela). En rekordbox:
   *Preferencias → Avanzado → Base de datos → rekordbox xml*, elige el archivo y arrastra
   las pistas desde «rekordbox xml» a tu colección.
+- **Pistas separadas (stems)**: con clic derecho en una canción → «Separar en pistas», o
+  con «También las pistas separadas» (Ajustes → Al exportar) al exportar cada versión,
+  sale la canción entera en cuatro archivos: `Canción (Vocals) [BPM]`, `(Drums)`,
+  `(Bass)` y `(Melody)`, los nombres de Serato DJ, en inglés como «Acapella» e
+  «Instrumental» (es como los ven los DJ en las pools; «Vocals» y no «Acapella» porque
+  es la voz tal cual sale de la separación, para que las cuatro sumen la canción). Van
+  en la carpeta `Canción (Stems)` dentro de la de salida (una carpeta por canción no
+  tapa las versiones y se arrastra entera a rekordbox, Serato o Traktor), con el tempo
+  y el tono de la versión, sus etiquetas, la carátula y su entrada en el XML de
+  rekordbox con la rejilla, así cuadran al cargarlas en varios platos. El volumen no se
+  iguala pista a pista: las cuatro llevan la misma ganancia (la que pone la mezcla al
+  volumen elegido) y el mismo limitador (el de la mezcla), y si aun así alguna pasa de
+  −1 dB se bajan las cuatro por igual; así juntas suenan como la canción. Si ya existen,
+  las cuatro nuevas llevan el mismo « (1)».
 
 ## Cómo funciona
 

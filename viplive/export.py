@@ -10,8 +10,9 @@ from pathlib import Path
 from . import rekordbox
 from .arrange import (LiveParams, Result, Track, key_shift, render, tempo_rate, version_bpm,
                       version_key)
-from .audio import (SR, ExportError, encode, ensure_dir, fit_name, measure_lag, normalize_lufs,
-                    os_error_message, true_peak_limit, unique_path)
+from .audio import (SR, ExportError, encode, ensure_dir, fit_name, lufs, measure_lag,
+                    normalize_lufs, os_error_message, true_peak, true_peak_gain,
+                    true_peak_limit, unique_path)
 
 SUFFIX = " (Live Mashup)"
 # «Short Edit» es como llaman las DJ pools a la versión corta (otras: «Cut Mix», «Quick Hit»)
@@ -32,6 +33,7 @@ class ExportOptions:
     write_xml: bool = True
     overwrite: bool = False
     extras: bool = False          # también el a capela y el instrumental de la canción
+    stems: bool = False           # también las 4 pistas separadas de la canción (stems)
     also_extended: bool = False   # con un live mashup, también la versión extended
 
 
@@ -97,12 +99,14 @@ def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = No
             total_time=r.audio.shape[1] / SR, key=key, tempos=tempos)
     if o.extras:
         export_extras(t, p, o)
+    if o.stems:
+        export_stems(t, p, o)
     if o.also_extended and getattr(p, "kind", "live") == "live":
         from dataclasses import replace as _r
         from .arrange import default_params
         pe = _r(default_params(t, "Extended"), lufs=p.lufs, target_bpm=p.target_bpm,
                 semitones=p.semitones)
-        export(t, pe, _r(o, extras=False, also_extended=False))
+        export(t, pe, _r(o, extras=False, stems=False, also_extended=False))
     return out
 
 
@@ -126,9 +130,11 @@ def extras_audio(t: Track, p: LiveParams) -> dict[str, "np.ndarray"]:
     return out
 
 
-def export_extras(t: Track, p: LiveParams, o: ExportOptions) -> list[Path]:
+def _whole_song_grid(t: Track, p: LiveParams):
+    """Rejilla, BPM y tonalidad de la canción entera con el tempo y el tono de p (para el
+    a capela, el instrumental y las pistas separadas): (compases, primer «1» ≥ 0, bpm,
+    tonalidad)."""
     import numpy as np
-    t = t.pinned()
     from . import stretch as ST
     a = t.analysis
     # con otro tempo, la rejilla del original llega antes (t / rate), como el audio
@@ -136,20 +142,118 @@ def export_extras(t: Track, p: LiveParams, o: ExportOptions) -> list[Path]:
     bars = np.asarray(a.bar_times, float) / rate
     first = next((b for b in bars if b >= 0), 0.0)
     bpm, key = a.grid.bpm * rate, version_key(a, p)[0] if ST.available() else a.key
+    return bars, first, bpm, key
+
+
+def _write_whole(t: Track, o: ExportOptions, x, out: Path, title: str, grid) -> None:
+    """Escribe una pista de la canción entera (sin cues) y su entrada en el XML."""
+    bars, first, bpm, key = grid
+    encode(x, out, source=t.path, title=title, bpm=bpm, key=key)
+    if o.write_xml:
+        lag = measure_lag(x, str(out))
+        tempos = rekordbox.tempo_marks(bars, lag) if t.analysis.variable else None
+        _xml(o, out, title=title, artist=t.artist, bpm=bpm, first_downbeat=first + lag,
+             cues=[], total_time=x.shape[1] / SR, key=key, tempos=tempos)
+
+
+def export_extras(t: Track, p: LiveParams, o: ExportOptions) -> list[Path]:
+    t = t.pinned()
+    grid = _whole_song_grid(t, p)
     done = []
     for kind, x in extras_audio(t, p).items():
         out = Path(o.out_dir) / out_name(t, o, EXTRAS[kind], p)
         if not o.overwrite:
             out = unique_path(out)
-        title = (t.title or Path(t.path).stem) + EXTRAS[kind]
-        encode(x, out, source=t.path, title=title, bpm=bpm, key=key)
-        if o.write_xml:
-            lag = measure_lag(x, str(out))
-            tempos = rekordbox.tempo_marks(bars, lag) if a.variable else None
-            _xml(o, out, title=title, artist=t.artist, bpm=bpm, first_downbeat=first + lag,
-                 cues=[], total_time=x.shape[1] / SR, key=key, tempos=tempos)
+        _write_whole(t, o, x, out, (t.title or Path(t.path).stem) + EXTRAS[kind], grid)
         done.append(out)
     return done
+
+
+# --------------------------------------------------------------------------- pistas separadas
+# Los nombres de Serato DJ (Vocals, Melody, Bass, Drums), en inglés como «Acapella» e
+# «Instrumental», que es como los ven los DJ en las pools y en el software. «Vocals» y
+# no «Acapella»: es la voz tal como sale de la separación (sin limpiar), para que las
+# cuatro sumen la canción; el a capela limpio es el de EXTRAS.
+STEMS = {"vocals": " (Vocals)", "drums": " (Drums)", "bass": " (Bass)", "other": " (Melody)"}
+# Cada canción en su carpeta: cuatro archivos por canción en la carpeta de salida
+# taparían las versiones. Una carpeta se arrastra entera a rekordbox, Serato o Traktor.
+STEMS_DIR = " (Stems)"
+
+
+def stems_dir(t: Track, o: ExportOptions) -> Path:
+    return Path(o.out_dir) / fit_name(clean_stem(Path(t.path).stem), STEMS_DIR.strip(), "")
+
+
+def stems_names(t: Track, o: ExportOptions, p: LiveParams | None) -> list[Path]:
+    d = stems_dir(t, o)
+    return [d / out_name(t, o, STEMS[k], p) for k in STEMS]
+
+
+def _free_set(paths: list[Path]) -> list[Path]:
+    """Los cuatro nombres libres con el mismo número de copia (« (1)», « (2)»…): así los
+    de una misma tanda siguen yendo juntos."""
+    if not any(q.exists() for q in paths):
+        return paths
+    for i in range(1, 1000):
+        alt = [q.with_name(f"{q.stem} ({i}){q.suffix}") for q in paths]
+        if not any(q.exists() for q in alt):
+            return alt
+    return [unique_path(q) for q in paths]
+
+
+def stems_audio(t: Track, p: LiveParams | None, ceiling_db: float = -1.0
+                ) -> tuple[dict[str, "np.ndarray"], float]:
+    """Las cuatro pistas de la canción entera con el tempo y el tono de p, y la ganancia
+    común aplicada. No se igualan una a una: llevan todas la misma ganancia (la que
+    lleva la mezcla al volumen de p.lufs) y el mismo limitador (el de la mezcla), así
+    siguen sumando la canción y el DJ puede ponerlas a la vez en varios platos. Si aun
+    así alguna pasa de ceiling_db de pico real, se bajan las cuatro por igual."""
+    import numpy as np
+    xs = {k: t.stems[k] for k in STEMS}
+    rate, semis = tempo_rate(t.analysis, p), key_shift(p)
+    if rate != 1.0 or semis:
+        from . import stretch as ST
+        if ST.available():
+            xs = {k: ST.stretch(x, rate, semis) for k, x in xs.items()}
+    mix = xs["vocals"] + xs["drums"] + xs["bass"] + xs["other"]
+    g = 1.0
+    target = getattr(p, "lufs", None)
+    if target is not None:
+        cur = lufs(mix)
+        if np.isfinite(cur):
+            g = float(10 ** (np.clip(target - cur, -12, 10) / 20))   # como normalize_lufs
+    mix *= np.float32(g)
+    curve = true_peak_gain(mix, ceiling_db)
+    del mix
+    # (copias nuevas: las pistas de la canción se quedan como están)
+    xs = {k: (x * np.float32(g) if curve is None else x * np.float32(g) * curve)
+          for k, x in xs.items()}
+    ceil = 10 ** (ceiling_db / 20)
+    top = max(true_peak(x) for x in xs.values())
+    if top > ceil:
+        s = np.float32(ceil / top)
+        g *= float(s)
+        for k in xs:
+            xs[k] *= s
+    return xs, g
+
+
+def export_stems(t: Track, p: LiveParams | None, o: ExportOptions) -> list[Path]:
+    """Exporta la voz, la batería, el bajo y la melodía de la canción entera, con el tempo
+    y el tono de p, en «<canción> (Stems)/», cada una con sus etiquetas y su entrada en
+    el XML de rekordbox (con la misma rejilla: cuadran al cargarlas en varios platos)."""
+    t = t.pinned()
+    grid = _whole_song_grid(t, p)
+    d = stems_dir(t, o)
+    ensure_dir(d)
+    outs = stems_names(t, o, p)
+    if not o.overwrite:
+        outs = _free_set(outs)
+    xs, _ = stems_audio(t, p)
+    base = t.title or Path(t.path).stem
+    for (kind, x), out in zip(xs.items(), outs):
+        _write_whole(t, o, x, out, base + STEMS[kind], grid)
+    return outs
 
 
 # --------------------------------------------------------------------------- mashup
