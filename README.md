@@ -96,8 +96,8 @@ colores de la carátula de la canción.
 - MP3 320, WAV/AIFF 24 bits o FLAC, con las etiquetas y la carátula del original.
 - Nombre: `Original (Live Mashup) [BPM].mp3` (opcional la tonalidad Camelot, aproximada).
 - Volumen: original, o normalizado a LUFS. Siempre con limitador de pico real a −1 dB.
-- **XML para rekordbox** (`VipLive_rekordbox.xml` en la carpeta de salida) con la rejilla y
-  hot cues (Intro, Voz, Entra el tema, Estribillos, Final a capela). En rekordbox:
+- **XML para rekordbox** (`VipLive_rekordbox.xml` en la carpeta de salida) con la rejilla
+  (con tempo variable, una marca de tempo por compás) y hot cues (Intro, Voz, Entra el tema, Estribillos, Final a capela). En rekordbox:
   *Preferencias → Avanzado → Base de datos → rekordbox xml*, elige el archivo y arrastra
   las pistas desde «rekordbox xml» a tu colección.
 
@@ -106,7 +106,7 @@ colores de la carátula de la canción.
 | Paso | Herramienta |
 |---|---|
 | Separar voz, batería, bajo y melodía | [Demucs](https://github.com/facebookresearch/demucs) (`htdemucs_ft`), en la GPU del Mac |
-| Tempo | rejilla de tempo fijo ajustada a los golpes de batería y bajo, y después al ataque del bombo (±1 ms) |
+| Tempo | rejilla de tempo fijo ajustada a los golpes de batería y bajo, y después al ataque del bombo (±1 ms). Si la canción se tocó sin claqueta y el tempo se mueve (≥ 13 ms de deriva), la rejilla sigue los pulsos reales de beat_this pegados al bombo, compás a compás |
 | «1» del compás | votación entre [beat_this](https://github.com/CPJKU/beat_this), [All-In-One](https://github.com/ssmall256/all-in-one-mlx) y una heurística propia (bombo, cambios de acorde, entradas de instrumentos) |
 | Partes de la canción y estribillo | All-In-One (versión para Apple Silicon), con respaldo propio por repetición |
 | Rejilla de rekordbox | lectura directa de sus archivos de análisis (`ANLZ0000.DAT`) |
@@ -118,7 +118,9 @@ Detalles que evitan fallos al pinchar:
 - Los cortes se adelantan 12 ms al golpe y se funden en 6 ms: sin clics ni medio platillo.
 - Las sílabas que empiezan antes del «1» (anacrusa) suenan sobre la intro, sin cortarse.
 - La voz a capela se limpia de restos de bombo y bajo (paso alto + puerta suave).
-- Aviso si la canción cambia de tempo.
+- Tempo variable: los cortes y bucles siguen los compases reales (cada uno dura lo suyo) y el
+  XML de rekordbox lleva una marca de tempo en cada compás donde cambia, para que la
+  rejilla cuadre también allí.
 
 Ideas tomadas de [XtendoDJ](https://github.com/mkloviiin/XtendoDJ) (GPL-3.0); el código de
 VipLive es propio.
