@@ -9,6 +9,7 @@ import os
 import subprocess
 import tempfile
 import time
+import weakref
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from . import mixpreview as MP
 from . import separation as _sep
 from . import stretch as ST
 from . import tmpfiles
+from . import lanes as LN
 from . import waveitem
 from .watch import FolderWatcher
 from .models import DOWNLOAD_PREFIX
@@ -640,6 +642,57 @@ class Controller(QObject):
             return []
         return [{"kind": k, "name": n, "t": t, "color": CUE_COLORS.get(k, "#305aff")}
                 for k, n, t in self.result.cues]
+
+    # ---- vista de pistas (estilo FL Studio): filas de partes y de stems
+    @Property("QVariantMap", notify=resultChanged)
+    def lanes(self):
+        if not self.result or self._orig_on:
+            return {}
+        # (versión, ajustes, pistas); la versión con weakref: no retiene su audio
+        c = getattr(self, "_lanes_cache", None)
+        if c is None or c[0]() is not self.result or c[1] is not self._result_params:
+            p = self._result_params[2] if self._result_params else None
+            c = (weakref.ref(self.result), self._result_params,
+                 LN.lanes_for(self.result, p, SECTION_COLORS))
+            self._lanes_cache = c
+        return c[2]
+
+    viewChanged = Signal()
+
+    def _view_flag(self, name: str, default: bool) -> bool:
+        v = getattr(self, "_" + name, None)
+        if v is None:
+            v = str(self.st.value(name, "true" if default else "false")) == "true"
+            setattr(self, "_" + name, v)
+        return v
+
+    def _set_view_flag(self, name: str, on: bool, default: bool):
+        if self._view_flag(name, default) != bool(on):
+            setattr(self, "_" + name, bool(on))
+            self.st.setValue(name, "true" if on else "false")
+            self.viewChanged.emit()
+
+    @Property(bool, notify=viewChanged)
+    def lanesView(self):
+        """Se ve la versión como pistas (si no, la onda)."""
+        return self._view_flag("lanes_view", False)
+
+    @Slot(bool)
+    def setLanesView(self, on: bool):
+        self._set_view_flag("lanes_view", on, False)
+
+    @Slot()
+    def toggleLanesView(self):
+        self.setLanesView(not self.lanesView)
+
+    @Property(bool, notify=viewChanged)
+    def lanesStems(self):
+        """En la vista de pistas, también las filas de voz, batería, bajo y melodía."""
+        return self._view_flag("lanes_stems", True)
+
+    @Slot(bool)
+    def setLanesStems(self, on: bool):
+        self._set_view_flag("lanes_stems", on, True)
 
     @Property(int, notify=resultChanged)
     def waveVersion(self):

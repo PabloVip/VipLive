@@ -71,7 +71,7 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 - **Espacio**: escuchar / pausa. **G**: hace «1» del compás el golpe de bombo más cercano
   al cursor. **⌘O**: añadir canciones. **⌘E**: exportar. **⇧⌘E**: exportar todas.
   **↑ / ↓**: canción anterior / siguiente. **1–5**: estilos de live. **X**: Live Mashup →
-  Extended → Corta. **O**: versión ↔ original. **M**: escuchar la mezcla con la siguiente. **⌘Z / ⇧⌘Z**: deshacer / rehacer.
+  Extended → Corta. **O**: versión ↔ original. **V**: onda ↔ pistas. **M**: escuchar la mezcla con la siguiente. **⌘Z / ⇧⌘Z**: deshacer / rehacer.
 - **Escuchar la mezcla** (botón «Mezcla» entre dos canciones de la lista, clic derecho →
   «Escuchar la mezcla con la siguiente», o **M** con la abierta): el final de una versión
   y la intro de la siguiente a la vez, cuadradas a compás y frase (8 compases o lo que
@@ -80,6 +80,13 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   distinto, la siguiente se acelera o frena como en un plato sin Master Tempo (cambia un
   poco el tono); con más de un 8 % de diferencia avisa. También dice si los tonos casan
   (rueda Camelot). **Espacio** la pausa, **Esc** la cierra y la canción sigue donde estaba.
+- **Vista de pistas** (Onda | Pistas, junto al zoom, o **V**): la versión como en la
+  Playlist de FL Studio, con la regla de compases y una fila para la intro, la voz, el
+  tema y el final (en un mashup: intro, voz de A, entra B y final), cada parte como un clip
+  con su trozo de onda; pulsar un clip lo escucha desde su inicio. Debajo, si está
+  activado «Stems», dónde suenan la voz, la batería, el bajo y la melodía, con las capas de
+  efectos más claras (batería de la intro y cómo se apaga, redoble, cola del final). Usa
+  el mismo zoom que la onda y la app recuerda la vista elegida.
 - **Comparar con el original** (Versión | Original, junto al botón de escuchar): salta a la
   canción original en el mismo momento musical, y al volver, a ese punto de la versión.
 - **Arrastrar a rekordbox**: una canción ya exportada se arrastra desde la lista a

@@ -81,6 +81,7 @@ ApplicationWindow {
     Shortcut { sequence: "5"; enabled: win.ready; onActivated: vl.presetAt(4) }
     Shortcut { sequence: "X"; enabled: win.ready; onActivated: vl.toggleKind() }
     Shortcut { sequence: "O"; enabled: win.ready; onActivated: vl.toggleOriginal() }
+    Shortcut { sequence: "V"; enabled: win.ready; onActivated: vl.toggleLanesView() }
     Shortcut { sequence: "Ctrl+,"; onActivated: sheet.open = !sheet.open }
     Shortcut { sequences: [StandardKey.Undo]; onActivated: vl.undo() }
     Shortcut { sequences: [StandardKey.Redo]; onActivated: vl.redo() }
@@ -779,6 +780,26 @@ ApplicationWindow {
             original: vl.original
             songKey: win.cur.path || ""
             onSeek: (t) => vl.seek(t)
+            // con la vista de pistas, la onda sigue debajo (lleva el zoom y el cursor)
+            opacity: lanes.visible ? 0 : 1
+            enabled: !lanes.visible
+        }
+
+        // la versión como pistas (estilo FL Studio): V cambia de vista
+        LanesView {
+            id: lanes
+            objectName: "lanes"
+            visible: wave.visible && vl.lanesView && !vl.original
+            anchors.fill: wave
+            wv: wave
+            lanes: vl.lanes
+            stems: vl.lanesStems
+            version: vl.waveVersion
+            compact: win.compact
+            trimStart: vl.trimStart || 0          // (si la versión tiene recorte)
+            trimEnd: vl.trimEnd || 0
+            onSeek: (t) => vl.seek(t)
+            onStemsToggled: (on) => vl.setLanesStems(on)
         }
 
         // preparando la canción / montando la versión
@@ -849,10 +870,21 @@ ApplicationWindow {
             Text {
                 text: vl.original ? "Estás escuchando la canción original"
                     : wave.zoomed ? "Arrastra o desliza para moverte"
+                    : lanes.visible ? "Pulsa un clip para escucharlo"
                     : "Pulsa una parte o la onda para escucharla"
                 color: vl.original ? "#ffd08a" : Qt.rgba(1, 1, 1, 0.45); font.pixelSize: 12
                 elide: Text.ElideRight
                 Layout.fillWidth: true; Layout.maximumWidth: implicitWidth
+            }
+            Segmented {
+                model: ["Onda", "Pistas"]
+                itemHeight: 30; fontSize: 12
+                currentIndex: vl.lanesView ? 1 : 0
+                enabled: !vl.original
+                opacity: enabled ? 1 : 0.45
+                onActivated: (i) => vl.setLanesView(i === 1)
+                HoverHandler { id: viewHover }
+                ToolTipLite { text: "Ver la versión como onda o como pistas (V)"; show: viewHover.hovered }
             }
             ZoomControl {
                 label: wave.zoomLabel

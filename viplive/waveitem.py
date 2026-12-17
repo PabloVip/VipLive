@@ -13,7 +13,7 @@ from collections import OrderedDict
 
 import numpy as np
 from PySide6.QtCore import Property, Signal
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtQml import QmlElement
 from PySide6.QtQuick import QQuickPaintedItem
 
@@ -39,6 +39,7 @@ def set_wave(bands: np.ndarray | None, rate: float, bars=None) -> None:
     BANDS["rate"] = float(rate)
     BANDS["bars"] = None if bars is None else np.asarray(bars, float)
     _CACHE.clear()
+    _CLIP_CACHE.clear()
 
 
 def _lut() -> np.ndarray:
@@ -187,5 +188,84 @@ class WaveImage(QQuickPaintedItem):
         dpr = self.window().devicePixelRatio() if self.window() else 2.0
         t1 = self._t1 if self._t1 > self._t0 else (bands.shape[1] - 1) / BANDS["rate"]
         img = _image(self._t0, t1, w, h, dpr, self._version)
+        if img is not None:
+            painter.drawImage(0, 0, img)
+
+
+# ---------------------------------------------------------------- onda de un clip
+# La vista de pistas pone en cada clip su trozo de la onda, de un solo color (como en la
+# Playlist de FL Studio): el máximo de las tres bandas, centrado y sin rejilla.
+
+def render_mono(t0: float, t1: float, w: int, h: int, rgba: tuple[int, int, int, int]
+                ) -> np.ndarray | None:
+    """La onda de [t0, t1] en w×h píxeles de un color (RGBA, sin premultiplicar):
+    uint32 (h, w), premultiplicado."""
+    bands, rate = BANDS["data"], BANDS["rate"]
+    if bands is None or w <= 0 or h <= 1 or t1 <= t0:
+        return None
+    v = column_peaks(bands, rate, t0, t1, w).max(axis=0) * (h / 2)
+    r, g, b, a = rgba
+    px = np.array([r * a // 255, g * a // 255, b * a // 255, a], np.uint8).view(np.uint32)[0]
+    dist = np.abs(np.arange(h, dtype=np.float32) + 0.5 - h / 2)[:, None]
+    img = np.where(dist <= np.maximum(v, 0.5)[None, :], px, np.uint32(0))
+    return np.ascontiguousarray(img.astype(np.uint32))
+
+
+_CLIP_CACHE: "OrderedDict[tuple, QImage]" = OrderedDict()
+
+
+def _clip_image(t0: float, t1: float, w: float, h: float, dpr: float, version: int,
+                rgba: tuple) -> QImage | None:
+    if w * dpr > MAX_TEX:                       # muy ancho: algo menos de detalle
+        dpr = MAX_TEX / w
+    W, H = int(round(w * dpr)), int(round(h * dpr))
+    key = (version, round(t0, 6), round(t1, 6), W, H, rgba)
+    img = _CLIP_CACHE.get(key)
+    if img is not None:
+        _CLIP_CACHE.move_to_end(key)
+        return img
+    arr = render_mono(t0, t1, W, H, rgba)
+    if arr is None:
+        return None
+    img = QImage(arr.data, W, H, W * 4, QImage.Format_RGBA8888_Premultiplied).copy()
+    img.setDevicePixelRatio(dpr)
+    _CLIP_CACHE[key] = img
+    while len(_CLIP_CACHE) > 48:
+        _CLIP_CACHE.popitem(last=False)
+    return img
+
+
+@QmlElement
+class ClipWave(QQuickPaintedItem):
+    """La onda de [t0, t1] (segundos de lo que se ve) en todo su ancho, de un color."""
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._version = 0
+        self._t0 = 0.0
+        self._t1 = 0.0
+        self._color = QColor(255, 255, 255, 150)
+
+    def _set(self, name: str, v):
+        if getattr(self, name) != v:
+            setattr(self, name, v)
+            self.changed.emit()
+            self.update()
+
+    version = Property(int, lambda s: s._version, lambda s, v: s._set("_version", v), notify=changed)
+    t0 = Property(float, lambda s: s._t0, lambda s, v: s._set("_t0", v), notify=changed)
+    t1 = Property(float, lambda s: s._t1, lambda s, v: s._set("_t1", v), notify=changed)
+    color = Property(QColor, lambda s: s._color, lambda s, v: s._set("_color", QColor(v)),
+                     notify=changed)
+
+    def paint(self, painter: QPainter):
+        w, h = self.width(), self.height()
+        if BANDS["data"] is None or w < 1 or h < 2 or self._t1 <= self._t0:
+            return
+        dpr = self.window().devicePixelRatio() if self.window() else 2.0
+        c = self._color
+        img = _clip_image(self._t0, self._t1, w, h, dpr, self._version,
+                          (c.red(), c.green(), c.blue(), c.alpha()))
         if img is not None:
             painter.drawImage(0, 0, img)
