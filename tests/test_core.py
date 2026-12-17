@@ -948,3 +948,12 @@ def test_first_kick_keeps_its_attack(song):
     first = _rms_db(r.audio[:, :256])
     assert first > ref - 0.5, (first, ref)
     assert np.abs(r.audio[:, 0]).max() < 1e-3             # y empieza desde 0 (sin clic)
+
+
+def test_far_tempo_warning_uses_comma():
+    """El aviso de BPM fuera de alcance lleva coma decimal, como el resto de la app."""
+    a = _plain_analysis(98.0)
+    w = R.tempo_warnings(a, R.LiveParams(target_bpm=112.64))
+    assert w and w[0].startswith("112,64 BPM queda muy lejos"), w
+    w = R.tempo_warnings(a, R.LiveParams(target_bpm=120.0))
+    assert w[0].startswith("120 BPM"), w

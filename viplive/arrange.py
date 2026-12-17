@@ -245,7 +245,8 @@ def tempo_warnings(a: Analysis, p: LiveParams) -> list[str]:
     out = []
     tb, rate = p.target_bpm, tempo_rate(a, p)
     if tb and rate == 1.0 and min(abs(tb / (a.grid.bpm * k) - 1) for k in (0.5, 1, 2)) > 1e-6:
-        out.append(f"{tb:g} BPM queda muy lejos de su tempo ({a.grid.bpm:.0f}): se deja como está")
+        bpm = f"{tb:.2f}".rstrip("0").rstrip(".").replace(".", ",")     # 112,64 (con coma)
+        out.append(f"{bpm} BPM queda muy lejos de su tempo ({a.grid.bpm:.0f}): se deja como está")
     elif abs(rate - 1) > WARN_TEMPO:
         out.append(f"Un {abs(rate - 1) * 100:.0f} % más {'rápida' if rate > 1 else 'lenta'}: "
                    "puede sonar artificial")

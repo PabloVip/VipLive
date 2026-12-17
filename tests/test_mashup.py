@@ -283,3 +283,14 @@ def test_export(pair, tmp_path):
     # con el tempo de la voz, el nombre y el XML llevan el de A
     out = X.export_mashup(ta, tb, MX.MashParams(tempo="a"), o)
     assert out.name == "Voz x Base (Mashup) [100].wav"
+
+
+def test_far_tempo_warning_names_what_changes():
+    """Con tempos muy distintos el aviso dice qué se estira: la voz (tempo de la base) o
+    la base (tempo de la voz)."""
+    ta = synth_track(100, 24, (4, 20), [8], "8A", title="Voz")
+    tb = synth_track(80, 24, (4, 20), [8], "8A", seed=1, title="Base")
+    wb = MX.plan(ta, tb, MX.MashParams(tempo="b")).warnings
+    wa = MX.plan(ta, tb, MX.MashParams(tempo="a")).warnings
+    assert any("la voz cambia" in w for w in wb)
+    assert any("la base cambia" in w for w in wa) and not any("la voz cambia" in w for w in wa)
