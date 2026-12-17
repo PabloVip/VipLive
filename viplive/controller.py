@@ -375,6 +375,7 @@ class Controller(QObject):
                 at = self._row(before[-1]) + 1 if before else 0
                 params = MX.MashParams(**{k: v for k, v in (e["mash"].get("params") or {}).items()
                                           if k in MX.MashParams.__dataclass_fields__})
+                params.lufs = LUFS[self.lufs_i][0]   # el volumen es el de los ajustes de ahora
                 it = self._insert_mash(self.items[self._row(e["mash"]["a"])],
                                        self.items[self._row(e["mash"]["b"])], params, at)
                 it.was_exported = bool(e.get("exported"))
@@ -1764,6 +1765,8 @@ class Controller(QObject):
             for it in self.items:
                 if it.params:
                     it.params = replace(it.params, lufs=LUFS[self.lufs_i][0])
+                if it.mash:                  # los mashups también se exportan así
+                    it.mash["params"] = replace(it.mash["params"], lufs=LUFS[self.lufs_i][0])
             self.render_timer.start()
         elif key == "bpmName":
             self.bpm_name = bool(value)

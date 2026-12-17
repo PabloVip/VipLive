@@ -221,3 +221,24 @@ def test_mashup_tempo_label_when_base_follows_voice(ctl, tmp_path, monkeypatch):
     ctl.setMashParam("tempo", "a")
     assert ctl.cur["mash"]["tempo"].startswith("Base +37,5 %")
     assert ctl.cur["bpm"] == "176"
+
+
+def test_lufs_setting_reaches_mashups(ctl, tmp_path, monkeypatch):
+    """Cambiar «Volumen» en Ajustes también vale para los mashups ya hechos (antes se
+    quedaban con el volumen que había al crearlos, también al abrir otra sesión)."""
+    from viplive import controller as C
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    ready_songs(ctl, tmp_path, "a.mp3", "b.mp3")
+    ctl.makeMashup(0, 1)
+    mash = ctl.items[1]
+    assert mash.mash["params"].lufs is None
+    ctl.setOutput("lufs", 1)
+    assert mash.mash["params"].lufs == C.LUFS[1][0]
+    ctl.save_session()
+    ctl.setOutput("lufs", 2)
+    c2 = C.Controller()
+    c2.lufs_i = 3
+    c2.restore_session()
+    m2 = next(it for it in c2.items if it.mash)
+    assert m2.mash["params"].lufs == C.LUFS[3][0]
+    c2.level_timer.stop()
