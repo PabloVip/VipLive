@@ -10,8 +10,8 @@ from pathlib import Path
 from . import rekordbox
 from .arrange import (LiveParams, Result, Track, key_shift, render, tempo_rate, version_bpm,
                       version_key)
-from .audio import (SR, ExportError, encode, ensure_dir, measure_lag, normalize_lufs,
-                    os_error_message, safe_name, true_peak_limit, unique_path)
+from .audio import (SR, ExportError, encode, ensure_dir, fit_name, measure_lag, normalize_lufs,
+                    os_error_message, true_peak_limit, unique_path)
 
 SUFFIX = " (Live Mashup)"
 # «Short Edit» es como llaman las DJ pools a la versión corta (otras: «Cut Mix», «Quick Hit»)
@@ -52,14 +52,14 @@ def out_name(t: Track, o: ExportOptions, suffix: str = SUFFIX,
     """Nombre del archivo, con el BPM y la tonalidad de la versión (con el tempo y el
     tono que lleve p)."""
     a = t.analysis
-    name = clean_stem(Path(t.path).stem) + suffix
+    tail = suffix.strip()
     if o.bpm_in_name:
         bpm = version_bpm(a, p)
-        name += f" [{round(bpm) if abs(bpm - round(bpm)) < 0.05 else round(bpm, 1)}]"
+        tail += f" [{round(bpm) if abs(bpm - round(bpm)) < 0.05 else round(bpm, 1)}]"
     cam = version_key(a, p)[1]
     if o.key_in_name and cam:
-        name += f" [{cam}]"
-    return safe_name(name) + o.ext
+        tail += f" [{cam}]"
+    return fit_name(clean_stem(Path(t.path).stem), tail, o.ext)
 
 
 def _xml(o: ExportOptions, track: Path, **kw) -> None:
@@ -180,12 +180,12 @@ def mashup_artist(ta: Track, tb: Track) -> str:
 
 def mashup_out_name(ta: Track, tb: Track, o: ExportOptions, bpm: float,
                     camelot: str | None = None) -> str:
-    name = mashup_title(ta, tb) + MASHUP_SUFFIX
+    tail = MASHUP_SUFFIX.strip()
     if o.bpm_in_name:
-        name += f" [{round(bpm) if abs(bpm - round(bpm)) < 0.05 else round(bpm, 1)}]"
+        tail += f" [{round(bpm) if abs(bpm - round(bpm)) < 0.05 else round(bpm, 1)}]"
     if o.key_in_name and camelot:
-        name += f" [{camelot}]"
-    return safe_name(name) + o.ext
+        tail += f" [{camelot}]"
+    return fit_name(mashup_title(ta, tb), tail, o.ext)
 
 
 def export_mashup(ta: Track, tb: Track, p, o: ExportOptions, result=None) -> Path:

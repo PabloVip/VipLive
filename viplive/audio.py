@@ -82,8 +82,27 @@ def read_tags(path: str) -> Tags:
     return Tags(title=title.strip(), artist=(artist or "").strip(), key=key, bpm=bpm)
 
 
+# macOS admite nombres de hasta 255 bytes (UTF-8); se deja sitio para « (12)» de
+# unique_path
+NAME_BYTES = 240
+
+
 def safe_name(s: str) -> str:
-    return re.sub(r'[<>:"/\\|?*]', "_", s).strip()
+    """Nombre de archivo válido: sin «/:*?"<>|\\» ni caracteres de control, sin espacios
+    ni puntos al principio (un «.» delante lo ocultaría en el Finder) ni al final."""
+    s = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", s)
+    return s.strip().lstrip(".").strip().rstrip(".").strip()
+
+
+def fit_name(base: str, tail: str, ext: str, limit: int = NAME_BYTES) -> str:
+    """safe_name(base + tail) + ext sin pasar de limit bytes: si no cabe se acorta base
+    (el nombre de la canción) y se conservan tail («(Live Mashup) [94] [4A]») y ext."""
+    base, tail = safe_name(base), safe_name(" " + tail) if tail.strip() else ""
+    room = limit - len(ext.encode()) - len((" " + tail if tail else "").encode())
+    while base and len(base.encode()) > room:
+        base = base[:-1]
+    base = base.rstrip(" .-_,(") or "cancion"
+    return (f"{base} {tail}" if tail else base) + ext
 
 
 def unique_path(path: Path) -> Path:

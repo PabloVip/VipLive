@@ -64,6 +64,14 @@ def source(tmp_path_factory):
 
 # --------------------------------------------------------------------------- archivos
 
+def test_file_names():
+    assert AU.safe_name('.a/b:c*d?"e<f>g|h\\i\x01') == "a_b_c_d__e_f_g_h_i_"
+    long = "Ñandú " * 80
+    name = AU.fit_name(long, "(Live Mashup) [94] [4A]", ".mp3")
+    assert len(name.encode()) <= AU.NAME_BYTES and name.endswith(" (Live Mashup) [94] [4A].mp3")
+    assert AU.fit_name("Canción", "(Extended) [128]", ".wav") == "Canción (Extended) [128].wav"
+
+
 def test_encode_tags_cover_and_stale(tmp_path, source):
     """Título, BPM y tono nuevos; carátula también en AIFF; sin la duración ni los datos
     de gapless del original; en FLAC, BPM e INITIALKEY (no TBPM/TKEY)."""
