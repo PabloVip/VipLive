@@ -220,3 +220,71 @@ def test_choruses_reset_dragged_short_end(ready, song):
     assert it.params.choruses == 1 and it.params.body_end is None
     ready.undo()
     assert it.params.body_end == 30
+
+
+WAVE_QML = """
+import QtQuick
+import "%s"
+Item {
+    width: 1000; height: 300
+    property var dragged: []
+    WaveView {
+        objectName: "wave"
+        anchors.fill: parent
+        sections: sectionsData; duration: %f; trimBars: barsData; trimEnd: %f
+        edges: edgesData
+        onDragPart: (id, d) => parent.dragged = parent.dragged.concat([id + ":" + d])
+    }
+}
+"""
+
+
+def test_wave_strip_drag(tmp_path):
+    """En la cinta de partes de la onda: un agarre por borde, el contorno de cómo quedan
+    y, al soltar, los compases que se ha movido."""
+    from PySide6.QtCore import QPoint, Qt, QUrl
+    from PySide6.QtQuick import QQuickView
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    import numpy as np
+    from test_lanes import LIVE, fake_result
+    from viplive import lanes as LN, partdrag as PD, waveitem
+    app = QApplication.instance() or QApplication([])
+    r = fake_result(LIVE, tail=3.0)
+    p = R.LiveParams(intro_bars=8, acapella_bars=8, outro_bars=8, start_bar=8, end_bar=56)
+    d = LN.lanes_for(r, p)
+    secs = [dict(c, color="#4aa8ff") for ln in d["lanes"] for c in ln["clips"]]
+    secs.sort(key=lambda c: c["start"])
+    es = [e.to_dict() for e in PD.edges(r, p)]
+    waveitem.set_wave(np.random.default_rng(0).random((3, int(d["duration"] * 150)))
+                      .astype(np.float32), 150.0, d["bars"][:-1])
+    view = QQuickView()
+    warns = []
+    view.engine().warnings.connect(lambda ws: warns.extend(w.toString() for w in ws))
+    for k, v in (("sectionsData", secs), ("barsData", d["bars"]), ("edgesData", es)):
+        view.rootContext().setContextProperty(k, v)
+    f = tmp_path / "wave.qml"
+    qml = (Path(__file__).resolve().parents[1] / "viplive" / "qml").as_uri()
+    f.write_text(WAVE_QML % (qml, d["duration"], d["duration"]), encoding="utf-8")
+    view.setSource(QUrl.fromLocalFile(str(f)))
+    assert not view.errors(), [e.toString() for e in view.errors()]
+    view.show()
+    QTest.qWait(150)
+    root = view.rootObject()
+    wv = root.findChild(type(root), "wave")
+    assert len(wv.property("waveEdges").toVariant()) == 4       # uno por borde
+    px = lambda t: int(t / d["duration"] * 1000)  # noqa: E731
+    # el final a capela (empieza en 96 s) hacia la izquierda 4 compases
+    QTest.mouseMove(view, QPoint(px(96) - 2, 13))
+    QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, QPoint(px(96) - 2, 13))
+    for t in (94, 91, 88.3):
+        QTest.mouseMove(view, QPoint(px(t) - 2, 13))
+        QTest.qWait(15)
+    assert wv.property("dragD") == -4
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.NoModifier, QPoint(px(88.3) - 2, 13))
+    QTest.qWait(30)
+    assert root.property("dragged").toVariant() == ["final_start:-4"]
+    assert wv.property("dragPending")
+    assert not warns, warns
+    view.close()
+    assert app is not None

@@ -283,8 +283,11 @@ Item {
             readonly property var g: PD.span(modelData.start, modelData.start + modelData.length, w.dragEdge, w.dragT)
             readonly property bool shifted: Math.abs(g[0] - modelData.start) > 1e-3
                                             || Math.abs(g[1] - modelData.start - modelData.length) > 1e-3
-            visible: shifted && g[1] > g[0] + 1e-3
-            x: w.xOf(g[0]) + 1; width: Math.max(w.xOf(g[1]) - w.xOf(g[0]) - 2, 2)
+            // (recortada a la vista: la onda no recorta lo que se sale)
+            readonly property real x0: Math.max(w.xOf(g[0]), 0)
+            readonly property real x1: Math.min(w.xOf(g[1]), w.width)
+            visible: shifted && g[1] > g[0] + 1e-3 && x1 - x0 > 3
+            x: x0 + 1; width: Math.max(x1 - x0 - 2, 2)
             height: 26; radius: 9
             color: Qt.rgba(1, 1, 1, 0.10)
             border.color: modelData.color; border.width: 1.5
