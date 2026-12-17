@@ -266,3 +266,24 @@ def test_bpm_chip_uses_decimal_comma(ctl, tmp_path, monkeypatch):
     ready_songs(ctl, tmp_path, "a.mp3", bpms=[88.03])
     ctl.idx = 0
     assert ctl.cur["bpm"] == "88,03"
+
+
+def test_undo_in_mashup(ctl, tmp_path, monkeypatch):
+    """⌘Z / ⇧⌘Z también en un mashup: sus opciones y el cambio de voz por base."""
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    monkeypatch.setattr(ctl.render_timer, "start", lambda *a: None)
+    a, b = ready_songs(ctl, tmp_path, "a.mp3", "b.mp3")
+    ctl.makeMashup(0, 1)
+    ctl.idx = 1
+    ctl.setMashParam("ending", "a")
+    ctl.swapMashup()
+    m = ctl.items[1]
+    assert m.mash["a"].path == b and m.mash["params"].ending == "a"
+    ctl.undo()
+    assert m.mash["a"].path == a and m.path.endswith(f"{a}|{b}") and m.mash["params"].ending == "a"
+    ctl.undo()
+    assert m.mash["params"].ending == "b"
+    ctl.redo()
+    ctl.redo()
+    assert m.mash["a"].path == b and m.mash["params"].ending == "a"
+    assert ctl.cur["mash"]["voice"] == "b"

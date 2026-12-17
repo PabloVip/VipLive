@@ -1001,15 +1001,32 @@ class Controller(QObject):
         if other >= 0:                 # ya estaba hecho al revés: se va a ese
             self.select(other)
             return
-        it.mash["a"], it.mash["b"] = ib, ia
-        it.path = f"{MASH_PREFIX}{ib.path}|{ia.path}"
-        it.analysis = ia.analysis
-        it.mash["params"] = replace(it.mash["params"], shift=None)
-        it.out_file, it.status = "", ("lista" if it.status in READY else it.status)
+        self._snapshot_mash(it)
+        self._set_mash(it, (ib, ia, replace(it.mash["params"], shift=None), "",
+                            "lista" if it.status in READY else it.status))
+
+    # ⌘Z en un mashup: cada estado es (voz, base, ajustes, exportado, estado)
+    def _mash_state(self, it: Item) -> tuple:
+        return (it.mash["a"], it.mash["b"], it.mash["params"], it.out_file, it.status)
+
+    def _snapshot_mash(self, it: Item):
+        it.undo.append(self._mash_state(it))
+        del it.undo[:-60]
+        it.redo.clear()
+
+    def _set_mash(self, it: Item, state: tuple) -> bool:
+        ia, ib, params, out_file, status = state
+        path = f"{MASH_PREFIX}{ia.path}|{ib.path}"
+        if path != it.path and (self._row(path) >= 0 or self.busy):
+            return False      # ese mashup ya está en la lista, o se exporta con estas dos
+        it.mash["a"], it.mash["b"], it.mash["params"] = ia, ib, params
+        it.path, it.analysis = path, ib.analysis
+        it.out_file, it.status = out_file, status
         self.model.changed(self.idx)
         self._touch()
         self.curChanged.emit()
         self.render_timer.start()
+        return True
 
     @Slot(str, "QVariant")
     def setMashParam(self, key: str, value):
@@ -1020,6 +1037,9 @@ class Controller(QObject):
             value = int(value)
         elif key == "vocal_db":
             value = float(value)
+        if getattr(it.mash["params"], key, None) == value:
+            return
+        self._snapshot_mash(it)
         it.mash["params"] = replace(it.mash["params"], **{key: value})
         self._touch()
         self.curChanged.emit()
@@ -1283,6 +1303,12 @@ class Controller(QObject):
     @Slot()
     def undo(self):
         it = self._cur_item()
+        if it and it.mash and it.undo:
+            now = self._mash_state(it)
+            if self._set_mash(it, it.undo.pop()):
+                it.redo.append(now)
+                self.toast.emit("Deshecho")
+            return
         if it and it.undo and self.track:
             it.redo.append((it.params, it.preset, it.custom, it.analysis))
             self._restore(it, it.undo.pop())
@@ -1291,6 +1317,12 @@ class Controller(QObject):
     @Slot()
     def redo(self):
         it = self._cur_item()
+        if it and it.mash and it.redo:
+            now = self._mash_state(it)
+            if self._set_mash(it, it.redo.pop()):
+                it.undo.append(now)
+                self.toast.emit("Rehecho")
+            return
         if it and it.redo and self.track:
             it.undo.append((it.params, it.preset, it.custom, it.analysis))
             self._restore(it, it.redo.pop())
