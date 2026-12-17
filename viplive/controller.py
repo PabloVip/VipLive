@@ -25,6 +25,7 @@ from . import covers
 from . import export as X
 from . import mashup as MX
 from . import mixpreview as MP
+from . import separation as _sep
 from . import stretch as ST
 from . import waveitem
 from .watch import FolderWatcher
@@ -226,6 +227,8 @@ class Controller(QObject):
     def __init__(self):
         super().__init__()
         self.items: list[Item] = []
+        # la caché de pistas no borra nunca una canción de la lista
+        _sep.IN_USE = lambda: [it.path for it in list(self.items) if not it.mash]
         self.model = SongModel(self)
         self.cache = TrackCache()
         self.idx = -1

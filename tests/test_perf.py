@@ -38,3 +38,34 @@ def test_stretch_in_other_process_is_identical():
     y = ST.stretch(x, 1.03, 1)
     assert y.shape == (2, int(round(x.shape[1] / 1.03)))
     assert np.array_equal(y, here)
+
+
+def test_cache_eviction_keeps_songs_in_list(tmp_path, monkeypatch):
+    """Al pasar del límite se borran las menos usadas, pero nunca una canción de la
+    lista abierta (aunque lleve horas sin tocarse) ni la recién separada."""
+    import os
+    import time
+    from viplive import separation as S
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(S, "CACHE_DIR", cache)
+    songs, dirs = [], []
+    for i in range(4):
+        f = tmp_path / f"song{i}.mp3"
+        f.write_bytes(os.urandom(1000) + bytes([i]))
+        d = S.cache_dir(str(f), S.MODEL)
+        d.mkdir()
+        (d / "vocals.flac").write_bytes(b"x" * 400_000)
+        (d / "source.txt").write_text(str(f))
+        (d / "last_used").touch()
+        old = time.time() - 86400 * (10 - i)          # song0, la más antigua
+        os.utime(d / "last_used", (old, old))
+        songs.append(str(f))
+        dirs.append(d)
+    monkeypatch.setattr(S, "IN_USE", lambda: [songs[0]])
+    S.clean_cache(keep=dirs[3], limit_gb=0.0009)       # caben ~2 de 4
+    left = {d for d in dirs if d.exists()}
+    assert dirs[0] in left                              # en la lista: no se toca
+    assert dirs[3] in left                              # la que se acaba de separar
+    assert dirs[1] not in left                          # la menos usada de las demás
+    assert S.cache_size_gb() <= 0.0009 + 1e-9 or len(left) == 2
