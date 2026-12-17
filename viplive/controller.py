@@ -1736,7 +1736,11 @@ class Controller(QObject):
 
     @Slot()
     def revealOutput(self):
-        os.makedirs(self.out_dir, exist_ok=True)
+        try:
+            AU.ensure_dir(self.out_dir)
+        except AU.ExportError as e:
+            self.toast.emit(str(e))
+            return
         subprocess.run(["open", self.out_dir])
 
     def _opts(self) -> X.ExportOptions:

@@ -262,6 +262,10 @@ class ExportWorker(QThread):
                 out = X.export(t, params, self.opts)
                 self.item_done.emit(it.path, str(out))
                 ok += 1
+            except AU.FolderError as e:
+                # la carpeta no vale: las demás fallarían igual, un solo aviso
+                self.failed.emit(it.path, str(e))
+                break
             except Exception as e:
                 traceback.print_exc()
                 self.failed.emit(it.path, str(e))

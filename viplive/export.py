@@ -10,8 +10,8 @@ from pathlib import Path
 from . import rekordbox
 from .arrange import (LiveParams, Result, Track, key_shift, render, tempo_rate, version_bpm,
                       version_key)
-from .audio import (SR, encode, measure_lag, normalize_lufs, safe_name, true_peak_limit,
-                    unique_path)
+from .audio import (SR, ExportError, encode, ensure_dir, measure_lag, normalize_lufs,
+                    os_error_message, safe_name, true_peak_limit, unique_path)
 
 SUFFIX = " (Live Mashup)"
 # «Short Edit» es como llaman las DJ pools a la versión corta (otras: «Cut Mix», «Quick Hit»)
@@ -62,13 +62,24 @@ def out_name(t: Track, o: ExportOptions, suffix: str = SUFFIX,
     return safe_name(name) + o.ext
 
 
+def _xml(o: ExportOptions, track: Path, **kw) -> None:
+    """Añade la pista al XML de rekordbox de la carpeta. Si no se puede escribir, el
+    audio ya está guardado: se dice así."""
+    xml = Path(o.out_dir) / XML_NAME
+    try:
+        rekordbox.write_xml(str(xml), str(track), **kw)
+    except OSError as e:
+        raise ExportError(f"Se guardó «{track.name}», pero no el XML de rekordbox: "
+                          + os_error_message(e, o.out_dir)) from e
+
+
 def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = None) -> Path:
     r = result or render(t, p)
     sfx = suffix_for(p)
+    ensure_dir(o.out_dir)
     out = Path(o.out_dir) / out_name(t, o, sfx, p)
     if not o.overwrite:
         out = unique_path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
     a = t.analysis
     bpm, key = version_bpm(a, p), version_key(a, p)[0]
     encode(r.audio, out, source=t.path, title=(t.title or Path(t.path).stem) + sfx,
@@ -78,8 +89,8 @@ def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = No
         # tempo variable: una marca de tempo por compás (o por cambio) para que la
         # rejilla de rekordbox siga a la de la versión
         tempos = rekordbox.tempo_marks(r.bar_times, lag) if r.variable and r.bar_times else None
-        rekordbox.write_xml(
-            str(Path(o.out_dir) / XML_NAME), str(out),
+        _xml(
+            o, out,
             title=(t.title or Path(t.path).stem) + sfx, artist=t.artist, bpm=bpm,
             first_downbeat=(r.bar_times[0] if r.bar_times else 0.0) + lag, cues=[(k, n, s + lag) for k, n, s in r.cues],
             total_time=r.audio.shape[1] / SR, key=key, tempos=tempos)
@@ -133,9 +144,8 @@ def export_extras(t: Track, p: LiveParams, o: ExportOptions) -> list[Path]:
         if o.write_xml:
             lag = measure_lag(x, str(out))
             tempos = rekordbox.tempo_marks(bars, lag) if a.variable else None
-            rekordbox.write_xml(str(Path(o.out_dir) / XML_NAME), str(out), title=title,
-                                artist=t.artist, bpm=bpm, first_downbeat=first + lag,
-                                cues=[], total_time=x.shape[1] / SR, key=key, tempos=tempos)
+            _xml(o, out, title=title, artist=t.artist, bpm=bpm, first_downbeat=first + lag,
+                 cues=[], total_time=x.shape[1] / SR, key=key, tempos=tempos)
         done.append(out)
     return done
 
@@ -185,10 +195,10 @@ def export_mashup(ta: Track, tb: Track, p, o: ExportOptions, result=None) -> Pat
     r = result or MX.render(ta, tb, p, names=(song_name(ta.title, ta.path),
                                               song_name(tb.title, tb.path)))
     camelot = tb.analysis.camelot
+    ensure_dir(o.out_dir)
     out = Path(o.out_dir) / mashup_out_name(ta, tb, o, r.bpm, camelot)
     if not o.overwrite:
         out = unique_path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
     title = mashup_title(ta, tb) + MASHUP_SUFFIX
     artist = mashup_artist(ta, tb)
     encode(r.audio, out, source=ta.path, title=title, bpm=r.bpm, key=r.key,
@@ -197,8 +207,8 @@ def export_mashup(ta: Track, tb: Track, p, o: ExportOptions, result=None) -> Pat
         lag = measure_lag(r.audio, str(out))
         tempos = rekordbox.tempo_marks(r.bar_times, lag) if r.variable and r.bar_times else None
         first = next((t for t in r.bar_times if t >= -1e-6), 0.0)
-        rekordbox.write_xml(
-            str(Path(o.out_dir) / XML_NAME), str(out), title=title, artist=artist,
+        _xml(
+            o, out, title=title, artist=artist,
             bpm=r.bpm, first_downbeat=first + lag, cues=[(k, n, s + lag) for k, n, s in r.cues],
             total_time=r.audio.shape[1] / SR, key=r.key, tempos=tempos)
     return out
