@@ -64,6 +64,11 @@ SESSION = Path(os.environ.get("VIPLIVE_SESSION") or
 
 # --------------------------------------------------------------------------- tempo y tono
 
+def bpm_text(v: float) -> str:
+    """BPM para enseñar, con coma decimal como el resto de la interfaz (88,03)."""
+    return f"{v:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
 def tk_of(it: Item) -> tuple[float | None, int]:
     """(BPM de la versión, semitonos) de una canción, aunque aún no se haya abierto."""
     if it.params is not None:
@@ -462,7 +467,7 @@ class Controller(QObject):
         a, b = ia.analysis, ib.analysis
         if a and b:
             bpm = MX.mash_bpm(a, b, p)
-            d["bpm"] = f"{bpm:.2f}".rstrip("0").rstrip(".")
+            d["bpm"] = bpm_text(bpm)
             d["key"] = (f"{b.camelot} · {b.key}" + ("" if b.key_from_tags else " (aprox.)")
                         if b.camelot else "")
             d["keyTip"] = "La tonalidad de la base"
@@ -500,7 +505,7 @@ class Controller(QObject):
         if self.result is not None and isinstance(self.result, MX.MashResult) and \
                 self._result_params and self._result_params[0] == it.path:
             d["warnings"] += self.result.warnings
-            d["bpm"] = f"{self.result.bpm:.2f}".rstrip("0").rstrip(".")
+            d["bpm"] = bpm_text(self.result.bpm)
         return d
 
     @Property("QVariantMap", notify=curChanged)
@@ -524,7 +529,7 @@ class Controller(QObject):
              "palette": covers.palette(it.path), "warnings": []}
         a = it.analysis
         if a:
-            d["bpm"] = f"{a.grid.bpm:.2f}".rstrip("0").rstrip(".")
+            d["bpm"] = bpm_text(a.grid.bpm)
             d["key"] = (f"{a.camelot} · {a.key}" + ("" if a.key_from_tags else " (aprox.)")
                         if a.camelot else "")
             d["keyFromFile"] = bool(a.key_from_tags)

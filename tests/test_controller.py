@@ -256,3 +256,13 @@ def test_render_failure_is_shown(ctl, tmp_path, monkeypatch):
     assert ctl.cur["renderError"] == "no hay voz"
     ctl._start_render()
     assert "renderError" not in ctl.cur
+
+
+def test_bpm_chip_uses_decimal_comma(ctl, tmp_path, monkeypatch):
+    """El chip de BPM ponía «88.03 BPM» y al cambiar el tempo «88,03 → 100 BPM»."""
+    from viplive.controller import bpm_text
+    assert bpm_text(88.03) == "88,03" and bpm_text(128.0) == "128" and bpm_text(99.5) == "99,5"
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    ready_songs(ctl, tmp_path, "a.mp3", bpms=[88.03])
+    ctl.idx = 0
+    assert ctl.cur["bpm"] == "88,03"
