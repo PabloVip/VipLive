@@ -19,7 +19,7 @@ Glass {
 
     component Group: Text {
         Layout.topMargin: 14
-        color: Qt.rgba(1, 1, 1, 0.55)
+        color: Qt.rgba(1, 1, 1, 0.66)
         font.pixelSize: 11; font.weight: Font.Bold; font.letterSpacing: 1.0
         font.capitalization: Font.AllUppercase
     }
@@ -44,7 +44,7 @@ Glass {
         id: head
         x: 20; y: 16; width: parent.width - 40
         Text { text: "Ajustes"; color: "white"; font.pixelSize: 20; font.weight: Font.Bold; Layout.fillWidth: true }
-        GlassButton { icon: "close"; size: 30; iconSize: 14; onClicked: sheet.open = false }
+        GlassButton { icon: "close"; size: 30; iconSize: 14; tip: "Cerrar (Esc)"; accessibleName: "Cerrar los ajustes"; onClicked: sheet.open = false }
     }
 
     Flickable {
@@ -293,7 +293,7 @@ Glass {
                 Text {
                     Layout.fillWidth: true
                     text: sheet.rh.info || ""
-                    color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 11; wrapMode: Text.WordWrap
+                    color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 11; wrapMode: Text.WordWrap
                 }
             }
 
@@ -365,7 +365,7 @@ Glass {
                     Layout.fillWidth: true
                     text: "Con el estilo «" + sheet.w.style + "», en " + sheet.w.fmt + ", a " + sheet.w.outShort
                           + ". Lo que ya estaba en la carpeta no se toca."
-                    color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 11; wrapMode: Text.WordWrap
+                    color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 11; wrapMode: Text.WordWrap
                 }
             }
         }

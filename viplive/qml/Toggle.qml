@@ -3,7 +3,14 @@ import QtQuick
 Item {
     id: t
     property bool checked: false
+    property string accessibleName: ""
     signal toggled(bool on)
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: accessibleName
+    Accessible.checkable: true
+    Accessible.checked: checked
+    Accessible.onToggleAction: toggled(!checked)
+    Accessible.onPressAction: toggled(!checked)
     implicitWidth: 44; implicitHeight: 26
     Rectangle {
         anchors.fill: parent

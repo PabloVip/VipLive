@@ -3,7 +3,12 @@ import QtQuick
 Item {
     id: s
     property real value: 0
+    property string accessibleName: ""
     signal moved(real v)
+    Accessible.role: Accessible.Slider
+    Accessible.name: accessibleName
+    Accessible.onIncreaseAction: moved(Math.min(1, value + 0.1))
+    Accessible.onDecreaseAction: moved(Math.max(0, value - 0.1))
     implicitWidth: 160; implicitHeight: 24
     property real shown: ma.pressed ? drag : value
     property real drag: 0

@@ -266,6 +266,7 @@ class Controller(QObject):
         self._loading: set[str] = set()     # canciones que se están leyendo del disco
         self.analyzer: AnalyzeWorker | None = None
         self.exporter: ExportWorker | None = None
+        self.export_step = 0                  # cuál va de la exportación en curso (1, 2…)
         self.pending_jobs = None
         self.pending: list[str] = []
         self._models_warned = False
@@ -961,6 +962,19 @@ class Controller(QObject):
     @Property(bool, notify=busyChanged)
     def busy(self):
         return bool(self.exporter and self.exporter.isRunning())
+
+    @Property(str, notify=busyChanged)
+    def busyText(self):
+        """Lo que se ve junto a «Exportar» mientras se exporta: con varias, cuál va."""
+        ex = self.exporter
+        if not ex or not ex.isRunning():
+            return ""
+        n = len(ex.jobs)
+        stems = all(len(j) > 2 and j[2] == "stems" for j in ex.jobs)
+        what = "Separando en pistas" if stems else "Exportando"
+        if n <= 1:
+            return what + "…"
+        return f"{what} {max(1, min(self.export_step, n))} de {n}…"
 
     @Property(int, notify=countChanged)
     def readyCount(self):
@@ -2293,10 +2307,16 @@ class Controller(QObject):
         o.overwrite = overwrite
         self.exporter = ExportWorker(jobs, self.cache, MODEL, o, self.default_preset,
                                      LUFS[self.lufs_i][0])
+        self.export_step = 0
+        self.exporter.progress.connect(self._export_progress)
         self.exporter.item_done.connect(self._exported)
         self.exporter.failed.connect(self._export_failed)
         self.exporter.finished_all.connect(self._export_finished)
         self.exporter.start()
+        self.busyChanged.emit()
+
+    def _export_progress(self, path, msg):
+        self.export_step += 1                 # el trabajo siguiente empieza
         self.busyChanged.emit()
 
     def _export_failed(self, path, msg):

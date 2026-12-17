@@ -8,14 +8,18 @@ Row {
     property int to: 64
     property int step: 1
     property string suffix: ""
+    property string accessibleName: ""
     signal moved(int v)
     spacing: 6
     GlassButton {
         icon: "chevL"; size: 28; iconSize: 14
         enabled: st.value > st.from
+        accessibleName: st.accessibleName + ": menos"
         onClicked: st.moved(Math.max(st.from, st.value - st.step))
     }
     Text {
+        Accessible.role: Accessible.StaticText
+        Accessible.name: st.accessibleName + ": " + text
         width: 74
         horizontalAlignment: Text.AlignHCenter
         anchors.verticalCenter: parent.verticalCenter
@@ -28,6 +32,7 @@ Row {
     GlassButton {
         icon: "chevR"; size: 28; iconSize: 14
         enabled: st.value < st.to
+        accessibleName: st.accessibleName + ": más"
         onClicked: st.moved(Math.min(st.to, st.value + st.step))
     }
 }

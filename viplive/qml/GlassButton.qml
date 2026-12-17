@@ -10,7 +10,13 @@ Item {
     property real fontSize: 13
     property real iconSize: size * 0.5
     property string tip: ""
+    // nombre para VoiceOver (los botones de solo icono): si no, el texto o la ayuda
+    property string accessibleName: ""
     signal clicked
+
+    Accessible.role: Accessible.Button
+    Accessible.name: accessibleName !== "" ? accessibleName : text !== "" ? text : tip
+    Accessible.onPressAction: if (enabled) clicked()
 
     readonly property bool round: text === ""
     readonly property real pad: size * 0.46
