@@ -24,6 +24,7 @@ from . import audio as AU
 from . import covers
 from . import export as X
 from . import waveitem
+from .watch import FolderWatcher
 from .models import DOWNLOAD_PREFIX
 from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, RenderWorker, TrackCache, band_peaks, bar_grid, fmt,
                       resolve_params, snap_to_kick)
@@ -134,6 +135,7 @@ class Controller(QObject):
     rhythmChanged = Signal()
     outputChanged = Signal()
     busyChanged = Signal()
+    watchChanged = Signal()
     toast = Signal(str)
     askOverwrite = Signal(int)
 
@@ -153,6 +155,8 @@ class Controller(QObject):
         self.exporter: ExportWorker | None = None
         self.pending_jobs = None
         self.pending: list[str] = []
+        self.export_wait: list = []        # exportaciones a la espera de la que está en marcha
+        self.auto: set[str] = set()        # llegadas de la carpeta vigilada, sin exportar aún
         self.tmp = tempfile.TemporaryDirectory(prefix="viplive-")
         self.preview_n = 0
         self.wave_version = 0
@@ -175,6 +179,13 @@ class Controller(QObject):
         self.xml = st.value("xml", "true") == "true"
         self.extras = st.value("extras", "false") == "true"
         self.also_ext = st.value("also_extended", "false") == "true"
+        # carpeta vigilada: lo nuevo que llegue se prepara y se exporta solo
+        self.watch_dir = str(st.value("watch_dir", "") or "")
+        self.watch_on = st.value("watch_on", "false") == "true" and bool(self.watch_dir)
+        self.watcher = FolderWatcher(self)
+        self.watcher.found.connect(self._watch_found)
+        if self.watch_on:
+            self.watcher.start(self.watch_dir, self.out_dir)
 
         self._orig_on = False          # A/B: escuchando la canción original
         self._ab_anchor = None         # (tiempo en la versión, tiempo en el original) al saltar
@@ -267,6 +278,8 @@ class Controller(QObject):
         st.setValue("xml", "true" if self.xml else "false")
         st.setValue("extras", "true" if self.extras else "false")
         st.setValue("also_extended", "true" if self.also_ext else "false")
+        st.setValue("watch_dir", self.watch_dir)
+        st.setValue("watch_on", "true" if self.watch_on else "false")
 
     # ------------------------------------------------------------------ propiedades
     def _cur_item(self) -> Item | None:
@@ -557,6 +570,17 @@ class Controller(QObject):
                 "bpmName": self.bpm_name, "keyName": self.key_name, "xml": self.xml,
                 "extras": self.extras, "alsoExt": self.also_ext}
 
+    def _preset_label(self, name: str) -> str:
+        return next((l for n, l, *_ in PRESET_UI if n == name), name)
+
+    @Property("QVariantMap", notify=watchChanged)
+    def watch(self):
+        d = self.watch_dir
+        return {"on": self.watch_on, "dir": d, "dirShort": d.replace(str(Path.home()), "~"),
+                "name": Path(d).name if d else "", "style": self._preset_label(self.default_preset),
+                "fmt": FORMATS[self.fmt_i][1], "outShort": self.out_dir.replace(str(Path.home()), "~"),
+                "waiting": len(self.auto)}
+
     @Property(bool, notify=busyChanged)
     def busy(self):
         return bool(self.exporter and self.exporter.isRunning())
@@ -619,6 +643,9 @@ class Controller(QObject):
         self.model.endRemoveRows()
         if p in self.pending:
             self.pending.remove(p)
+        if p in self.auto:
+            self.auto.discard(p)
+            self.watchChanged.emit()
         self.countChanged.emit()
         if i == self.idx:
             self.idx = -1
@@ -728,6 +755,8 @@ class Controller(QObject):
         self.countChanged.emit()
         if r == self.idx:
             self._open(it)
+        if path in self.auto:
+            self._auto_export(it)
 
     @Slot()
     def retryCurrent(self):
@@ -747,6 +776,9 @@ class Controller(QObject):
             return
         it = self.items[r]
         it.status, it.message = "error", msg
+        if path in self.auto:
+            self.auto.discard(path)
+            self.watchChanged.emit()
         self.model.changed(r)
         if r == self.idx:
             self.curChanged.emit()
@@ -797,6 +829,7 @@ class Controller(QObject):
         self.default_preset = name
         if R.PRESETS.get(name, {}).get("kind", "live") == "live":
             self.last_live = name
+        self.watchChanged.emit()          # el estilo con el que se hacen las que lleguen
         if not it or not self.track:
             self.curChanged.emit()
             return
@@ -1079,7 +1112,9 @@ class Controller(QObject):
         d = QFileDialog.getExistingDirectory(None, "Carpeta de salida", self.out_dir)
         if d:
             self.out_dir = d
+            self.watcher.set_out_dir(d)
             self.outputChanged.emit()
+            self.watchChanged.emit()
 
     @Slot(str, "QVariant")
     def setOutput(self, key: str, value):
@@ -1102,6 +1137,7 @@ class Controller(QObject):
         elif key == "alsoExt":
             self.also_ext = bool(value)
         self.outputChanged.emit()
+        self.watchChanged.emit()
 
     @Slot()
     def revealOutput(self):
@@ -1135,15 +1171,26 @@ class Controller(QObject):
         jobs, self.pending_jobs = self.pending_jobs, None
         if not jobs or choice == 0:
             return
+        self._start_export(jobs, overwrite=choice == 1)
+
+    def _start_export(self, jobs, overwrite: bool = False):
+        """Una exportación cada vez: si ya hay una en marcha, esta espera su turno."""
+        if self.busy:
+            self.export_wait.append((jobs, overwrite))
+            return
         o = self._opts()
-        o.overwrite = choice == 1
+        o.overwrite = overwrite
         self.exporter = ExportWorker(jobs, self.cache, MODEL, o, self.default_preset,
                                      LUFS[self.lufs_i][0])
         self.exporter.item_done.connect(self._exported)
-        self.exporter.failed.connect(lambda p, m: self.toast.emit(f"Error: {m}"))
+        self.exporter.failed.connect(self._export_failed)
         self.exporter.finished_all.connect(self._export_finished)
         self.exporter.start()
         self.busyChanged.emit()
+
+    def _export_failed(self, path, msg):
+        self.auto.discard(path)
+        self.toast.emit(f"Error: {msg}")
 
     @Slot()
     def exportCurrent(self):
@@ -1163,10 +1210,21 @@ class Controller(QObject):
             self.items[r].out_file = out
             self.model.changed(r)
             self._touch()
+        if path in self.auto:
+            self.auto.discard(path)
+            self.watchChanged.emit()
 
     def _export_finished(self, n):
+        if self.exporter is not None:
+            self.exporter.wait()          # que isRunning() ya sea falso al seguir
         self.busyChanged.emit()
         self.curChanged.emit()
+        self.watchChanged.emit()
+        if self.export_wait:
+            jobs, overwrite = self.export_wait.pop(0)
+            jobs = [(it, p) for it, p in jobs if self._row(it.path) >= 0]
+            if jobs:
+                QTimer.singleShot(0, lambda: self._start_export(jobs, overwrite))
         if n:
             where = self.out_dir.replace(str(Path.home()), "~")
             self.toast.emit(f"{n} versión guardada en {where}" if n == 1 else
@@ -1177,3 +1235,57 @@ class Controller(QObject):
             if app and app.applicationState() != Qt.ApplicationActive:
                 for w in app.topLevelWindows():
                     w.alert(0)
+
+    # ------------------------------------------------------------------ carpeta vigilada
+    @Slot(bool)
+    def setWatch(self, on: bool):
+        if on and not self.watch_dir:
+            self.chooseWatchFolder()          # sin carpeta aún: se elige y se enciende
+            return
+        self.watch_on = bool(on)
+        if self.watch_on:
+            self.watcher.start(self.watch_dir, self.out_dir)
+        else:
+            self.watcher.stop()
+        self.st.setValue("watch_dir", self.watch_dir)
+        self.st.setValue("watch_on", "true" if self.watch_on else "false")
+        self.watchChanged.emit()
+
+    @Slot()
+    def chooseWatchFolder(self):
+        start = self.watch_dir or str(Path.home() / "Downloads")
+        d = QFileDialog.getExistingDirectory(None, "Carpeta que vigilar", start)
+        if d:
+            self.set_watch_dir(d)
+        else:
+            self.watchChanged.emit()          # el interruptor vuelve a como estaba
+
+    def set_watch_dir(self, d: str, on: bool = True):
+        self.watch_dir = d
+        self.setWatch(on)
+        if on:
+            self.toast.emit(f"Vigilando {Path(d).name}: las canciones nuevas se exportan solas")
+
+    def _watch_found(self, paths: list[str]):
+        """Llegan canciones nuevas a la carpeta vigilada: a la lista, con el estilo de
+        ahora, y en cuanto estén preparadas, a exportar."""
+        new = [p for p in paths if self._row(p) < 0]
+        if not new:
+            return
+        self.auto.update(new)
+        self.add_paths(new)
+        for p in new:
+            r = self._row(p)
+            if r >= 0 and self.items[r].preset is None:
+                self.items[r].preset = self.default_preset
+        self.watchChanged.emit()
+        name = Path(self.watch_dir).name
+        self.toast.emit(f"Nueva en {name}: {Path(new[0]).stem}" if len(new) == 1 else
+                        f"{len(new)} canciones nuevas en {name}")
+
+    def _auto_export(self, it: Item):
+        if it.status == "lista":
+            self._start_export([(it, it.params)])
+        else:
+            self.auto.discard(it.path)
+            self.watchChanged.emit()
