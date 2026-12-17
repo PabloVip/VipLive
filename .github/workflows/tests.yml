@@ -1,7 +1,7 @@
 # Pruebas con audio sintético en cada push y PR.
 # Las pruebas no cargan modelos (torch, demucs, beat_this, allin1_mlx se importan solo
 # al analizar una canción real), así que basta Linux con numpy/scipy/librosa/pyloudnorm
-# y ffmpeg. Las versiones salen de requirements.txt para no desincronizarse.
+# python-stretch y ffmpeg. Las versiones salen de requirements.txt para no desincronizarse.
 name: Pruebas
 
 on:
@@ -36,7 +36,7 @@ jobs:
 
       - name: Instalar dependencias (solo las que usan las pruebas)
         run: |
-          grep -E '^(numpy|scipy|librosa|pyloudnorm|soundfile)==' requirements.txt > ci-requirements.txt
+          grep -E '^(numpy|scipy|librosa|pyloudnorm|soundfile|python-stretch)==' requirements.txt > ci-requirements.txt
           cat ci-requirements.txt
           python -m pip install -r ci-requirements.txt pytest huggingface_hub==2.7.0
 

@@ -65,7 +65,8 @@ Glass {
             Text {
                 visible: !sheet.has
                 Layout.fillWidth: true; Layout.topMargin: 20
-                text: "Elige una canción ya analizada para ajustarla."
+                text: vl.cur.kind === "mashup" ? "El mashup se ajusta en la ventana, debajo del título. Aquí, cómo se exporta."
+                                               : "Elige una canción ya analizada para ajustarla."
                 color: Qt.rgba(1, 1, 1, 0.6); wrapMode: Text.WordWrap; font.pixelSize: 13
             }
 
@@ -235,11 +236,17 @@ Glass {
                 }
             }
 
+            Group { text: "Tempo y tono"; visible: sheet.has }
+            Card {
+                visible: sheet.has
+                TempoKeyPanel { Layout.fillWidth: true }
+            }
+
             Group { text: "Ritmo y compás"; visible: sheet.has }
             Card {
                 visible: sheet.has
                 SettingRow {
-                    label: "BPM"
+                    label: "BPM del original"; hint: "Para corregir la rejilla"
                     Row {
                         spacing: 6
                         Rectangle {

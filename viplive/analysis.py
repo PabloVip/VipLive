@@ -21,6 +21,10 @@ from .audio import SR
 from .separation import STEMS, cache_dir
 
 ANALYSIS_VERSION = 3
+# Revisión de la rejilla fija: un análisis guardado con una anterior se vuelve a ajustar al
+# cargarlo (solo la rejilla; el resto se conserva). 1: la línea cae donde empieza el golpe
+# del bombo, no donde sube su grave, y se corrige la rejilla en los charles (fixed_grid).
+GRID_REV = 1
 BPM_MIN, BPM_MAX = 76.0, 152.0   # rango al que se pliega el tempo (88 y no 176; 150 y no 75)
 Progress = Callable[[str, float], None]
 
@@ -69,6 +73,8 @@ class Analysis:
     # vacío si la canción va a tempo fijo. var_checked: ya se ha comprobado.
     var_beats: list[float] = field(default_factory=list)
     var_checked: bool = False
+    grid_rev: int = GRID_REV     # con qué revisión se calculó la rejilla automática
+    kick_lead: float = 0.0       # adelanto del ataque del bombo sobre su grave (attack_lead)
     # lo que dice el archivo (etiquetas o nombre); se recalcula al cargar, no se guarda
     key_source: str = ""         # «etiqueta» | «nombre» | «» (detectada)
     file_bpm: float | None = None
@@ -94,6 +100,7 @@ class Analysis:
             if d.get(k):
                 d[k] = Grid(**d[k])
         d["segments"] = [tuple(x) for x in d["segments"]]
+        d.setdefault("grid_rev", 0)              # guardado antes de que existiera
         if d.get("tempo_range"):
             d["tempo_range"] = tuple(d["tempo_range"])
         names = {f.name for f in fields(cls)}
@@ -378,6 +385,161 @@ def refine_to_kicks(drums: np.ndarray, mix: np.ndarray, period: float, t0: float
     return t0, total_hits
 
 
+def _band_abs(x: np.ndarray, lo: float | None, hi: float) -> np.ndarray:
+    """|x| filtrado (paso bajo a hi Hz, o paso banda lo–hi), en mono."""
+    from scipy.signal import butter, sosfiltfilt
+    m = x.mean(0) if x.ndim == 2 else x
+    sos = butter(4, [lo, hi] if lo else hi, "bandpass" if lo else "lowpass", fs=SR,
+                 output="sos")
+    return np.abs(sosfiltfilt(sos, m))
+
+
+def attack_onset(x: np.ndarray, s: int, look: float, gap: float = 0.005) -> int | None:
+    """Dónde empieza el golpe (muestra) que tiene su subida grave en la muestra s.
+    x: |señal| de banda ancha. Vuelve atrás (hasta `look` s) mientras la señal siga por
+    encima del 25 % entre el reposo de antes y el pico del golpe, sin huecos de más de
+    `gap` s. None si no hay un reposo claro antes (el golpe se monta sobre otro)."""
+    from numpy.lib.stride_tricks import sliding_window_view
+    G, L = max(int(gap * SR), 1), int(look * SR)
+    a, e = s - L - G, s + int(0.02 * SR)
+    if a < 0 or e > len(x):
+        return None
+    seg = x[a:s + G]
+    m = sliding_window_view(seg, G).max(1)          # m[i] = máximo de seg[i:i+G]
+    pre = m[:L + 1]
+    floor, peak = float(pre.min()), float(x[s:e].max())
+    if peak <= 1.5 * floor + 1e-9:
+        return None
+    thr = floor + 0.25 * (peak - floor)
+    quiet = np.flatnonzero(pre <= thr)
+    if not len(quiet):
+        return None
+    j = int(quiet[-1])
+    up = np.flatnonzero(seg[j:j + G + 1] > thr)
+    return a + j + (int(up[0]) if len(up) else G)
+
+
+def attack_lead(drums: np.ndarray, mix: np.ndarray, period: float, t0: float,
+                duration: float) -> float:
+    """Cuánto antes (s) de la línea ajustada por refine_to_kicks empieza de verdad el
+    golpe del bombo. refine_to_kicks busca la subida más brusca del grave (< 200 Hz),
+    pero en los bombos con barrido de tono (808, techno, reguetón) el golpe empieza
+    agudo y el grave llega 10–40 ms después: la línea quedaba tarde y un corte en ella
+    se comía el ataque. Solo cuentan los pulsos con bombo (subgrave fuerte), no las
+    cajas ni los toms. Mediana de hasta 200 pulsos; 0 si hay pocos."""
+    src = drums if np.abs(drums).max() > 1e-3 else mix
+    lp, sub, bb = _band_abs(src, None, 200), _band_abs(src, 30, 120), np.abs(src.mean(0))
+    lpmax, smax = lp.max() + 1e-12, float(np.percentile(sub, 99.9)) + 1e-12
+    look = min(0.05, 0.15 * period)
+    hop, win, after = 16, int(0.02 * SR), int(0.06 * SR)
+    ks = np.arange(int(np.ceil((0.5 - t0) / period)), int((duration - 0.5 - t0) / period))
+    if len(ks) == 0:
+        return 0.0
+    ks = np.unique(np.linspace(ks[0], ks[-1], min(200, len(ks))).astype(int))
+    leads = []
+    for k in ks:
+        c = int(round((t0 + k * period) * SR))
+        a, b = c - win, c + win
+        if a < 0 or c + after > len(lp):
+            continue
+        seg = lp[a:b]
+        if seg.max() < 0.1 * lpmax or sub[a:c + after].max() < 0.4 * smax:
+            continue                                # sin bombo
+        n = len(seg) // hop
+        env = np.convolve(seg[:n * hop].reshape(n, hop).max(1), np.ones(3) / 3, mode="same")
+        o = attack_onset(bb, a + (int(np.argmax(np.diff(env))) + 1) * hop, look)
+        if o is not None:
+            leads.append((c - o) / SR)
+    if len(leads) < 16:
+        return 0.0
+    return float(np.clip(np.median(leads), 0.0, look))
+
+
+def snap_to_kick(drums: np.ndarray, t: float, window: float) -> float:
+    """Donde empieza el golpe de bombo más cercano a t (±window s), para marcar el «1»
+    con precisión: la subida más brusca del grave y, desde ahí, hacia atrás hasta el
+    inicio del golpe (como la rejilla automática, ver attack_lead)."""
+    from scipy.signal import butter, sosfiltfilt
+    c = int(t * SR)
+    w = int(window * SR)
+    a, b = max(c - w, 0), min(c + w, drums.shape[1])
+    if b - a < 64:
+        return t
+    pad = 4096
+    a0 = max(a - pad, 0)
+    mono = drums[:, a0:b + pad].mean(0)
+    x = np.abs(sosfiltfilt(butter(4, 200, "lowpass", fs=SR, output="sos"), mono))
+    off = a - a0
+    seg = x[off:off + (b - a)]
+    if seg.max() < 1e-4:
+        return t
+    hop = 16
+    n = len(seg) // hop
+    env = np.convolve(seg[:n * hop].reshape(n, hop).max(1), np.ones(3) / 3, mode="same")
+    i = int(np.argmax(np.diff(env)))
+    s = off + (i + 1) * hop
+    o = attack_onset(np.abs(mono), s, 0.05)
+    return (a0 + (o if o is not None else s)) / SR
+
+
+def _circ_mode(ph: np.ndarray, w: np.ndarray) -> tuple[float, float]:
+    """Fase (fracción de pulso, −½…½) donde más se juntan `ph` (pesos w) y qué parte
+    del peso cae a ±0,04 pulsos de ella."""
+    grid = np.linspace(-0.5, 0.5, 400, endpoint=False)
+    d = (grid[:, None] - ph[None, :] + 0.5) % 1 - 0.5
+    m = float(grid[int(np.argmax((w * np.exp(-0.5 * (d / 0.015) ** 2)).sum(1)))])
+    near = np.abs((ph - m + 0.5) % 1 - 0.5) < 0.04
+    return m, float(w[near].sum() / (w.sum() + 1e-12))
+
+
+def kick_phase(drums: np.ndarray, mix: np.ndarray, period: float, t0: float,
+               beats: np.ndarray | None) -> float:
+    """La rejilla de golpes puede quedar a destiempo una fracción de pulso que no es
+    medio (p. ej. en los charles, una semicorchea antes del bombo) y refine_to_kicks
+    solo corrige hasta ±45 ms. Si casi todos los bombos caen juntos en otra fase y los
+    pulsos de beat_this dicen lo mismo, la rejilla se lleva ahí. Sin beat_this, o si no
+    coinciden (bombos sincopados: dembow, breaks), no se toca."""
+    if beats is None or len(beats) < 16:
+        return t0
+    b = np.sort(np.asarray(beats, float))
+    r = float(np.median(np.diff(b))) / period
+    if not (0.85 < r < 1.15 or 1.7 < r < 2.3):
+        return t0
+    src = drums if np.abs(drums).max() > 1e-3 else mix
+    from scipy.signal import find_peaks
+    lp = _band_abs(src, None, 200)
+    h = SR // 1000                                  # 1 ms
+    e = lp[:len(lp) // h * h].reshape(-1, h).max(1)
+    d = np.convolve(np.diff(e, prepend=e[0]), np.ones(5), mode="same")
+    ref = float(np.percentile(e, 99.9)) + 1e-12
+    pk, _ = find_peaks(d, distance=60, height=0.05 * ref)
+    amp = np.array([e[p:p + 40].max() for p in pk])
+    keep = amp >= 0.3 * ref
+    if keep.sum() < 16:
+        return t0
+    tk = pk[keep] * h / SR
+    mk, sk = _circ_mode(((tk - t0) / period) % 1, amp[keep])
+    mb, sb = _circ_mode(((b - t0) / period) % 1, np.ones(len(b)))
+    agree = abs((mk - mb + 0.5) % 1 - 0.5) <= 0.1
+    if sk >= 0.5 and sb >= 0.5 and agree and abs(mk) * period > 0.035:
+        return t0 + mk * period
+    return t0
+
+
+def fixed_grid(stems: dict[str, np.ndarray], mix: np.ndarray, beats: np.ndarray | None,
+               duration: float) -> tuple[float, float, int, float]:
+    """Rejilla de tempo fijo: (segundos por pulso, t0, golpes usados, adelanto).
+    t0 es un pulso pegado a la subida del grave del bombo (el criterio de
+    refine_to_kicks, kick_attacks y variable_grid); la línea que se usa es
+    t0 − adelanto: donde empieza el golpe (attack_lead)."""
+    period, t0, _ = comb_grid(stems)
+    period = snap_bpm(period)
+    t0 = fix_half_beat(stems, period, t0, beats)
+    t0 = kick_phase(stems["drums"], mix, period, t0, beats)
+    t0, hits = refine_to_kicks(stems["drums"], mix, period, t0, duration)
+    return period, t0, hits, attack_lead(stems["drums"], mix, period, t0, duration)
+
+
 def downbeat_votes(stems: dict[str, np.ndarray], period: float, t0: float,
                    bt_downbeats: np.ndarray | None, extra_downbeats: np.ndarray | None,
                    beats: np.ndarray | None = None) -> np.ndarray:
@@ -617,7 +779,7 @@ VAR_GAIN_MS = 2.0      # y la variable encaja mejor con el bombo al menos esto (
 
 def variable_grid(stems: dict[str, np.ndarray], mix: np.ndarray, beats: np.ndarray | None,
                   period: float, t0: float, duration: float,
-                  downbeats: tuple = (None, None)) -> dict:
+                  downbeats: tuple = (None, None), lead: float = 0.0) -> dict:
     """Rejilla que sigue el tempo real. Devuelve {} si no hay pulsos fiables y, si no:
     - beats: pulsos (s) a lo largo de toda la canción, pegados al bombo;
     - t0: un «1» de compás (el más cercano al t0 de la rejilla fija). Si se usa, el «1»
@@ -628,7 +790,11 @@ def variable_grid(stems: dict[str, np.ndarray], mix: np.ndarray, beats: np.ndarr
     - range: tempo local (p5–p95);
     - use: si hay que usarla. Solo cuando la deriva es de verdad (≥ VAR_MIN_MS) y la
       rejilla variable encaja claramente mejor con el bombo: en las canciones a tempo
-      fijo (casi todo lo electrónico y urbano) la fija es más precisa."""
+      fijo (casi todo lo electrónico y urbano) la fija es más precisa.
+    `lead`: adelanto del ataque del bombo sobre la subida de su grave (attack_lead). t0
+    llega ya adelantado; dentro se trabaja con la subida del grave, como kick_attacks, y
+    los pulsos y el t0 que se devuelven vuelven a ir adelantados."""
+    t0 = t0 + lead
     v = regular_beats(beats, period, t0, duration) if beats is not None else None
     if v is None:
         return {}
@@ -673,7 +839,8 @@ def variable_grid(stems: dict[str, np.ndarray], mix: np.ndarray, beats: np.ndarr
         jd = int(downs[np.argmin(np.abs(s[downs] - t0))])
     iv = np.diff(s[inside])
     loc = 60 / np.convolve(iv, np.ones(16) / 16, mode="valid") if len(iv) >= 16 else 60 / iv
-    return dict(beats=s, t0=float(s[jd]), drift_ms=drift, err_fixed=err_f, err_var=err_v,
+    return dict(beats=s - lead, t0=float(s[jd] - lead), drift_ms=drift, err_fixed=err_f,
+                err_var=err_v,
                 use=use,
                 range=(float(np.percentile(loc, 5)), float(np.percentile(loc, 95))))
 
@@ -690,15 +857,27 @@ def _apply_variable(auto: Grid, vg: dict) -> tuple[Grid, list[float], bool, tupl
     return auto, beats, bool(vg["drift_ms"] >= VAR_MIN_MS), vg["range"]
 
 
-def check_variable(a: "Analysis", audio: np.ndarray, stems: dict[str, np.ndarray]) -> bool:
-    """Comprueba el tempo variable en un análisis guardado antes de que existiera (sin
-    volver a analizar todo). Devuelve si ha podido (hace falta beat_this)."""
+def update_grid(a: "Analysis", audio: np.ndarray, stems: dict[str, np.ndarray]) -> bool:
+    """Pone al día un análisis guardado antes, sin volver a analizar todo: si su rejilla
+    automática es de una revisión anterior (grid_rev < GRID_REV) la vuelve a calcular
+    con fixed_grid, conservando el «1» de compás, y comprueba el tempo variable. Una
+    rejilla elegida a mano o la de rekordbox no se tocan. Devuelve si ha podido (hace
+    falta beat_this)."""
     bt = run_beat_this(audio)
     if bt is None:
         return False
-    g = a.auto_grid
-    vg = variable_grid(stems, audio, bt[0], g.beat, g.t0, a.duration, (bt[1], None))
-    auto, a.var_beats, a.tempo_variable, rng = _apply_variable(g, vg)
+    g, lead = a.auto_grid, a.kick_lead
+    if a.grid_rev < GRID_REV:
+        period, t0, hits, new_lead = fixed_grid(stems, audio, bt[0], a.duration)
+        f = (60 / period) / g.bpm
+        if min(abs(f - 1), abs(f - 2), abs(f - 0.5)) < 0.01:   # si no, mejor como estaba
+            t1 = t0 - new_lead
+            t1 += round((g.t0 - t1) / period) * period          # el mismo «1» que antes
+            g, lead = Grid(60 / period, t1, "auto"), new_lead
+            a.refine_hits, a.kick_lead = hits, new_lead
+        a.grid_rev = GRID_REV
+    vg = variable_grid(stems, audio, bt[0], g.beat, g.t0, a.duration, (bt[1], None), lead)
+    auto, a.var_beats, a.tempo_variable, rng = _apply_variable(replace(g, var=False), vg)
     a.tempo_range = rng or a.tempo_range
     a.var_checked = True
     if a.grid == a.auto_grid:
@@ -744,6 +923,17 @@ def parse_key_tag(s: str) -> tuple[str, str] | None:
             pc = _NOTES.index(name)
             return name + ("m" if minor else ""), camelot(pc, minor)
     return None
+
+
+def transpose_key(key: str | None, semitones: int) -> tuple[str | None, str | None]:
+    """La tonalidad («Am», «8A»…) subida o bajada unos semitonos: (nombre, camelot)."""
+    k = parse_key_tag(key) if key else None
+    if not k:
+        return None, None
+    name = k[0]
+    minor = name.endswith("m")
+    pc = (_NOTES.index(name[:-1] if minor else name) + int(semitones)) % 12
+    return _NOTES[pc] + ("m" if minor else ""), camelot(pc, minor)
 
 
 def detect_key(audio: np.ndarray) -> tuple[str, str]:
@@ -858,21 +1048,19 @@ def analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], model: s
     dur = audio.shape[1] / SR
 
     progress("Detectando el tempo…", 0.05)
-    period, t0, conf = comb_grid(stems)
     bt = run_beat_this(audio)
     beats, bdowns = (bt if bt else (None, None))
-    period = snap_bpm(period)
+    period, t0, hits, lead = fixed_grid(stems, audio, beats, dur)
 
     progress("Buscando las partes de la canción…", 0.35)
     segments, a1_downs = run_allin1(path, model)
 
     progress("Buscando el «1» de cada compás…", 0.6)
-    t0 = fix_half_beat(stems, period, t0, beats)
-    t0, hits = refine_to_kicks(stems["drums"], audio, period, t0, dur)
     probs = downbeat_votes(stems, period, t0, bdowns, a1_downs)
     phase = int(np.argmax(probs))
-    auto = Grid(bpm=60 / period, t0=t0 + phase * period, source="auto")
-    vg = variable_grid(stems, audio, beats, period, auto.t0, dur, (bdowns, a1_downs))
+    # la línea, donde empieza el golpe del bombo (lead antes de la subida de su grave)
+    auto = Grid(bpm=60 / period, t0=t0 + phase * period - lead, source="auto")
+    vg = variable_grid(stems, audio, beats, period, auto.t0, dur, (bdowns, a1_downs), lead)
     auto, var_beats, variable, trange = _apply_variable(auto, vg)
 
     rb_grid, rb_dyn = None, False
@@ -897,7 +1085,8 @@ def analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], model: s
                  rb_grid=rb_grid, rb_dynamic=rb_dyn, key=key, camelot=cam,
                  key_from_tags=from_tags, tempo_variable=variable, tempo_range=trange,
                  segments=segments, hooks=[], vocal_env=vocal_envelope(stems["vocals"]),
-                 refine_hits=hits, var_beats=var_beats, var_checked=beats is not None)
+                 refine_hits=hits, var_beats=var_beats, var_checked=beats is not None,
+                 grid_rev=GRID_REV, kick_lead=lead)
     a.rebuild_bars()
     a.hooks = find_hooks(stems, np.array(a.bar_times), a.vocal_frac, segments)
     progress("Análisis terminado", 1.0)
@@ -976,11 +1165,12 @@ def load_or_analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], 
         a = analyze(path, audio, stems, model, None, progress)
         cfile.parent.mkdir(parents=True, exist_ok=True)
         cfile.write_text(a.to_json())
-    elif not a.var_checked and audio is not None and stems is not None:
+    elif (not a.var_checked or a.grid_rev < GRID_REV) and audio is not None \
+            and stems is not None:
         if progress:
-            progress("Comprobando si el tempo cambia…", 0.5)
+            progress("Ajustando la rejilla al bombo…", 0.5)
         try:
-            if check_variable(a, audio, stems):
+            if update_grid(a, audio, stems):
                 cfile.write_text(a.to_json())
         except Exception:
             _debug_exc()

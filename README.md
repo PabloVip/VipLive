@@ -88,6 +88,32 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 - **Rejilla**: la de VipLive (ajustada al bombo) o la de rekordbox, si la canción ya está
   analizada allí. Se corrige a mano con los botones de pulso y ×2 / ÷2.
 
+- **Mashup de dos canciones** (clic derecho en una canción → «Mashup con…» → la otra): la
+  voz de la primera sobre la base (batería, bajo y melodía) de la segunda, cuadradas a
+  tempo, tono y frase. Sale en la lista como «A x B (Mashup)» y se escucha, se ve y se
+  exporta como cualquier versión. Debajo del título: cambiar cuál pone la voz (⇄), qué
+  pasa después («Entra la base con su voz» o «Solo esta voz»), desde dónde canta la voz
+  (cuando empieza a cantar o el estribillo) y el tempo (el de la base o el de la voz).
+  Lo de serie sale de medir los 10 mashups de ejemplo:
+  - 8 compases de base sin voz al principio (8 de 10).
+  - Después la voz de A sobre la base de B, y luego **B entera con su propia voz** hasta el
+    final (así acaban los 5 de 5 en los que se pudo comprobar con los originales; A suena
+    de 16 a 32 compases, hasta el final de su primer estribillo). B entra en su estribillo,
+    con su anacrusa, y la voz de A se apaga medio pulso después.
+  - Tempo: el de la base, y la voz se estira (solo a capela suena mucho mejor que estirar
+    batería y bajo); con más de un 12 % de diferencia avisa. Si los tempos son el doble o la
+    mitad, se cuadra a medio o doble tiempo.
+  - Tono: si las tonalidades no casan en la rueda Camelot, la voz se sube o baja hasta
+    3 semitonos a la tonalidad compatible más cercana (en los ejemplos, 4 de 5 van en la
+    misma tonalidad y el otro lleva la voz transportada). Si ninguna queda a 3 o menos, no
+    se transporta y avisa.
+  - Volumen: la voz 2,4 LU por debajo de la base (mediana de los ejemplos, de −0,4 a −5,9).
+  - La voz se estira por tramos, compás a compás contra la rejilla de B, así cae en su sitio
+    también con tempo variable (en las pruebas, a menos de 5 ms de cada «1»).
+  - Al exportar: `A x B (Mashup) [BPM].mp3` con la carátula de A, el tempo y la tonalidad
+    de la base, y en el XML de rekordbox con su rejilla y hot cues (Intro, Voz, Estribillo,
+    Entra B).
+
 La interfaz está hecha con Qt Quick (`viplive/qml/`) con estilo cristal: el fondo toma los
 colores de la carátula de la canción.
 
@@ -106,7 +132,7 @@ colores de la carátula de la canción.
 | Paso | Herramienta |
 |---|---|
 | Separar voz, batería, bajo y melodía | [Demucs](https://github.com/facebookresearch/demucs) (`htdemucs_ft`), en la GPU del Mac |
-| Tempo | rejilla de tempo fijo ajustada a los golpes de batería y bajo, y después al ataque del bombo (±1 ms). Si la canción se tocó sin claqueta y el tempo se mueve (≥ 13 ms de deriva), la rejilla sigue los pulsos reales de beat_this pegados al bombo, compás a compás |
+| Tempo | rejilla de tempo fijo ajustada a los golpes de batería y bajo, y después a donde empieza el golpe del bombo (±1 ms; en los bombos con barrido de tono, como los 808, el grave llega 10–40 ms más tarde y la línea no se va con él). Si la canción se tocó sin claqueta y el tempo se mueve (≥ 13 ms de deriva), la rejilla sigue los pulsos reales de beat_this pegados al bombo, compás a compás |
 | «1» del compás | votación entre [beat_this](https://github.com/CPJKU/beat_this), [All-In-One](https://github.com/ssmall256/all-in-one-mlx) y una heurística propia (bombo, cambios de acorde, entradas de instrumentos) |
 | Partes de la canción y estribillo | All-In-One (versión para Apple Silicon), con respaldo propio por repetición |
 | Rejilla de rekordbox | lectura directa de sus archivos de análisis (`ANLZ0000.DAT`) |

@@ -16,6 +16,7 @@ from . import audio as AU
 from . import export as X
 from . import models as M
 from . import filehints as FH
+from . import mashup as MX
 from . import mixpreview as MP
 from . import separation as S
 
@@ -45,6 +46,13 @@ class Item:
     overrides: dict | None = None        # ajustes aplicados desde otra canción
     undo: list = field(default_factory=list)     # estados anteriores (⌘Z)
     redo: list = field(default_factory=list)
+    # mashup de dos canciones de la lista: {"a": Item (voz), "b": Item (base),
+    # "params": mashup.MashParams}; None en una canción normal
+    mash: dict | None = None
+
+    def mash_tracks(self, cache: "TrackCache", model: str) -> tuple[R.Track, R.Track]:
+        ia, ib = self.mash["a"], self.mash["b"]
+        return cache.get(ia, model), cache.get(ib, model)
 
 
 def params_from(d: dict) -> R.LiveParams | None:
@@ -204,6 +212,27 @@ class MixWorker(QThread):
             self.failed.emit(self.gen, str(e) or type(e).__name__)
 
 
+class MashWorker(QThread):
+    """Monta un mashup (carga las dos canciones si no están en memoria)."""
+    done = Signal(int, object, object)       # generación, resultado, bandas
+    failed = Signal(int, str)
+
+    def __init__(self, gen: int, item: Item, cache: TrackCache, model: str):
+        super().__init__()
+        self.gen, self.item, self.cache, self.model = gen, item, cache, model
+        self.params = item.mash["params"]
+
+    def run(self):
+        try:
+            ta, tb = self.item.mash_tracks(self.cache, self.model)
+            r = MX.render(ta, tb, self.params,
+                          names=(X.song_name(ta.title, ta.path), X.song_name(tb.title, tb.path)))
+            self.done.emit(self.gen, r, band_peaks(r.audio))
+        except Exception as e:
+            traceback.print_exc()
+            self.failed.emit(self.gen, str(e) or type(e).__name__)
+
+
 class ExportWorker(QThread):
     progress = Signal(str, str)               # ruta, mensaje
     item_done = Signal(str, str)              # ruta, archivo exportado
@@ -221,6 +250,12 @@ class ExportWorker(QThread):
         for it, params in self.jobs:
             try:
                 self.progress.emit(it.path, "Exportando…")
+                if it.mash:
+                    ta, tb = it.mash_tracks(self.cache, self.model)
+                    out = X.export_mashup(ta, tb, params or it.mash["params"], self.opts)
+                    self.item_done.emit(it.path, str(out))
+                    ok += 1
+                    continue
                 t = self.cache.get(it, self.model)
                 if params is None:
                     params = resolve_params(it, t, self.preset, self.lufs)
@@ -272,22 +307,5 @@ def bar_grid(bar_times, sections=None) -> np.ndarray:
     return R.output_bars(bar_times, sections)
 
 
-def snap_to_kick(drums: np.ndarray, t: float, window: float) -> float:
-    """El ataque de bombo más cercano a t (±window s), para marcar el «1» con precisión."""
-    from scipy.signal import butter, sosfiltfilt
-    c = int(t * AU.SR)
-    w = int(window * AU.SR)
-    a, b = max(c - w, 0), min(c + w, drums.shape[1])
-    if b - a < 64:
-        return t
-    x = np.abs(sosfiltfilt(butter(4, 200, "lowpass", fs=AU.SR, output="sos"),
-                           drums[:, max(a - 2048, 0):b + 2048].mean(0)))
-    off = a - max(a - 2048, 0)
-    seg = x[off:off + (b - a)]
-    if seg.max() < 1e-4:
-        return t
-    hop = 16
-    n = len(seg) // hop
-    env = np.convolve(seg[:n * hop].reshape(n, hop).max(1), np.ones(3) / 3, mode="same")
-    i = int(np.argmax(np.diff(env)))
-    return (a + (i + 1) * hop) / AU.SR
+# el «1» marcado a mano: donde empieza el golpe de bombo más cercano (ver analysis)
+snap_to_kick = A.snap_to_kick

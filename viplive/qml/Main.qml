@@ -30,6 +30,35 @@ ApplicationWindow {
     }
     readonly property var watch: vl.watch
 
+    // mashup: una canción (carátula, «Voz»/«Base» y nombre) y un control con su etiqueta
+    component SongPill: Rectangle {
+        id: pill
+        property string label
+        property string name
+        property string cover
+        height: 32; radius: 16
+        width: Math.min(pillRow.implicitWidth + 20, 300)
+        color: Qt.rgba(1, 1, 1, 0.10)
+        border.color: Qt.rgba(1, 1, 1, 0.16)
+        Row {
+            id: pillRow
+            x: 5; anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
+            RoundImage { width: 22; height: 22; radius: 11; source: pill.cover; sourceSize: Qt.size(44, 44); anchors.verticalCenter: parent.verticalCenter }
+            Text { text: pill.label; color: Qt.rgba(1, 1, 1, 0.55); font.pixelSize: 12; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+            Text {
+                text: pill.name; color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold
+                width: Math.min(implicitWidth, 200); elide: Text.ElideRight
+                anchors.verticalCenter: parent.verticalCenter
+            }
+        }
+    }
+    component Labeled: Row {
+        property alias text: lbl.text
+        spacing: 8
+        Text { id: lbl; color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
+    }
+
     Shortcut { sequence: "Space"; enabled: !overwrite.shown; onActivated: vl.togglePlay() }
     Shortcut { sequence: "G"; onActivated: vl.markOne() }
     Shortcut { sequences: [StandardKey.Open]; onActivated: vl.openFiles() }
@@ -98,17 +127,40 @@ ApplicationWindow {
         }
         GlassMenu {
             id: rowMenu
+            objectName: "rowMenu"
             property int row: -1
             property bool hasOut: false
             property bool hasNext: false
+            property bool canMash: false
+            property bool isMash: false
+            property Item at: null
+            property real px: 0
+            property real py: 0
             width: 270
-            actions: (hasNext ? [{key: "mix", label: "Escuchar la mezcla con la siguiente"}] : [])
-                     .concat(hasOut ? [{key: "out", label: "Mostrar la versión exportada"}] : [])
-                     .concat([{key: "finder", label: "Mostrar el original en el Finder"},
+            actions: (canMash ? [{key: "mashup", label: "Mashup con…"}] : [])
+                     .concat(hasNext ? [{key: "mix", label: "Escuchar la mezcla con la siguiente"}] : [])
+                     .concat(hasOut ? [{key: "out", label: isMash ? "Mostrar el mashup exportado" : "Mostrar la versión exportada"}] : [])
+                     .concat([{key: "finder", label: isMash ? "Mostrar la canción de la voz en el Finder" : "Mostrar el original en el Finder"},
                               {key: "remove", label: "Quitar de la lista", danger: true}])
-            onChosen: (k) => k === "mix" ? vl.mixWithNext(row)
-                           : k === "out" ? vl.revealExported(row)
-                           : k === "finder" ? vl.revealSong(row) : vl.removeAt(row)
+            onChosen: (k) => {
+                if (k === "mashup") {
+                    mashMenu.voice = row
+                    mashMenu.actions = vl.mashCandidates(row).map(c => ({key: String(c.row), label: c.title}))
+                    mashMenu.showAt(at, px, py)
+                } else if (k === "mix") vl.mixWithNext(row)
+                else if (k === "out") vl.revealExported(row)
+                else if (k === "finder") vl.revealSong(row)
+                else vl.removeAt(row)
+            }
+        }
+        // «Mashup con…»: la voz de la canción elegida sobre la base de otra de la lista
+        GlassMenu {
+            id: mashMenu
+            objectName: "mashMenu"
+            property int voice: -1
+            width: 290
+            title: "Su voz sobre la base de…"
+            onChosen: (k) => vl.makeMashup(voice, parseInt(k))
         }
 
         // carpeta vigilada: lo nuevo que llegue se prepara y se exporta solo
@@ -174,6 +226,8 @@ ApplicationWindow {
                 required property string cover
                 required property string outFile
                 required property int mix
+                required property bool mashup
+                required property string cover2
                 readonly property bool sel: index === vl.currentIndex
                 width: list.width; height: 60
                 // el botón de mezcla asoma sobre la fila siguiente: esta va delante
@@ -191,6 +245,18 @@ ApplicationWindow {
                     width: 42; height: 42; radius: 9
                     source: row.cover
                     sourceSize: Qt.size(84, 84)
+                }
+                // mashup: la carátula de la base, pequeña, encima
+                Rectangle {
+                    visible: row.mashup
+                    x: thumb.x + thumb.width - 18; y: thumb.y + thumb.height - 18
+                    width: 24; height: 24; radius: 7
+                    color: "#16141e"
+                    RoundImage {
+                        anchors.fill: parent; anchors.margins: 2; radius: 5
+                        source: row.cover2
+                        sourceSize: Qt.size(48, 48)
+                    }
                 }
                 Column {
                     anchors.left: thumb.right; anchors.leftMargin: 11
@@ -259,6 +325,9 @@ ApplicationWindow {
                             rowMenu.row = row.index
                             rowMenu.hasOut = row.outFile !== ""
                             rowMenu.hasNext = row.mix > 0
+                            rowMenu.isMash = row.mashup
+                            rowMenu.canMash = !row.mashup && vl.mashCandidates(row.index).length > 0
+                            rowMenu.at = row; rowMenu.px = ev.x; rowMenu.py = ev.y
                             rowMenu.showAt(row, ev.x, ev.y)
                         } else vl.select(row.index)
                     }
@@ -411,11 +480,29 @@ ApplicationWindow {
             }
             Item { width: 1; height: 6 }
             Row {
+                id: chips
                 spacing: 8
                 visible: win.ready
-                Chip { text: (win.cur.bpm || "") + " BPM" }
-                Chip { text: win.cur.key || ""; tip: win.cur.keyTip || ""; visible: !!win.cur.key }
-                Chip { text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: " }[win.cur.kind] || "Live: ") + Math.floor(vl.versionDuration / 60) + ":" + ("0" + Math.floor(vl.versionDuration % 60)).slice(-2) : (win.cur.duration || "") }
+                readonly property var tk: vl.tempoKey
+                Chip {
+                    id: bpmChip
+                    text: chips.tk.tempoChanged ? chips.tk.origBpmText + " → " + chips.tk.bpmText + " BPM"
+                                                : (win.cur.bpm || "") + " BPM"
+                    highlight: !!chips.tk.tempoChanged
+                    clickable: win.cur.kind !== "mashup"
+                    tip: tkPop.opened || win.cur.kind === "mashup" ? "" : "Cambiar el tempo o el tono"
+                    onClicked: tkPop.opened ? tkPop.close() : tkPop.open()
+                }
+                Chip {
+                    text: chips.tk.keyChanged ? chips.tk.origKey.split(" · ")[0] + " → " + chips.tk.key
+                                              : (win.cur.key || "")
+                    highlight: !!chips.tk.keyChanged
+                    clickable: win.cur.kind !== "mashup"
+                    tip: tkPop.opened ? "" : (win.cur.keyTip || "")
+                    visible: !!win.cur.key
+                    onClicked: tkPop.opened ? tkPop.close() : tkPop.open()
+                }
+                Chip { text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: ", "mashup": "Mashup: " }[win.cur.kind] || "Live: ") + Math.floor(vl.versionDuration / 60) + ":" + ("0" + Math.floor(vl.versionDuration % 60)).slice(-2) : (win.cur.duration || "") }
             }
             Repeater {
                 model: win.cur.warnings || []
@@ -425,6 +512,26 @@ ApplicationWindow {
                     Icon { name: "warn"; size: 14; color: "#ffb340"; anchors.verticalCenter: parent.verticalCenter }
                     Text { text: modelData; color: "#ffd08a"; font.pixelSize: 12 }
                 }
+            }
+        }
+
+        // tempo y tono de la versión: se abre al pulsar los chips de BPM o tonalidad
+        Popup {
+            id: tkPop
+            objectName: "tempoKeyPopup"
+            parent: bpmChip
+            x: 0; y: bpmChip.height + 8
+            width: 360
+            padding: 16
+            background: Rectangle {
+                radius: 18
+                color: Qt.rgba(0.11, 0.10, 0.15, 0.96)
+                border.color: Qt.rgba(1, 1, 1, 0.16)
+            }
+            contentItem: ColumnLayout {
+                spacing: 10
+                Text { text: "Tempo y tono de la versión"; color: "white"; font.pixelSize: 14; font.weight: Font.Bold }
+                TempoKeyPanel { Layout.fillWidth: true }
             }
         }
 
@@ -446,15 +553,19 @@ ApplicationWindow {
         anchors.left: mainArea.left; anchors.right: mainArea.right
         anchors.top: hero.bottom; anchors.topMargin: win.compact ? 18 : 26
         readonly property bool ext: win.cur.kind === "extended" || win.cur.kind === "short"    // sin tarjetas
+        readonly property bool mash: win.cur.kind === "mashup"
+        readonly property var m: win.cur.mash || ({})
         readonly property var kinds: ["live", "extended", "short"]
         readonly property var livePresets: vl.presets.filter(p => p.kind === "live")
         // tarjetas compactas (solo icono y nombre) si no caben bien con la descripción
         readonly property bool slim: win.compact || (width - 40) / Math.max(livePresets.length, 1) < 165
-        height: ext ? styleHead.height : styleHead.height + 12 + (slim ? 46 : 76)
+        height: mash ? mashHead.height + 12 + mashOpts.height
+              : ext ? styleHead.height : styleHead.height + 12 + (slim ? 46 : 76)
         Behavior on height { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
         Row {
             id: styleHead
+            visible: !styles.mash
             spacing: 10
             Segmented {
                 anchors.verticalCenter: parent.verticalCenter
@@ -494,9 +605,83 @@ ApplicationWindow {
             }
         }
 
+        // mashup: qué canción pone la voz y cuál la base, y cómo se cuadran
+        Row {
+            id: mashHead
+            visible: styles.mash
+            spacing: 8
+            SongPill { label: "Voz"; name: styles.m.voice || ""; cover: styles.m.coverA || "" }
+            GlassButton {
+                icon: "swap"; size: 32; iconSize: 15
+                anchors.verticalCenter: parent.verticalCenter
+                tip: "Cambiar: la voz pasa a ser la base"
+                enabled: !vl.busy
+                onClicked: vl.swapMashup()
+            }
+            SongPill { label: "Base"; name: styles.m.base || ""; cover: styles.m.coverB || "" }
+            Item { width: 4; height: 1 }
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
+                Icon {
+                    visible: !!styles.m.tempoFar || !!styles.m.keyClash
+                    name: "warn"; size: 13; color: "#ffb340"
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    id: mashInfo
+                    text: (styles.m.tempo || "") + "  ·  " + (styles.m.keyText || "")
+                    color: (styles.m.tempoFar || styles.m.keyClash) ? "#ffd08a" : Qt.rgba(1, 1, 1, 0.62)
+                    font.pixelSize: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    HoverHandler { id: mashInfoHover }
+                    ToolTipLite {
+                        text: "Voz " + (styles.m.bpmA || "") + " BPM " + (styles.m.keyA || "") + "  →  base " + (styles.m.bpmB || "") + " BPM " + (styles.m.keyB || "")
+                        show: mashInfoHover.hovered
+                    }
+                }
+            }
+        }
+        Flow {
+            id: mashOpts
+            visible: styles.mash
+            anchors.top: mashHead.bottom; anchors.topMargin: 12
+            width: parent.width
+            spacing: 18
+            Labeled {
+                text: "Después"
+                Segmented {
+                    model: ["Entra la base con su voz", "Solo esta voz"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: styles.m.ending === "a" ? 1 : 0
+                    onActivated: (i) => vl.setMashParam("ending", i === 1 ? "a" : "b")
+                }
+            }
+            Labeled {
+                text: "La voz desde"
+                Segmented {
+                    model: ["Que empieza a cantar", "El estribillo"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: styles.m.vocalStart === "hook" ? 1 : 0
+                    onActivated: (i) => vl.setMashParam("vocal_start", i === 1 ? "hook" : "voice")
+                }
+            }
+            Labeled {
+                text: "Tempo"
+                Segmented {
+                    model: ["El de la base", "El de la voz"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: styles.m.tempoFrom === "a" ? 1 : 0
+                    onActivated: (i) => vl.setMashParam("tempo", i === 1 ? "a" : "b")
+                    HoverHandler { id: tempoHover }
+                    ToolTipLite { text: "El de la base: solo se ajusta la voz (suena mejor). El de la voz: se ajusta la base entera"; show: tempoHover.hovered }
+                }
+            }
+        }
+
         Row {
             id: cards
-            visible: !styles.ext
+            visible: !styles.ext && !styles.mash
             opacity: styles.ext ? 0 : 1
             Behavior on opacity { NumberAnimation { duration: 140 } }
             anchors.top: styleHead.bottom; anchors.topMargin: 12
@@ -584,7 +769,7 @@ ApplicationWindow {
                 width: parent.width; horizontalAlignment: Text.AlignHCenter
                 text: win.cur.status === "error" ? "No se pudo procesar esta canción"
                     : win.cur.status === "pendiente" ? "En cola…"
-                    : win.ready ? ({ "extended": "Montando la versión extended…", "short": "Montando la versión corta…" }[win.cur.kind] || "Montando la versión live…")
+                    : win.ready ? ({ "extended": "Montando la versión extended…", "short": "Montando la versión corta…", "mashup": "Montando el mashup…" }[win.cur.kind] || "Montando la versión live…")
                     : (win.cur.message || "Preparando…")
                 color: "white"; font.pixelSize: 16; font.weight: Font.DemiBold
             }
@@ -652,6 +837,7 @@ ApplicationWindow {
             }
             Segmented {
                 id: abSel
+                visible: win.cur.kind !== "mashup"
                 model: ["Versión", "Original"]
                 itemHeight: 30; fontSize: 12
                 currentIndex: vl.original ? 1 : 0

@@ -17,6 +17,8 @@ from fractions import Fraction
 
 import numpy as np
 
+from . import stretch as ST
+
 from .audio import SR, true_peak_limit
 
 # tipos de parte de arrange (se repiten aquí para no cargar arrange solo por esto)
@@ -226,7 +228,10 @@ def build(a_audio: np.ndarray, a_sections, a_bar: float,
 
     # B: el principio de su versión, al tempo de A
     need = int(math.ceil((total - o0) * tm.rate)) + SR // 2
-    b_res, rate = resample(b_audio[:, :need], tm.rate)
+    if ST.available():          # como Master Tempo en rekordbox: cambia el tempo, no el tono
+        b_res, rate = ST.stretch(b_audio[:, :need], tm.rate), tm.rate
+    else:
+        b_res, rate = resample(b_audio[:, :need], tm.rate)
     b = np.zeros((2, total), np.float32)
     m = min(b_res.shape[1], total - o0)
     b[:, o0:o0 + m] = b_res[:, :m]
