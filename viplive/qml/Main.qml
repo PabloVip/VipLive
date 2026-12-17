@@ -763,11 +763,13 @@ ApplicationWindow {
             anchors.centerIn: parent
             spacing: 14
             width: Math.min(parent.width - 80, 420)
-            Spinner { anchors.horizontalCenter: parent.horizontalCenter; size: 28; visible: win.cur.status !== "error" }
-            Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "warn"; size: 30; color: "#ffb340"; visible: win.cur.status === "error" }
+            readonly property bool failed: win.cur.status === "error" || (win.ready && !!win.cur.renderError)
+            Spinner { anchors.horizontalCenter: parent.horizontalCenter; size: 28; visible: !parent.failed }
+            Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "warn"; size: 30; color: "#ffb340"; visible: parent.failed }
             Text {
                 width: parent.width; horizontalAlignment: Text.AlignHCenter
                 text: win.cur.status === "error" ? "No se pudo procesar esta canción"
+                    : win.ready && win.cur.renderError ? "No se pudo montar la versión"
                     : win.cur.status === "pendiente" ? "En cola…"
                     : win.ready ? ({ "extended": "Montando la versión extended…", "short": "Montando la versión corta…", "mashup": "Montando el mashup…" }[win.cur.kind] || "Montando la versión live…")
                     : (win.cur.message || "Preparando…")
@@ -775,8 +777,9 @@ ApplicationWindow {
             }
             Text {
                 width: parent.width; horizontalAlignment: Text.AlignHCenter
-                visible: win.cur.status === "error" || win.cur.status === "analizando"
+                visible: win.cur.status === "error" || win.cur.status === "analizando" || (win.ready && !!win.cur.renderError)
                 text: win.cur.status === "error" ? (win.cur.message || "")
+                    : win.ready && win.cur.renderError ? win.cur.renderError + ". Prueba con otro estilo o con otros ajustes."
                     : win.cur.downloading ? "Solo la primera vez: descargo los modelos de IA que separan las pistas y analizan la canción (unos 430 MB). Después funciona sin conexión."
                     : "La primera vez tarda un poco: separo la voz, la batería, el bajo y la melodía."
                 wrapMode: Text.WordWrap

@@ -242,3 +242,17 @@ def test_lufs_setting_reaches_mashups(ctl, tmp_path, monkeypatch):
     m2 = next(it for it in c2.items if it.mash)
     assert m2.mash["params"].lufs == C.LUFS[3][0]
     c2.level_timer.stop()
+
+
+def test_render_failure_is_shown(ctl, tmp_path, monkeypatch):
+    """Si no se puede montar la versión, la ventana lo dice (antes se quedaba para
+    siempre en «Montando la versión live…»); al volver a montar, el aviso se va."""
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    ready_songs(ctl, tmp_path, "a.mp3")
+    ctl.idx = 0
+    ctl._render_failed(ctl.gen - 1, "viejo")          # de otro montaje: no cuenta
+    assert "renderError" not in ctl.cur
+    ctl._render_failed(ctl.gen, "no hay voz")
+    assert ctl.cur["renderError"] == "no hay voz"
+    ctl._start_render()
+    assert "renderError" not in ctl.cur

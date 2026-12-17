@@ -255,6 +255,7 @@ class Controller(QObject):
         self.tmp = tempfile.TemporaryDirectory(prefix="viplive-")
         self.preview_n = 0
         self.wave_version = 0
+        self.render_error = ""             # por qué no se pudo montar la versión abierta
 
         st = QSettings("VipLive", "VipLive")
         self.st = st
@@ -507,8 +508,15 @@ class Controller(QObject):
         it = self._cur_item()
         if not it:
             return {"status": "none"}
-        if it.mash:
-            return self._mash_cur(it)
+        d = self._mash_cur(it) if it.mash else self._song_cur(it)
+        if self.render_error:
+            d["renderError"] = self.render_error
+            if self.result is not None:      # se queda la de antes: que se sepa
+                d["warnings"] = d["warnings"] + [
+                    f"No se pudo montar con estos ajustes: {self.render_error}"]
+        return d
+
+    def _song_cur(self, it: Item) -> dict:
         d = {"status": it.status, "path": it.path, "title": X.clean_stem(it.title or Path(it.path).stem),
              "artist": it.artist, "cover": f"image://cover/{covers.cover_id(it.path)}",
              "message": it.message, "progress": float(it.progress),
@@ -1168,6 +1176,7 @@ class Controller(QObject):
         self.track, self.result, self.env = None, None, None
         self._orig_on, self._ver, self._ab_anchor = False, None, None
         self._result_params = None
+        self.render_error = ""
 
     @Slot(int)
     def select(self, i: int):
@@ -1392,6 +1401,9 @@ class Controller(QObject):
     # ------------------------------------------------------------------ escucha
     def _start_render(self):
         it = self._cur_item()
+        if self.render_error:
+            self.render_error = ""
+            self.curChanged.emit()
         if it and it.mash:
             if it.status not in READY:
                 return
@@ -1417,6 +1429,9 @@ class Controller(QObject):
 
     def _render_failed(self, gen, msg):
         if gen == self.gen:
+            # sin esto, la ventana se quedaba para siempre en «Montando la versión…»
+            self.render_error = msg
+            self.curChanged.emit()
             self.toast.emit(f"No se pudo montar la versión: {msg}")
 
     def _rendered(self, gen, r: R.Result, bands):
