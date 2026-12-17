@@ -304,3 +304,16 @@ def test_session_keeps_songs_whose_file_is_missing(ctl, tmp_path, monkeypatch):
     assert any(it.mash for it in c2.items)
     c2.level_timer.stop()
     assert W.failure_text(FileNotFoundError(b), b) == W.MISSING
+
+
+def test_open_missing_file_marks_row(ctl, tmp_path):
+    """Si al abrir una canción ya preparada su archivo ya no está (y no queda en
+    memoria), la fila y la ventana lo dicen con un motivo claro."""
+    a, b = ready_songs(ctl, tmp_path, "a.mp3", "b.mp3")
+    os.remove(b)
+    changed = []
+    ctl.model.dataChanged.connect(lambda x, y, *r: changed.append((x.row(), y.row())))
+    ctl.select(1)
+    assert ctl.cur["status"] == "error" and ctl.cur["message"] == W.MISSING
+    assert subtitle(ctl, 1) == "No se pudo procesar"
+    assert any(x <= 1 <= y for x, y in changed) and ctl.readyCount == 1

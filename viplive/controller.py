@@ -30,7 +30,8 @@ from . import waveitem
 from .watch import FolderWatcher
 from .models import DOWNLOAD_PREFIX
 from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, MashWorker, MixWorker, RenderWorker,
-                      TrackCache, band_peaks, bar_grid, fmt, resolve_params, snap_to_kick)
+                      TrackCache, band_peaks, bar_grid, failure_text, fmt, resolve_params,
+                      snap_to_kick)
 
 READY = ("lista", "exportada")
 AUDIO_EXT = {".mp3", ".wav", ".aiff", ".aif", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
@@ -1226,7 +1227,9 @@ class Controller(QObject):
         try:
             self.track = self.cache.get(it, MODEL)
         except Exception as e:
-            it.status, it.message = "error", str(e)
+            it.status, it.message = "error", failure_text(e, it.path)
+            self.model.changed(self.idx)
+            self.countChanged.emit()          # ya no cuenta para «Exportar todas»
             self.curChanged.emit()
             return
         if it.params is None:
