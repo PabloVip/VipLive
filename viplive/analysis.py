@@ -1164,20 +1164,33 @@ def load_or_analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], 
     if a is None:
         a = analyze(path, audio, stems, model, None, progress)
         cfile.parent.mkdir(parents=True, exist_ok=True)
-        cfile.write_text(a.to_json())
+        _write_json(cfile, a)
     elif (not a.var_checked or a.grid_rev < GRID_REV) and audio is not None \
             and stems is not None:
         if progress:
             progress("Ajustando la rejilla al bombo…", 0.5)
         try:
             if update_grid(a, audio, stems):
-                cfile.write_text(a.to_json())
+                _write_json(cfile, a)
         except Exception:
             _debug_exc()
     return apply_file_hints(a, hints)
 
 
+def _write_json(cfile: Path, a: Analysis) -> None:
+    """Escribe el análisis de una vez: primero a un temporal y luego lo cambia por el de
+    antes. Si se corta a medias (disco lleno, la app se cierra), queda el anterior entero
+    y no un JSON cortado (que obligaría a reanalizar y perdería la rejilla a mano)."""
+    import os
+    import threading
+    tmp = cfile.with_name(f".{cfile.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(a.to_json())
+        os.replace(tmp, cfile)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def save_grid(path: str, model: str, a: Analysis) -> None:
     """Guarda la rejilla elegida (p. ej. corregida a mano) para la próxima vez."""
-    cfile = cache_dir(path, model) / "analysis.json"
-    cfile.write_text(a.to_json())
+    _write_json(cache_dir(path, model) / "analysis.json", a)

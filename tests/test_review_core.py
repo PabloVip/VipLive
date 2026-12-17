@@ -36,3 +36,61 @@ def test_gains_follow_grid_changes(song):
         secs2, _ = R.make_sections(t, p)
         fresh = R.Track(t.path, t.mix, t.stems, a2)
         assert R.section_gains(t, secs2, p) == pytest.approx(R.section_gains(fresh, secs2, p))
+
+
+def _half_write(monkeypatch):
+    """Simula el disco lleno (o la app que se cierra) a mitad de escribir un archivo."""
+    real = Path.write_text
+
+    def half(self, data, *a, **k):
+        real(self, data[:len(data) // 2], *a, **k)
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(Path, "write_text", half)
+
+
+def test_interrupted_grid_save_keeps_previous_analysis(song, tmp_path, monkeypatch):
+    """Si guardar la rejilla se corta a medias (disco lleno), analysis.json no puede
+    quedar cortado: al volver a abrir la canción se perdería todo el análisis (y la
+    rejilla puesta a mano) y habría que reanalizar."""
+    from viplive import separation as S
+    monkeypatch.setattr(S, "CACHE_DIR", tmp_path / "cache")
+    f = tmp_path / "tema.mp3"
+    f.write_bytes(b"no es audio")
+    t = make_track(song)
+    manual = t.analysis.shift_downbeat(1)
+    S.cache_dir(str(f), "m").mkdir(parents=True)
+    A.save_grid(str(f), "m", manual)
+    _half_write(monkeypatch)
+    with pytest.raises(OSError):
+        A.save_grid(str(f), "m", manual.set_bpm(manual.grid.bpm * 2))
+    monkeypatch.undo()
+    monkeypatch.setattr(S, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(A, "analyze", lambda *a, **k: pytest.fail("no debería reanalizar"))
+    from viplive.filehints import FileHints
+    a = A.load_or_analyze(str(f), None, None, "m", hints=FileHints())
+    assert a.grid == manual.grid
+
+
+def test_broken_stem_cache_is_not_a_dead_end(tmp_path, monkeypatch):
+    """Una pista separada a medio escribir (la app se cerró mientras se guardaba) no
+    puede dejar la canción imposible de abrir: se descarta y se vuelve a separar."""
+    import soundfile as sf
+
+    from viplive import separation as S
+    monkeypatch.setattr(S, "CACHE_DIR", tmp_path / "cache")
+    f = tmp_path / "tema.mp3"
+    f.write_bytes(b"no es audio")
+    cdir = S.cache_dir(str(f), "m")
+    cdir.mkdir(parents=True)
+    x = np.zeros((SR, 2), np.float32)
+    for s in S.STEMS:
+        sf.write(cdir / f"{s}.flac", x, SR, subtype="PCM_24")
+    good = (cdir / "other.flac").read_bytes()
+    (cdir / "other.flac").write_bytes(good[:len(good) // 3])     # cortado
+    assert S.has_stems(cdir)
+    assert S.load_cached(cdir) is None
+    assert not S.has_stems(cdir)                                 # se separará otra vez
+    for s in S.STEMS:
+        sf.write(cdir / f"{s}.flac", x, SR, subtype="PCM_24")
+    st = S.load_cached(cdir)
+    assert set(st) == set(S.STEMS) and st["vocals"].shape == (2, SR)
