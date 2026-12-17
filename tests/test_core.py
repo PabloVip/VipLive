@@ -377,6 +377,33 @@ def test_intro_drums(song, mode):
         assert near / ctx < 2.5, f"clic en el compás {k} ({near / ctx:.1f}×)"
 
 
+def test_intro_drums_until_the_voice_sings(song):
+    """Si la voz empieza tarde en su primer compás (aquí en el 3.er pulso) y ahí no suena
+    nada más, la batería de la intro sigue hasta que canta y se va: antes quedaban dos
+    pulsos en silencio al entrar la voz."""
+    t = make_track(song)
+    bt = t.analysis.bar_times
+    beat = t.analysis.grid.beat
+    v0 = bt[t.analysis.first_vocal_bar]
+    a0, a1 = int(v0 * SR), int((v0 + 2 * beat) * SR)
+    t.stems = {k: v.copy() for k, v in t.stems.items()}
+    for k in ("vocals", "other"):
+        t.stems[k][:, a0:a1] = 0
+    t.mix = sum(t.stems.values())
+    p = R.default_params(t, "Live Mashup (como tus ejemplos)")
+    assert p.intro_drums == "half" and p.drums_out == 0
+    r = R.render(t, p, master=False)
+    ac = next(s for s in r.sections if s.kind == R.ACAPELLA)
+    o = int(ac.out_start * SR)
+    b = int(beat * SR)
+    low = lambda x: _rms_db(fx.lowpass(x, 120))
+    before = low(r.audio[:, o - 2 * b:o])
+    gap = low(r.audio[:, o + 400:o + 2 * b - 2000])
+    sung = low(r.audio[:, o + 2 * b + 2000:o + 4 * b])
+    assert gap > before - 3, (before, gap)          # la batería sigue en esos dos pulsos
+    assert sung < before - 12, (before, sung)       # y se va cuando canta (entrada seca)
+
+
 def test_extended(song, tmp_path):
     """Extended: intro con el ritmo del tema (1.er compás solo batería), la canción desde
     que canta y final instrumental; sin voz fuera de la canción y con « (Extended)»."""
