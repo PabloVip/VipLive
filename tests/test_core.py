@@ -255,6 +255,39 @@ def test_endings(song, ending):
     assert np.abs(tail).max() < 0.05                   # y acaba en silencio, sin corte
 
 
+@pytest.mark.parametrize("ending", ["echo", "reverb"])
+def test_outro_cut_without_click(song, ending):
+    """El final a capela con eco o reverb corta la voz en la línea de compás: si la voz
+    sigue sonando ahí, se funde en 6 ms (antes, un clic justo antes de la cola)."""
+    t = make_track(song)
+    t.stems = dict(t.stems)
+    v = np.zeros_like(t.stems["vocals"])                # una voz limpia (un tono)
+    bt = t.analysis.bar_times
+    a0, a1 = int(bt[8] * SR), int(bt[40] * SR)
+    v[:, a0:a1] = 0.2 * np.sin(2 * np.pi * 300 * np.arange(a1 - a0) / SR)
+    t.stems["vocals"] = v
+    p = R.replace(R.default_params(t, "Live Mashup (como tus ejemplos)"), ending=ending,
+                  end_bar=36, vocal_space=0.0)        # la voz sigue hasta el compás 40
+    r = R.render(t, p, master=False)
+    o = next(s for s in r.sections if s.kind == R.OUTRO)
+    e = int(round((o.out_start + o.length) * SR))
+    d = np.abs(np.diff(r.audio.mean(0)))
+    jump = d[e - 130:e + 130].max()
+    ctx = d[e - int(0.06 * SR):e - int(0.02 * SR)].max()
+    assert jump < 2 * ctx, f"clic al cortar la voz ({jump:.3f} frente a {ctx:.3f})"
+
+
+def test_no_click_at_the_very_end(song):
+    """Si la versión acaba con el final del tema (sin final a capela), el último trozo se
+    funde: el archivo no acaba en seco aunque el original lo haga."""
+    t = make_track(song)
+    e = int(t.analysis.bar_times[-1] * SR)
+    t.mix = np.pad(t.mix, ((0, 0), (0, max(e + SR - t.mix.shape[1], 0))))
+    t.mix[:, e - 3 * SR:] = 0.3                         # el original sigue sonando
+    r = R.render(t, R.default_params(t, "Solo entrada a capela"), master=False)
+    assert np.abs(r.audio[:, -8:]).max() < 0.02
+
+
 def test_new_fx_shapes():
     x = np.random.default_rng(1).standard_normal((2, SR)).astype(np.float32) * 0.1
     assert fx.drum_roll(x, 0.5, SR).shape == (2, SR)

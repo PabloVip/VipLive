@@ -911,7 +911,9 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
             seg = fx.sweep(seg, "lp", 250, 20000, curve=curve)
         if pre:
             seg[:, :f] *= np.linspace(0, 1, f, dtype=np.float32)
-        if i < len(secs) - 1:
+        if i < len(secs) - 1 or (s.kind == OUTRO and p.ending in ("echo", "reverb")):
+            # (el final a capela con eco o reverb corta la voz en seco en la línea de
+            # compás: sin fundido, si la voz sigue sonando ahí, un clic justo antes de la cola)
             seg[:, -f:] *= np.linspace(1, 0, f, dtype=np.float32)
         o0 = pos - pre
         out[:, o0:o0 + seg.shape[1]] += seg
@@ -1201,6 +1203,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
 
     fi = min(256, out.shape[1])
     out[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
+    out[:, -fi:] *= np.linspace(1, 0, fi, dtype=np.float32)    # y sin clic al acabar
     if master:
         if p.lufs is not None:
             out = normalize_lufs(out, p.lufs)
