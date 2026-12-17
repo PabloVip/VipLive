@@ -363,10 +363,23 @@ def _beat_outro(t: Track, start: int, eb: int, n_out: int) -> list[Section]:
     if follow:
         secs.append(Section(BEAT_OUTRO, eb, eb + follow, INSTRUMENTAL, note="sigue el tema"))
     loop = max(1, min(4, eb - start))
+    # El bucle: los últimos compases antes de eb con la batería a su nivel. Al acabar la
+    # voz muchos temas ya se están apagando (o acaban a capela): un bucle de ahí deja el
+    # final instrumental con huecos o en silencio. Se busca hacia atrás de 4 en 4 (en la
+    # misma frase) y, si no hay ninguno con ritmo, se queda el de siempre. También el
+    # último pulso: el final de una frase a veces es un parón, y en bucle se oiría un
+    # hueco cada vez.
+    bt = t.analysis.bar_times
+
+    def steady(k: int) -> bool:
+        q = (bt[k] - bt[k - 1]) / 4
+        return all(lev[i] > ref - 10 for i in range(k - loop, k)) and \
+            level_db(t.stems["drums"], bt[k] - q, bt[k]) > ref - 10
+    e = next((k for k in range(eb, start + loop - 1, -4) if steady(k)), eb)
     done = follow
     while done < n_out:
         n = min(loop, n_out - done)
-        secs.append(Section(BEAT_OUTRO, eb - loop, eb - loop + n, INSTRUMENTAL,
+        secs.append(Section(BEAT_OUTRO, e - loop, e - loop + n, INSTRUMENTAL,
                             note="ritmo en bucle"))
         done += n
     return secs

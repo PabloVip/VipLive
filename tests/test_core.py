@@ -372,6 +372,29 @@ def test_extended(song, tmp_path):
     assert "(Extended)" in out.name
 
 
+def test_beat_outro_loops_bars_with_drums(song):
+    """Final instrumental: si al acabar la voz el tema ya se está apagando (aquí la
+    batería se va 4 compases antes), el bucle sale de los últimos compases con batería,
+    no de los que ya no la tienen (antes el final quedaba con huecos o mudo)."""
+    t = make_track(song)
+    bt = t.analysis.bar_times
+    a0 = int(bt[36] * SR)
+    t.stems = {k: v.copy() for k, v in t.stems.items()}
+    t.stems["drums"][:, a0:] = 0
+    t.mix = sum(t.stems.values())
+    lev, ref = R._drum_levels(t)
+    for preset in ("Extended", "Short Edit"):
+        p = R.replace(R.default_params(t, preset), end_bar=40)
+        r = R.render(t, p, master=False)
+        outro = [s for s in r.sections if s.kind == R.BEAT_OUTRO]
+        assert sum(s.b1 - s.b0 for s in outro) == 8
+        assert all(lev[i] > ref - 10 for s in outro for i in range(s.b0, s.b1)), \
+            [(s.b0, s.b1) for s in outro]
+        o0 = int(outro[0].out_start * SR)
+        o1 = int((outro[-1].out_start + outro[-1].length) * SR)
+        assert _rms_db(fx.lowpass(r.audio[:, o0:o1], 120)) > -40     # suena el bombo
+
+
 def test_extended_keeps_original_intro_and_also_export(song, tmp_path):
     """Si antes de la voz ya hay 8 compases con batería, el extended deja la intro del
     original; y «También la versión Extended» exporta las dos a la vez."""
