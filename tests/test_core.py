@@ -404,6 +404,30 @@ def test_intro_drums_until_the_voice_sings(song):
     assert sung < before - 12, (before, sung)       # y se va cuando canta (entrada seca)
 
 
+@pytest.mark.parametrize("preset", ["Live Mashup (como tus ejemplos)", "Extended"])
+def test_own_intro_does_not_start_silent(song, preset):
+    """Si la intro original empieza en un compás que casi no suena (el compás 0 suele
+    empezar antes que el archivo), en su lugar va el de 4 compases después: la versión
+    no empieza con segundos de silencio. Sigue durando 8 compases."""
+    t = make_track(song)
+    bt = t.analysis.bar_times
+    sb = 9 if preset == "Extended" else t.analysis.first_vocal_bar
+    b0 = sb - 8
+    t.stems = {k: v.copy() for k, v in t.stems.items()}
+    t.stems["drums"][:, :int(bt[sb] * SR)] = t.stems["drums"][:, int(bt[12] * SR):
+                                                               int(bt[12] * SR) + int(bt[sb] * SR)]
+    beat = int(t.analysis.grid.beat * SR)
+    for v in t.stems.values():                            # el 1.er compás de la intro: mudo
+        v[:, :int(bt[b0] * SR) + 3 * beat] = 0            # salvo su último pulso
+    t.mix = sum(t.stems.values())
+    p = R.replace(R.default_params(t, preset), start_bar=sb)
+    r = R.render(t, p, master=False)
+    intro = [s for s in r.sections if s.kind in (R.INTRO, R.BEAT_INTRO)]
+    assert intro[0].note == "intro original" and intro[0].b0 == b0 + 4
+    assert sum(s.b1 - s.b0 for s in intro) == 8
+    assert _rms_db(r.audio[:, 400:2 * beat]) > -45
+
+
 def test_extended(song, tmp_path):
     """Extended: intro con el ritmo del tema (1.er compás solo batería), la canción desde
     que canta y final instrumental; sin voz fuera de la canción y con « (Extended)»."""

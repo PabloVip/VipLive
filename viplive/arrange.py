@@ -325,6 +325,22 @@ def _drum_levels(t: Track) -> tuple[list[float], float]:
     return lev, float(np.percentile(lev, 90))
 
 
+def _own_intro(t: Track, kind: str, b0: int, b1: int, stems: tuple[str, ...]
+               ) -> list[Section]:
+    """La intro del original (compases b0..b1). Si su primer compás casi no suena (el
+    compás 0 suele empezar antes que el archivo, o el archivo empieza con un silencio),
+    en su lugar va el que está 4 compases después (el mismo sitio de la frase): si no,
+    la versión empezaría con uno o dos segundos de silencio."""
+    a = t.analysis
+    if b1 - b0 > 4:
+        x = _source(t, stems, False, int(round(a.bar_times[b0] * SR)),
+                    int(round(a.bar_times[b0 + 1] * SR)))
+        if _silent_head(x) >= x.shape[1] // 2:
+            return [Section(kind, b0 + 4, b0 + 5, stems, note="intro original"),
+                    Section(kind, b0 + 1, b1, stems, note="intro original")]
+    return [Section(kind, b0, b1, stems, note="intro original")]
+
+
 def _beat_intro(t: Track, sb: int, eb: int, m: int) -> list[Section]:
     """m compases de intro con ritmo antes del compás sb: la intro original si ya la tiene
     con batería; si no, 1 compás de batería sola y el instrumental del tema en bucle."""
@@ -335,7 +351,7 @@ def _beat_intro(t: Track, sb: int, eb: int, m: int) -> list[Section]:
     # Si el original ya tiene esos compases con ritmo antes de la voz (p. ej. ya es una
     # versión extended), se deja su intro tal cual: suena más natural que un bucle.
     if sb >= m and all(lev[i] > ref - 8 for i in range(sb - m, sb)):
-        return [Section(BEAT_INTRO, sb - m, sb, ("mix",), note="intro original")]
+        return _own_intro(t, BEAT_INTRO, sb - m, sb, ("mix",))
     bb = beat_bar(t, sb, eb)
     loop = max(1, min(4, nb - bb))
     # 1.er compás: la batería sola; después, el instrumental del tema en bucle
@@ -642,7 +658,7 @@ def make_sections(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
         own = sb >= m and level_db(t.stems["other"], a.bar_times[sb - m], a.bar_times[sb]) > \
             level_db(t.stems["other"], a.bar_times[sb], a.bar_times[min(sb + m, eb)]) - 12
         if own:
-            secs.append(Section(INTRO, sb - m, sb, ("other",), note="intro original"))
+            secs += _own_intro(t, INTRO, sb - m, sb, ("other",))
         else:
             loop = max(1, min(m, max(drop - sb, 4), 8, nb - sb))
             done = 0
