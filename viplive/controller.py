@@ -1305,7 +1305,8 @@ class Controller(QObject):
         it = self._cur_item()
         if it and it.mash and it.undo:
             now = self._mash_state(it)
-            if self._set_mash(it, it.undo.pop()):
+            if self._set_mash(it, it.undo[-1]):
+                it.undo.pop()
                 it.redo.append(now)
                 self.toast.emit("Deshecho")
             return
@@ -1319,7 +1320,8 @@ class Controller(QObject):
         it = self._cur_item()
         if it and it.mash and it.redo:
             now = self._mash_state(it)
-            if self._set_mash(it, it.redo.pop()):
+            if self._set_mash(it, it.redo[-1]):
+                it.redo.pop()
                 it.undo.append(now)
                 self.toast.emit("Rehecho")
             return
