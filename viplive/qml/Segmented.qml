@@ -55,7 +55,9 @@ Item {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: { s.currentIndex = index; s.activated(index) }
+                    // sin asignar currentIndex: rompería su enlace y el selector se quedaría
+                    // fijo aunque el valor cambie desde fuera (teclas X y O, otra canción…)
+                    onClicked: s.activated(index)
                 }
             }
         }
