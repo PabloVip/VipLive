@@ -35,6 +35,10 @@ def run(path: str, out_dir: str) -> int:
     p = R.default_params(t, "Hype (con efectos)")
     out = X.export(t, p, X.ExportOptions(out_dir=out_dir, extras=True))
     step(f"exportado: {out}")
+    # cambio de tempo y tono (python-stretch): que la librería vaya dentro de la app
+    from dataclasses import replace
+    r = R.render(t, replace(p, target_bpm=round(a.grid.bpm * 1.03), semitones=1))
+    step(f"tempo y tono: {r.audio.shape[1] / AU.SR:.1f} s a {round(a.grid.bpm * 1.03)} BPM, +1 st")
     return 0
 
 

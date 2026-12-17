@@ -255,6 +255,39 @@ def test_endings(song, ending):
     assert np.abs(tail).max() < 0.05                   # y acaba en silencio, sin corte
 
 
+@pytest.mark.parametrize("ending", ["echo", "reverb"])
+def test_outro_cut_without_click(song, ending):
+    """El final a capela con eco o reverb corta la voz en la línea de compás: si la voz
+    sigue sonando ahí, se funde en 6 ms (antes, un clic justo antes de la cola)."""
+    t = make_track(song)
+    t.stems = dict(t.stems)
+    v = np.zeros_like(t.stems["vocals"])                # una voz limpia (un tono)
+    bt = t.analysis.bar_times
+    a0, a1 = int(bt[8] * SR), int(bt[40] * SR)
+    v[:, a0:a1] = 0.2 * np.sin(2 * np.pi * 300 * np.arange(a1 - a0) / SR)
+    t.stems["vocals"] = v
+    p = R.replace(R.default_params(t, "Live Mashup (como tus ejemplos)"), ending=ending,
+                  end_bar=36, vocal_space=0.0)        # la voz sigue hasta el compás 40
+    r = R.render(t, p, master=False)
+    o = next(s for s in r.sections if s.kind == R.OUTRO)
+    e = int(round((o.out_start + o.length) * SR))
+    d = np.abs(np.diff(r.audio.mean(0)))
+    jump = d[e - 130:e + 130].max()
+    ctx = d[e - int(0.06 * SR):e - int(0.02 * SR)].max()
+    assert jump < 2 * ctx, f"clic al cortar la voz ({jump:.3f} frente a {ctx:.3f})"
+
+
+def test_no_click_at_the_very_end(song):
+    """Si la versión acaba con el final del tema (sin final a capela), el último trozo se
+    funde: el archivo no acaba en seco aunque el original lo haga."""
+    t = make_track(song)
+    e = int(t.analysis.bar_times[-1] * SR)
+    t.mix = np.pad(t.mix, ((0, 0), (0, max(e + SR - t.mix.shape[1], 0))))
+    t.mix[:, e - 3 * SR:] = 0.3                         # el original sigue sonando
+    r = R.render(t, R.default_params(t, "Solo entrada a capela"), master=False)
+    assert np.abs(r.audio[:, -8:]).max() < 0.02
+
+
 def test_new_fx_shapes():
     x = np.random.default_rng(1).standard_normal((2, SR)).astype(np.float32) * 0.1
     assert fx.drum_roll(x, 0.5, SR).shape == (2, SR)
@@ -344,6 +377,57 @@ def test_intro_drums(song, mode):
         assert near / ctx < 2.5, f"clic en el compás {k} ({near / ctx:.1f}×)"
 
 
+def test_intro_drums_until_the_voice_sings(song):
+    """Si la voz empieza tarde en su primer compás (aquí en el 3.er pulso) y ahí no suena
+    nada más, la batería de la intro sigue hasta que canta y se va: antes quedaban dos
+    pulsos en silencio al entrar la voz."""
+    t = make_track(song)
+    bt = t.analysis.bar_times
+    beat = t.analysis.grid.beat
+    v0 = bt[t.analysis.first_vocal_bar]
+    a0, a1 = int(v0 * SR), int((v0 + 2 * beat) * SR)
+    t.stems = {k: v.copy() for k, v in t.stems.items()}
+    for k in ("vocals", "other"):
+        t.stems[k][:, a0:a1] = 0
+    t.mix = sum(t.stems.values())
+    p = R.default_params(t, "Live Mashup (como tus ejemplos)")
+    assert p.intro_drums == "half" and p.drums_out == 0
+    r = R.render(t, p, master=False)
+    ac = next(s for s in r.sections if s.kind == R.ACAPELLA)
+    o = int(ac.out_start * SR)
+    b = int(beat * SR)
+    low = lambda x: _rms_db(fx.lowpass(x, 120))
+    before = low(r.audio[:, o - 2 * b:o])
+    gap = low(r.audio[:, o + 400:o + 2 * b - 2000])
+    sung = low(r.audio[:, o + 2 * b + 2000:o + 4 * b])
+    assert gap > before - 3, (before, gap)          # la batería sigue en esos dos pulsos
+    assert sung < before - 12, (before, sung)       # y se va cuando canta (entrada seca)
+
+
+@pytest.mark.parametrize("preset", ["Live Mashup (como tus ejemplos)", "Extended"])
+def test_own_intro_does_not_start_silent(song, preset):
+    """Si la intro original empieza en un compás que casi no suena (el compás 0 suele
+    empezar antes que el archivo), en su lugar va el de 4 compases después: la versión
+    no empieza con segundos de silencio. Sigue durando 8 compases."""
+    t = make_track(song)
+    bt = t.analysis.bar_times
+    sb = 9 if preset == "Extended" else t.analysis.first_vocal_bar
+    b0 = sb - 8
+    t.stems = {k: v.copy() for k, v in t.stems.items()}
+    t.stems["drums"][:, :int(bt[sb] * SR)] = t.stems["drums"][:, int(bt[12] * SR):
+                                                               int(bt[12] * SR) + int(bt[sb] * SR)]
+    beat = int(t.analysis.grid.beat * SR)
+    for v in t.stems.values():                            # el 1.er compás de la intro: mudo
+        v[:, :int(bt[b0] * SR) + 3 * beat] = 0            # salvo su último pulso
+    t.mix = sum(t.stems.values())
+    p = R.replace(R.default_params(t, preset), start_bar=sb)
+    r = R.render(t, p, master=False)
+    intro = [s for s in r.sections if s.kind in (R.INTRO, R.BEAT_INTRO)]
+    assert intro[0].note == "intro original" and intro[0].b0 == b0 + 4
+    assert sum(s.b1 - s.b0 for s in intro) == 8
+    assert _rms_db(r.audio[:, 400:2 * beat]) > -45
+
+
 def test_extended(song, tmp_path):
     """Extended: intro con el ritmo del tema (1.er compás solo batería), la canción desde
     que canta y final instrumental; sin voz fuera de la canción y con « (Extended)»."""
@@ -370,6 +454,29 @@ def test_extended(song, tmp_path):
     assert [(s.kind, s.b0, s.b1) for s in r0.sections] == [(R.FULL, 0, len(t.analysis.bar_times) - 1)]
     out = X.export(t, p, X.ExportOptions(out_dir=str(tmp_path), ext=".wav", write_xml=False))
     assert "(Extended)" in out.name
+
+
+def test_beat_outro_loops_bars_with_drums(song):
+    """Final instrumental: si al acabar la voz el tema ya se está apagando (aquí la
+    batería se va 4 compases antes), el bucle sale de los últimos compases con batería,
+    no de los que ya no la tienen (antes el final quedaba con huecos o mudo)."""
+    t = make_track(song)
+    bt = t.analysis.bar_times
+    a0 = int(bt[36] * SR)
+    t.stems = {k: v.copy() for k, v in t.stems.items()}
+    t.stems["drums"][:, a0:] = 0
+    t.mix = sum(t.stems.values())
+    lev, ref = R._drum_levels(t)
+    for preset in ("Extended", "Short Edit"):
+        p = R.replace(R.default_params(t, preset), end_bar=40)
+        r = R.render(t, p, master=False)
+        outro = [s for s in r.sections if s.kind == R.BEAT_OUTRO]
+        assert sum(s.b1 - s.b0 for s in outro) == 8
+        assert all(lev[i] > ref - 10 for s in outro for i in range(s.b0, s.b1)), \
+            [(s.b0, s.b1) for s in outro]
+        o0 = int(outro[0].out_start * SR)
+        o1 = int((outro[-1].out_start + outro[-1].length) * SR)
+        assert _rms_db(fx.lowpass(r.audio[:, o0:o1], 120)) > -40     # suena el bombo
 
 
 def test_extended_keeps_original_intro_and_also_export(song, tmp_path):
@@ -761,7 +868,29 @@ def test_no_silent_gap_after_intro(song):
         for k in range(2):        # los dos pulsos que en el original son silencio
             seg = r.audio[:, o + int(k * beat * SR) + 400:o + int((k + 1) * beat * SR) - 400]
             assert _rms_db(seg) > -45, (preset, k, _rms_db(seg))
-        assert R._silent_head(np.zeros((2, SR), np.float32)) == 0
+        assert R._silent_head(np.zeros((2, SR), np.float32)) == SR
+
+
+def test_no_silent_bar_after_intro(song):
+    """La versión corta y la extended pueden empezar la canción en un compás que no suena
+    (el compás 0 suele empezar antes que el archivo): antes quedaba un compás entero en
+    silencio tras la intro; ahora la intro sigue sonando hasta que entra la música."""
+    t = make_track(song)
+    bt = t.analysis.bar_times
+    beat = t.analysis.grid.beat
+    a0, a1 = int(bt[12] * SR), int(bt[13] * SR)
+    t.mix = t.mix.copy(); t.mix[:, a0:a1] = 0
+    t.stems = {k: v.copy() for k, v in t.stems.items()}
+    for v in t.stems.values():
+        v[:, a0:a1] = 0
+    for preset in ("Extended", "Short Edit"):
+        p = R.replace(R.default_params(t, preset), start_bar=12)
+        r = R.render(t, p, master=False)
+        nxt = next(s for s in r.sections if s.kind == R.FULL)
+        o = int(nxt.out_start * SR)
+        for k in range(4):        # el compás entero, que en el original es silencio
+            seg = r.audio[:, o + int(k * beat * SR) + 400:o + int((k + 1) * beat * SR) - 400]
+            assert _rms_db(seg) > -45, (preset, k, _rms_db(seg))
 
 
 def test_voice_alone_at_entry(song):
@@ -778,3 +907,76 @@ def test_voice_alone_at_entry(song):
     assert all(s.stems != ("vocals",) for s in secs0 if s.kind == R.ACAPELLA)
     r = R.render(t, p, master=False)
     assert np.isfinite(r.audio).all()
+
+
+def test_voice_alone_bar_without_melody_fill(song):
+    """Hype («voz sola»): si la voz empieza tarde en su compás, el relleno de huecos no
+    deja la melodía de la intro sonando hasta que canta (en la voz sola la melodía se
+    va en la línea de compás); lo que sigue es la batería de drums_out, sin hueco."""
+    from scipy.signal import butter, sosfilt
+    t = make_track(song)
+    bt = t.analysis.bar_times
+    beat = t.analysis.grid.beat
+    v0 = bt[t.analysis.first_vocal_bar]
+    a0, a1 = int(v0 * SR), int((v0 + 2 * beat) * SR)
+    t.stems = {k: v.copy() for k, v in t.stems.items()}
+    for k in ("vocals", "other"):
+        t.stems[k][:, a0:a1] = 0
+    t.mix = sum(t.stems.values())
+    p = R.default_params(t, "Hype (con efectos)")
+    assert p.voice_alone == 1 and p.drums_out > 0
+    r = R.render(t, p, master=False)
+    s = next(s for s in r.sections if s.stems == ("vocals",))
+    o, b = int(s.out_start * SR), int(beat * SR)
+    band = lambda x: _rms_db(sosfilt(butter(4, [180, 400], "bandpass", fs=SR, output="sos"), x))
+    intro = band(r.audio[:, o - 2 * b:o - 400])
+    alone = band(r.audio[:, o + 1500:o + 2 * b - 400])
+    assert alone < intro - 20, (intro, alone)                  # la melodía ya no suena
+    assert _rms_db(r.audio[:, o + 400:o + 2 * b - 400]) > -35  # pero no hay hueco (batería)
+
+
+def test_first_kick_keeps_its_attack(song):
+    """El compás 1 empieza en el inicio del ataque del bombo: el fundido del principio es
+    de 0,7 ms y no le quita pegada al primer golpe (con 6 ms perdía unos 3,5 dB en sus
+    primeros 6 ms)."""
+    t = make_track(song)
+    r = R.render(t, R.default_params(t, "Extended"), master=False)
+    s0 = r.sections[0]
+    assert s0.stems == ("drums",)                        # «batería sola»: el golpe tal cual
+    a = int(round(s0.src_start * SR))
+    ref = _rms_db(t.stems["drums"][:, a:a + 256])
+    first = _rms_db(r.audio[:, :256])
+    assert first > ref - 0.5, (first, ref)
+    assert np.abs(r.audio[:, 0]).max() < 1e-3             # y empieza desde 0 (sin clic)
+
+
+def test_far_tempo_warning_uses_comma():
+    """El aviso de BPM fuera de alcance lleva coma decimal, como el resto de la app."""
+    a = _plain_analysis(98.0)
+    w = R.tempo_warnings(a, R.LiveParams(target_bpm=112.64))
+    assert w and w[0].startswith("112,64 BPM queda muy lejos"), w
+    w = R.tempo_warnings(a, R.LiveParams(target_bpm=120.0))
+    assert w[0].startswith("120 BPM"), w
+
+
+def test_melody_loop_intro_does_not_start_silent(song):
+    """Si la voz entra ya en el primer compás y ahí la melodía no suena (el compás 0
+    suele empezar antes que el archivo), la intro «melodía en bucle» sale de 4 compases
+    después: la versión no empieza en silencio."""
+    t = make_track(song)
+    bt = t.analysis.bar_times
+    sb = t.analysis.first_vocal_bar
+    t.stems = {k: v.copy() for k, v in t.stems.items()}
+    t.stems["other"][:, int(bt[sb] * SR):int(bt[sb + 1] * SR)] = 0
+    t.mix = sum(t.stems.values())
+    p = R.replace(R.default_params(t, "Live Mashup (como tus ejemplos)"), intro_drums="none")
+    secs, _ = R.make_sections(t, R.replace(p, start_bar=sb))
+    intro = [s for s in secs if s.kind == R.INTRO]
+    if intro[0].note == "intro original":          # (con intro propia no aplica)
+        p = R.replace(p, intro_bars=sb + 1)
+        secs, _ = R.make_sections(t, p)
+        intro = [s for s in secs if s.kind == R.INTRO]
+    assert intro[0].note == "melodía en bucle" and intro[0].b0 == sb + 4
+    r = R.render(t, p, master=False)
+    beat = int(t.analysis.grid.beat * SR)
+    assert _rms_db(r.audio[:, 400:2 * beat]) > -45

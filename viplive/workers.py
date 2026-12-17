@@ -93,13 +93,20 @@ class TrackCache:
             while len(self.d) > self.n:
                 self.d.popitem(last=False)
 
-    def get(self, it: Item, model: str) -> R.Track:
+    def cached(self, it: Item) -> R.Track | None:
+        """La pista si ya está en memoria (sin leer nada del disco); si no, None."""
         with self.lock:
             if it.path in self.d:
                 t = self.d.pop(it.path)
                 t.analysis = it.analysis
                 self.d[it.path] = t
                 return t
+        return None
+
+    def get(self, it: Item, model: str) -> R.Track:
+        t = self.cached(it)
+        if t is not None:
+            return t
         mix = AU.decode(it.path)
         stems = S.separate(it.path, mix, model)
         t = R.Track(it.path, mix, stems, it.analysis, it.title, it.artist)
@@ -107,9 +114,66 @@ class TrackCache:
         return t
 
 
+def last_result(t: R.Track, p: R.LiveParams) -> R.Result | None:
+    """La última versión montada de esta canción, si es con estos mismos ajustes (y la
+    misma rejilla): volver a una canción o exportarla no la monta otra vez."""
+    last = getattr(t, "_last_result", None)
+    if last is not None and last[0] is t.analysis and last[1] == p:
+        return last[2]
+    return None
+
+
+def render_cached(t: R.Track, p: R.LiveParams) -> R.Result:
+    r = last_result(t, p)
+    if r is None:
+        r = R.render(t, p)
+        # solo la última (cada una ocupa lo que la canción: ~40 MB por minuto)
+        t._last_result = (t.analysis, p, r)
+    return r
+
+
 # --------------------------------------------------------------------------- hilos
 
 MIN_BARS = 16          # menos que esto no da para intro, voz, tema y final
+
+
+def cached_analysis(path: str, model: str, hints) -> A.Analysis | None:
+    """El análisis de una canción ya preparada (pistas y análisis en la caché, rejilla
+    al día), sin leer el audio: lo mismo que daría A.load_or_analyze en ese caso. Si
+    falta algo, None (y se prepara como siempre)."""
+    cdir = S.cache_dir(path, model)
+    f = cdir / "analysis.json"
+    if not (S.has_stems(cdir) and f.exists()):
+        return None
+    try:
+        a = A.Analysis.from_json(f.read_text())
+    except Exception:
+        return None
+    if not a.var_checked or a.grid_rev < A.GRID_REV:
+        return None
+    try:
+        (cdir / "last_used").touch()          # como al leer las pistas: «usada ahora»
+    except OSError:
+        pass
+    return A.apply_file_hints(a, hints)
+
+
+MISSING = "No encuentro el archivo: se ha movido o borrado, o está en un disco desconectado"
+
+
+def failure_text(e: Exception, path: str | None = None) -> str:
+    """El porqué de un fallo al preparar una canción, para enseñarlo en la ventana."""
+    import os
+    import subprocess
+    if path is not None and not os.path.exists(path):
+        return MISSING
+    if isinstance(e, subprocess.CalledProcessError):
+        # ffmpeg no puede leerlo (archivo dañado, a medio descargar o que no es audio)
+        return "No se puede leer el audio: el archivo está dañado o no es de audio"
+    # los avisos propios (ffmpeg, canción corta…) ya vienen explicados
+    if isinstance(e, (ValueError, RuntimeError)) and str(e):
+        return str(e)
+    return f"{type(e).__name__}: {e}"
 
 
 class AnalyzeWorker(QThread):
@@ -141,10 +205,16 @@ class AnalyzeWorker(QThread):
         for p in self.paths:
             try:
                 cb = lambda m, f, p=p: self.progress.emit(p, m, f)
+                tags = AU.read_tags(p)
+                # ya preparada: basta el análisis (el audio y las pistas se leen al
+                # abrirla). Con una lista larga, abrir la sesión ya no lee todo el audio.
+                a = cached_analysis(p, self.model, FH.from_file(p, tags))
+                if a is not None and len(a.bar_times) - 1 >= MIN_BARS:
+                    self.done.emit(p, (a, tags, None, None))
+                    continue
                 self.get_models(p, cb)
                 cb("Leyendo el audio…", 0.0)
                 mix = AU.decode(p)
-                tags = AU.read_tags(p)
                 stems = S.separate(p, mix, self.model,
                                    lambda m, f: cb(m, 0.05 + 0.75 * f))
                 a = A.load_or_analyze(p, mix, stems, self.model, FH.from_file(p, tags),
@@ -155,26 +225,89 @@ class AnalyzeWorker(QThread):
                 self.done.emit(p, (a, tags, mix, stems))
             except Exception as e:
                 traceback.print_exc()
-                # los avisos propios (ffmpeg, canción corta…) ya vienen explicados
-                own = isinstance(e, (ValueError, RuntimeError)) and str(e)
-                self.failed.emit(p, str(e) if own else f"{type(e).__name__}: {e}")
+                self.failed.emit(p, failure_text(e, p))
 
 
-class RenderWorker(QThread):
-    done = Signal(int, object, object)       # generación, resultado, bandas
-    failed = Signal(int, str)
+def envelope(audio: np.ndarray) -> np.ndarray:
+    """Nivel cada 50 ms (para el brillo que sigue a la música)."""
+    hop = int(0.05 * AU.SR)
+    m = audio.mean(0)
+    n = len(m) // hop
+    env = np.sqrt((m[:n * hop].reshape(n, hop) ** 2).mean(1))
+    return env / (np.percentile(env, 98) + 1e-9)
 
-    def __init__(self, gen: int, track: R.Track, params: R.LiveParams):
+
+def write_wav(audio: np.ndarray, path: str) -> None:
+    """El WAV temporal que escucha el reproductor (16 bits)."""
+    import soundfile as sf
+    sf.write(path, audio.T, AU.SR, subtype="PCM_16")
+
+
+def listen(audio: np.ndarray, wav: str | None):
+    """Lo que necesita la interfaz para escuchar y ver un audio: (bandas, envolvente,
+    WAV). Se prepara en el hilo de trabajo para no parar la ventana (~100–250 ms)."""
+    bands = band_peaks(audio)
+    if wav is None:          # sin archivo: solo las bandas (como antes)
+        return bands
+    env = envelope(audio)
+    write_wav(audio, wav)
+    return bands, env, wav
+
+
+class LoadWorker(QThread):
+    """Carga en memoria una canción ya preparada (audio y pistas, ~0,7–1,5 s)."""
+    done = Signal(str, object)               # ruta, Track
+    failed = Signal(str, str)
+
+    def __init__(self, item: Item, cache: TrackCache, model: str):
         super().__init__()
-        self.gen, self.track, self.params = gen, track, params
+        self.item, self.path, self.cache, self.model = item, item.path, cache, model
 
     def run(self):
         try:
-            r = R.render(self.track, self.params)
-            self.done.emit(self.gen, r, band_peaks(r.audio))
+            self.done.emit(self.path, self.cache.get(self.item, self.model))
+        except Exception as e:
+            traceback.print_exc()
+            self.failed.emit(self.path, failure_text(e, self.path))
+        finally:
+            self.item = None
+
+
+class ListenWorker(QThread):
+    """Prepara para escuchar un audio ya hecho (p. ej. el original para el A/B)."""
+    done = Signal(str, object)               # clave, listen() o None si falla
+
+    def __init__(self, key: str, audio: np.ndarray, wav: str):
+        super().__init__()
+        self.key, self.audio, self.wav = key, audio, wav
+
+    def run(self):
+        try:
+            self.done.emit(self.key, listen(self.audio, self.wav))
+        except Exception:
+            traceback.print_exc()
+            self.done.emit(self.key, None)
+        finally:
+            self.audio = None
+
+
+class RenderWorker(QThread):
+    done = Signal(int, object, object)       # generación, resultado, listen()
+    failed = Signal(int, str)
+
+    def __init__(self, gen: int, track: R.Track, params: R.LiveParams, wav: str | None = None):
+        super().__init__()
+        self.gen, self.track, self.params, self.wav = gen, track, params, wav
+
+    def run(self):
+        try:
+            r = render_cached(self.track, self.params)
+            self.done.emit(self.gen, r, listen(r.audio, self.wav))
         except Exception as e:
             traceback.print_exc()
             self.failed.emit(self.gen, str(e) or type(e).__name__)
+        finally:
+            self.track = None          # que el hilo ya acabado no retenga la canción (~500 MB)
 
 
 class MixWorker(QThread):
@@ -184,11 +317,12 @@ class MixWorker(QThread):
     failed = Signal(int, str)
 
     def __init__(self, gen: int, items: list[Item], cache: TrackCache, model: str,
-                 preset: str, lufs, known: dict):
+                 preset: str, lufs, known: dict, wav: str | None = None):
         super().__init__()
         self.gen, self.items, self.cache, self.model = gen, items, cache, model
         self.preset, self.lufs = preset, lufs
         self.known = known                  # ruta -> (análisis, ajustes, Result) ya montados
+        self.wav = wav                      # dónde dejar el WAV de la prueba
 
     def run(self):
         try:
@@ -203,13 +337,17 @@ class MixWorker(QThread):
                 if k and k[0] is it.analysis and k[1] == p:
                     used[it.path] = k
                     continue
-                used[it.path] = (it.analysis, p, R.render(t, p))
+                used[it.path] = (it.analysis, p, render_cached(t, p))
             ra, rb = (used[it.path][2] for it in self.items)
             mp = MP.build(ra.audio, ra.sections, ra.bar_len, rb.audio, rb.sections, rb.bar_len)
-            self.done.emit(self.gen, (mp, used))
+            if self.wav:
+                write_wav(mp.audio, self.wav)
+            self.done.emit(self.gen, (mp, used, envelope(mp.audio), self.wav))
         except Exception as e:
             traceback.print_exc()
             self.failed.emit(self.gen, str(e) or type(e).__name__)
+        finally:
+            self.known = None
 
 
 class MashWorker(QThread):
@@ -217,20 +355,24 @@ class MashWorker(QThread):
     done = Signal(int, object, object)       # generación, resultado, bandas
     failed = Signal(int, str)
 
-    def __init__(self, gen: int, item: Item, cache: TrackCache, model: str):
+    def __init__(self, gen: int, item: Item, cache: TrackCache, model: str,
+                 wav: str | None = None):
         super().__init__()
         self.gen, self.item, self.cache, self.model = gen, item, cache, model
         self.params = item.mash["params"]
+        self.wav = wav
 
     def run(self):
         try:
             ta, tb = self.item.mash_tracks(self.cache, self.model)
             r = MX.render(ta, tb, self.params,
                           names=(X.song_name(ta.title, ta.path), X.song_name(tb.title, tb.path)))
-            self.done.emit(self.gen, r, band_peaks(r.audio))
+            self.done.emit(self.gen, r, listen(r.audio, self.wav))
         except Exception as e:
             traceback.print_exc()
             self.failed.emit(self.gen, str(e) or type(e).__name__)
+        finally:
+            self.item = None
 
 
 class ExportWorker(QThread):
@@ -259,9 +401,13 @@ class ExportWorker(QThread):
                 t = self.cache.get(it, self.model)
                 if params is None:
                     params = resolve_params(it, t, self.preset, self.lufs)
-                out = X.export(t, params, self.opts)
+                out = X.export(t, params, self.opts, last_result(t, params))
                 self.item_done.emit(it.path, str(out))
                 ok += 1
+            except AU.FolderError as e:
+                # la carpeta no vale: las demás fallarían igual, un solo aviso
+                self.failed.emit(it.path, str(e))
+                break
             except Exception as e:
                 traceback.print_exc()
                 self.failed.emit(it.path, str(e))

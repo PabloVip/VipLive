@@ -6,6 +6,9 @@ python-stretch ya compensa su latencia.
 """
 from __future__ import annotations
 
+import os
+import threading
+
 import numpy as np
 
 from .audio import SR
@@ -20,15 +23,60 @@ def available() -> bool:
     return _ps is not None
 
 
+# python-stretch no suelta el GIL mientras procesa: estirar una canción entera (1,5–5 s)
+# dejaba la ventana congelada aunque se hiciera en un hilo. A partir de unos segundos
+# de audio se hace en un proceso aparte (mismo resultado, bit a bit; pasar el audio
+# cuesta ~30 ms). Si el proceso no arranca, se hace aquí como antes.
+PROCESS_MIN = 10 * SR          # muestras: menos no merece el viaje
+_pool = None
+_pool_ok = os.environ.get("VIPLIVE_STRETCH_INPROC") != "1"
+_pool_lock = threading.Lock()
+
+
+def _get_pool():
+    global _pool
+    with _pool_lock:
+        if _pool is None:
+            import atexit
+            import multiprocessing as mp
+            from concurrent.futures import ProcessPoolExecutor
+            _pool = ProcessPoolExecutor(2, mp_context=mp.get_context("spawn"))
+            atexit.register(_close_pool)
+        return _pool
+
+
+def _close_pool():
+    """Al salir: cerrar los procesos antes de que Python desmonte sus módulos."""
+    global _pool
+    with _pool_lock:
+        if _pool is not None:
+            _pool.shutdown(wait=True, cancel_futures=True)
+            _pool = None
+
+
 def stretch(x: np.ndarray, rate: float = 1.0, semitones: float = 0.0,
             sr: int = SR) -> np.ndarray:
     """x: (canales, muestras) float32. Devuelve (canales, round(n / rate))."""
+    global _pool, _pool_ok
     x = np.ascontiguousarray(x, dtype=np.float32)
-    n_out = int(round(x.shape[1] / rate))
     if abs(rate - 1) < 1e-6 and abs(semitones) < 1e-6:
         return x.copy()
     if _ps is None:
         raise RuntimeError("Falta python-stretch para cambiar el tempo o el tono.")
+    if _pool_ok and x.shape[1] >= PROCESS_MIN:
+        try:
+            return _get_pool().submit(_stretch, x, rate, semitones, sr).result()
+        except Exception:                       # sin procesos (o se cayó): aquí mismo
+            _pool_ok = False
+            with _pool_lock:
+                if _pool is not None:
+                    _pool.shutdown(wait=False, cancel_futures=True)
+                    _pool = None
+    return _stretch(x, rate, semitones, sr)
+
+
+def _stretch(x: np.ndarray, rate: float, semitones: float, sr: int) -> np.ndarray:
+    n_out = int(round(x.shape[1] / rate))
     s = _ps.Signalsmith.Stretch()
     s.preset(x.shape[0], float(sr))
     s.setTimeFactor(float(rate))
