@@ -497,7 +497,9 @@ def _tail_end(tb: R.Track, take: int, t_before: float, rate: float, p: MashParam
     b = tb.analysis
     bt = b.bar_times
     nbb = len(bt) - 1
-    outro = int(p.outro_bars) * b.grid.bar / rate
+    # (con el final de serie, no el que haya: si no, al arrastrar el borde del final
+    # cabría otro estribillo de B, o uno menos, y todo saltaría)
+    outro = OUTRO_BARS * b.grid.bar / rate
 
     def total(e: int) -> float:
         return t_before + (bt[e] - bt[take]) / rate + outro

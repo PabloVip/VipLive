@@ -603,3 +603,25 @@ def test_seq_master_like_over(voice, monkeypatch):
     tb = base(94)
     MX.render(voice, tb, MX.MashParams(structure="seq", clean_vocals=False, lufs=-8.0))
     assert calls == [-8.0]
+
+
+def test_trimmed_b_final_edge_lands(voice):
+    """Con B acortada (pasaba de max_len), arrastrar el final instrumental no cambia
+    dónde acaba B: el borde queda donde se suelta (antes, con un final más corto cabía
+    otro estribillo de B y el borde saltaba hacia el otro lado)."""
+    tb = base(94, bars=160)
+    for structure in ("seq", "over"):
+        p = MX.MashParams(structure=structure, clean_vocals=False)
+        r = seq_version(voice, tb, p) if structure == "seq" else None
+        if r is None:
+            pl = MX.plan(voice, tb, p)
+            r = SimpleNamespace(sections=pl.sections, plan=pl, scale=1.0, labels={},
+                                bar_times=[float(x) for x in R.output_bars(
+                                    tb.analysis.bar_times, pl.sections, end=True)])
+        assert r.plan.trimmed
+        e = PD.find(PD.edges(r, p, tb.analysis, voice.analysis), "final_end")
+        b_end = next(s for s in r.sections if s.kind == MX.MASH_B).b1
+        for d in (-4, -7, 8):
+            q = replace(p, **e.apply(d))
+            pl2 = MX.plan(voice, tb, q)
+            assert next(s for s in pl2.sections if s.kind == MX.MASH_B).b1 == b_end, (structure, d)
