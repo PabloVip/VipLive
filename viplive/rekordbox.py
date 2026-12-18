@@ -306,13 +306,13 @@ def assign_pads(cues: list[tuple[str, str, float]], start: float, bpm: float
 # carpeta «VipLive», y una por día de exportación como su carpeta Fechas/DD-MM-AAAA.
 FOLDER = "VipLive"
 DATES_FOLDER = "Fechas"
-LISTS = ("LIVE", "HYPE INTRO", "EXTENDED", "CORTA", "OPEN SHOW", "MASHUP", "ACAPELLA",
-         "INSTRUMENTAL", "STEMS")
+LISTS = ("LIVE", "HYPE INTRO", "EXTENDED", "CORTA", "OPEN SHOW", "MASHUP", "TRANSITION",
+         "ACAPELLA", "INSTRUMENTAL", "STEMS")
 # para pistas de XML antiguos (una sola lista plana): la lista sale del nombre
 _LIST_BY_SUFFIX = (("(Live Mashup)", "LIVE"), ("(Hype Intro)", "HYPE INTRO"),
                    ("(Extended)", "EXTENDED"),
                    ("(Short Edit)", "CORTA"), ("(Open Show)", "OPEN SHOW"),
-                   ("(Mashup)", "MASHUP"),
+                   ("(Mashup)", "MASHUP"), ("(Transition)", "TRANSITION"),
                    ("(Acapella)", "ACAPELLA"), ("(Instrumental)", "INSTRUMENTAL"),
                    ("(Vocals)", "STEMS"), ("(Drums)", "STEMS"), ("(Bass)", "STEMS"),
                    ("(Melody)", "STEMS"))
@@ -320,10 +320,13 @@ _LIST_BY_SUFFIX = (("(Live Mashup)", "LIVE"), ("(Hype Intro)", "HYPE INTRO"),
 
 def list_for(name: str | None) -> str:
     """La lista de una pista por el sufijo de su título («… (Extended)» → EXTENDED; un
-    mashup que cambia de tempo, «… (Mashup 97-126)», → MASHUP)."""
+    mashup que cambia de tempo, «… (Mashup 97-126)» o «(Mashup 88-104-126)», → MASHUP;
+    «… (Transition 97-126)» → TRANSITION)."""
     n = (name or "").rstrip()
-    if re.search(r"\(Mashup \d+-\d+\)$", n):
+    if re.search(r"\(Mashup \d+(?:-\d+)+\)$", n):
         return "MASHUP"
+    if re.search(r"\(Transition \d+(?:-\d+)*\)$", n):
+        return "TRANSITION"
     return next((lst for sfx, lst in _LIST_BY_SUFFIX if n.endswith(sfx)), "LIVE")
 
 

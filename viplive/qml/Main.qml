@@ -150,20 +150,28 @@ ApplicationWindow {
             property bool canMash: false
             property bool canSplit: false
             property bool isMash: false
+            property bool canThird: false
             property Item at: null
             property real px: 0
             property real py: 0
             width: 270
-            actions: (canMash ? [{key: "mashup", label: "Mashup con…"}] : [])
+            actions: (canMash ? [{key: "mashup", label: "Mashup con…"}, {key: "transition", label: "Transición a…"}] : [])
+                     .concat(canThird ? [{key: "third", label: "Añadir una tercera canción…"}] : [])
                      .concat(hasNext ? [{key: "mix", label: "Escuchar la mezcla con la siguiente"}] : [])
                      .concat(canSplit ? [{key: "stems", label: "Separar en stems"}] : [])
                      .concat(hasOut ? [{key: "out", label: isMash ? "Mostrar el mashup exportado" : "Mostrar la versión exportada"}] : [])
                      .concat([{key: "finder", label: isMash ? "Mostrar la canción de la voz en el Finder" : "Mostrar el original en el Finder"},
                               {key: "remove", label: "Quitar de la lista", danger: true}])
             onChosen: (k) => {
-                if (k === "mashup") {
+                if (k === "mashup" || k === "transition") {
                     mashMenu.voice = row
+                    mashMenu.mode = k
                     mashMenu.actions = vl.mashCandidates(row).map(c => ({key: String(c.row), label: c.title}))
+                    mashMenu.showAt(at, px, py)
+                } else if (k === "third") {
+                    mashMenu.voice = row
+                    mashMenu.mode = "third"
+                    mashMenu.actions = vl.thirdCandidates(row).map(c => ({key: String(c.row), label: c.title}))
                     mashMenu.showAt(at, px, py)
                 } else if (k === "mix") vl.mixWithNext(row)
                 else if (k === "stems") vl.separateAt(row)
@@ -172,14 +180,19 @@ ApplicationWindow {
                 else vl.removeAt(row)
             }
         }
-        // «Mashup con…»: la voz de la canción elegida sobre la base de otra de la lista
+        // «Mashup con…»: la voz de la canción elegida sobre la base de otra de la lista;
+        // «Transición a…»: pasar de esta a otra (cambio de tempo); y la tercera canción
         GlassMenu {
             id: mashMenu
             objectName: "mashMenu"
             property int voice: -1
+            property string mode: "mashup"
             width: 290
-            title: "Su voz sobre la base de…"
-            onChosen: (k) => vl.makeMashup(voice, parseInt(k))
+            title: mode === "transition" ? "Pasar de esta a… (cambio de tempo)"
+                 : mode === "third" ? "Después de B, entra…" : "Su voz sobre la base de…"
+            onChosen: (k) => mode === "transition" ? vl.makeTransition(voice, parseInt(k))
+                           : mode === "third" ? vl.addThirdSong(voice, parseInt(k))
+                           : vl.makeMashup(voice, parseInt(k))
         }
 
         // carpeta vigilada: lo nuevo que llegue se prepara y se exporta solo
@@ -351,6 +364,7 @@ ApplicationWindow {
                             rowMenu.hasNext = row.mix > 0
                             rowMenu.isMash = row.mashup
                             rowMenu.canMash = !row.mashup && vl.mashCandidates(row.index).length > 0
+                            rowMenu.canThird = row.mashup && vl.thirdCandidates(row.index).length > 0
                             rowMenu.canSplit = !row.mashup && (row.status === "lista" || row.status === "exportada")
                             rowMenu.at = row; rowMenu.px = ev.x; rowMenu.py = ev.y
                             rowMenu.showAt(row, ev.x, ev.y)
@@ -533,7 +547,7 @@ ApplicationWindow {
                     onClicked: tkPop.opened ? tkPop.close() : tkPop.open()
                 }
                 Chip {
-                    text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: ", "openshow": "Open Show: ", "mashup": "Mashup: " }[win.cur.kind] || "Live: ") + wave.fmt(vl.versionDuration) : (win.cur.duration || "")
+                    text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: ", "openshow": "Open Show: ", "mashup": (win.cur.mash && win.cur.mash.mode === "transition" ? "Transición: " : "Mashup: ") }[win.cur.kind] || "Live: ") + wave.fmt(vl.versionDuration) : (win.cur.duration || "")
                     highlight: vl.trimmed          // con Inicio o Fin: lo que dura recortada
                     tip: vl.trimmed ? "Recortada (entera dura " + wave.fmt(vl.duration) + ")" : ""
                 }
@@ -613,6 +627,8 @@ ApplicationWindow {
         readonly property bool mash: win.cur.kind === "mashup"
         readonly property var m: win.cur.mash || ({})
         readonly property bool seq: m.structure === "seq"
+        readonly property bool trans: m.mode === "transition"
+        readonly property bool three: (m.count || 2) > 2
         readonly property var kinds: ["live", "extended", "short", "openshow"]
         readonly property var livePresets: vl.presets.filter(p => p.kind === "live")
         // tarjetas compactas (solo icono y nombre) si no caben bien con la descripción
@@ -682,35 +698,58 @@ ApplicationWindow {
             visible: styles.mash
             spacing: 8
             // con nombres largos y la ventana estrecha, las dos se acortan a la vez
-            readonly property real pillMax: Math.max(140, Math.min(300, (styles.width - 70 - mashInfoRow.implicitWidth) / 2))
-            SongPill { label: styles.seq ? "A" : "Voz"; name: styles.m.voice || ""; cover: styles.m.coverA || ""; maxWidth: mashHead.pillMax }
+            readonly property real pillMax: Math.max(styles.three ? 110 : 140, Math.min(300, (styles.width - 110 - mashInfoRow.implicitWidth) / (styles.three ? 3 : 2)))
+            SongPill { label: styles.seq || styles.trans ? "A" : "Voz"; name: styles.m.voice || ""; cover: styles.m.coverA || ""; maxWidth: mashHead.pillMax }
             GlassButton {
+                visible: !styles.three
                 icon: "swap"; size: 32; iconSize: 15
                 anchors.verticalCenter: parent.verticalCenter
-                tip: styles.seq ? "Cambiar el orden: B primero" : "Cambiar: la voz pasa a ser la base"
+                tip: styles.seq || styles.trans ? "Cambiar el orden: B primero" : "Cambiar: la voz pasa a ser la base"
                 enabled: !vl.busy
                 onClicked: vl.swapMashup()
             }
-            SongPill { label: styles.seq ? "B" : "Base"; name: styles.m.base || ""; cover: styles.m.coverB || ""; maxWidth: mashHead.pillMax }
+            Text { visible: styles.three; text: "→"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+            SongPill { label: styles.seq || styles.trans ? "B" : "Base"; name: styles.m.base || ""; cover: styles.m.coverB || ""; maxWidth: mashHead.pillMax }
+            Text { visible: styles.three; text: "→"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+            SongPill { visible: styles.three; label: "C"; name: styles.m.third || ""; cover: styles.m.coverC || ""; maxWidth: mashHead.pillMax }
+            GlassButton {
+                objectName: "thirdButton"
+                visible: !styles.trans
+                icon: styles.three ? "close" : "plus"; size: 32; iconSize: 14
+                anchors.verticalCenter: parent.verticalCenter
+                tip: styles.three ? "Quitar la tercera canción" : "Añadir una tercera canción"
+                enabled: !vl.busy
+                onClicked: {
+                    if (styles.three) { vl.removeThirdSong(); return }
+                    mashMenu.voice = vl.currentIndex
+                    mashMenu.mode = "third"
+                    mashMenu.actions = vl.thirdCandidates(vl.currentIndex).map(c => ({key: String(c.row), label: c.title}))
+                    if (mashMenu.actions.length === 0) win.toast("Añade otra canción a la lista para hacer un mashup de tres")
+                    else mashMenu.showAt(this, 0, height + 6)
+                }
+            }
             Item { width: 4; height: 1 }
             Row {
                 id: mashInfoRow
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 6
                 Icon {
-                    visible: !!styles.m.tempoFar || !!styles.m.keyClash
+                    visible: (!!styles.m.tempoFar || !!styles.m.keyClash) && !styles.three && !styles.trans
                     name: "warn"; size: 13; color: "#ffb340"
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
                     id: mashInfo
-                    text: (styles.m.tempo || "") + "  ·  " + (styles.m.keyText || "")
+                    text: (styles.m.tempo || "") + (styles.m.keyText ? "  ·  " + styles.m.keyText : "")
                     color: (styles.m.tempoFar || styles.m.keyClash) ? "#ffd08a" : Qt.rgba(1, 1, 1, 0.62)
                     font.pixelSize: 12
                     anchors.verticalCenter: parent.verticalCenter
                     HoverHandler { id: mashInfoHover }
                     ToolTipLite {
-                        text: "Voz " + (styles.m.bpmA || "") + " BPM " + (styles.m.keyA || "") + "  →  base " + (styles.m.bpmB || "") + " BPM " + (styles.m.keyB || "")
+                        text: styles.three || styles.trans
+                              ? "A " + (styles.m.bpmA || "") + " BPM " + (styles.m.keyA || "") + "  →  B " + (styles.m.bpmB || "") + " BPM " + (styles.m.keyB || "")
+                                + (styles.three ? "  →  C " + (styles.m.bpmC || "") + " BPM " + (styles.m.keyC || "") : "")
+                              : "Voz " + (styles.m.bpmA || "") + " BPM " + (styles.m.keyA || "") + "  →  base " + (styles.m.bpmB || "") + " BPM " + (styles.m.keyB || "")
                         show: mashInfoHover.hovered
                     }
                 }
@@ -723,6 +762,30 @@ ApplicationWindow {
             width: parent.width
             spacing: 18
             Labeled {
+                visible: !styles.three
+                text: "Tipo"
+                Segmented {
+                    objectName: "mashKind"
+                    model: ["Mashup", "Transición"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: styles.trans ? 1 : 0
+                    accessibleName: "Mashup o transición"
+                    onActivated: (i) => vl.setMashKind(i === 1 ? "transition" : "mashup")
+                    HoverHandler { id: kindHover }
+                    ToolTipLite {
+                        text: "Mashup: las dos canciones mezcladas.\nTransición: una edición corta para cambiar de tempo en la sesión (A, el cambio y B)"
+                        show: kindHover.hovered
+                    }
+                }
+            }
+            Text {
+                visible: styles.trans
+                height: 30; verticalAlignment: Text.AlignVCenter
+                text: "A tal cual desde su estribillo, el cambio y B a su tempo. Arrastra los bordes en la vista de pistas para alargar A o B"
+                color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
+            }
+            Labeled {
+                visible: !styles.three && !styles.trans
                 text: "Cómo"
                 Segmented {
                     model: ["Voz de A sobre B", "Primero A, luego B"]
@@ -739,7 +802,7 @@ ApplicationWindow {
                 }
             }
             Labeled {
-                visible: !styles.seq
+                visible: !styles.seq && !styles.trans
                 text: "Después"
                 Segmented {
                     model: ["Entra la base con su voz", "Solo esta voz"]
@@ -749,6 +812,7 @@ ApplicationWindow {
                 }
             }
             Labeled {
+                visible: !styles.trans
                 text: "La voz desde"
                 Segmented {
                     model: ["Que empieza a cantar", "El estribillo"]
@@ -758,22 +822,22 @@ ApplicationWindow {
                 }
             }
             Labeled {
-                visible: styles.seq && styles.m.seqMode === "same"
+                visible: styles.seq && !styles.trans && (styles.three ? (styles.m.seqModes || []).indexOf("same") >= 0 : styles.m.seqMode === "same")
                 text: "Puente"
                 Segmented {
-                    readonly property var bars: [0, 4, 8, 16]
-                    model: ["Corte", "4", "8", "16"]
+                    readonly property var bars: styles.three ? [0, 4, 6, 8] : [0, 4, 8, 16]
+                    model: styles.three ? ["Corte", "4", "6", "8"] : ["Corte", "4", "8", "16"]
                     itemHeight: 30; fontSize: 12
                     currentIndex: Math.max(0, bars.indexOf(styles.m.bridgeBars))
                     accessibleName: "Compases de la voz de A sobre la base de B"
-                    onActivated: (i) => vl.setMashParam("bridge_bars", bars[i])
+                    onActivated: (i) => { vl.setMashParam("bridge_bars", bars[i]); if (styles.three) vl.setMashParam("bridge2_bars", -1) }
                     HoverHandler { id: bridgeHover }
                     ToolTipLite { text: "Compases con la voz de A sobre la base de B antes de que entre B (Corte: cambio seco en la frase)"; show: bridgeHover.hovered }
                 }
             }
             Labeled {
-                visible: styles.m.ending !== "a"
-                text: "Sin graves antes de B"
+                visible: styles.m.ending !== "a" && !styles.trans
+                text: styles.three ? "Sin graves antes de entrar" : "Sin graves antes de B"
                 Segmented {
                     readonly property var bars: [0, 1, 2, 4]
                     model: ["No", "1", "2", "4"]
@@ -786,7 +850,7 @@ ApplicationWindow {
                 }
             }
             Labeled {
-                visible: !styles.seq || styles.m.seqMode === "same"
+                visible: (!styles.seq || styles.m.seqMode === "same") && !styles.three && !styles.trans
                 text: "Tempo"
                 Segmented {
                     model: ["El de la base", "El de la voz"]
@@ -798,6 +862,7 @@ ApplicationWindow {
                 }
             }
             Labeled {
+                visible: !styles.three && !styles.trans
                 text: "Tono de la voz"
                 Stepper {
                     value: styles.m.shift || 0; from: -6; to: 6; suffix: "st"
