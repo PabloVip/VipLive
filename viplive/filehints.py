@@ -202,9 +202,116 @@ def clean_name(stem: str) -> str:
         s = re.sub(rf"^(\s*{_TAG})+\s*", "", s, flags=re.I)
         s = re.sub(rf"(\s*{_TAG})+\s*$", "", s, flags=re.I)
         # lo que queda suelto: «( )», espacios antes de «)», guiones colgando
-        s = re.sub(r"[\[(]\s*[\])]", "", s)
+        s = re.sub(r"[\[(][\s\-–—/]*[\])]", "", s)
         s = re.sub(r"\(\s+", "(", s)
         s = re.sub(r"\s+\)", ")", s)
         s = re.sub(r"\s+-(?:\s+-)+\s+", " - ", s)
         s = re.sub(r"\s{2,}", " ", s).strip(" -–")
     return s or "cancion"
+
+
+# --------------------------------------------------------------------------- títulos de los mashups
+# El nombre de cada canción dentro de un mashup («A x B (Mashup)», «A x B (Transition)»)
+# sale de su título; en una biblioteca de DJ el título de la etiqueta trae a menudo lo de
+# la pool: la versión y quién la hizo («Azote (Dj Santi Garcia Extended)», «Plakito
+# (Try It Mashup)»: 4.239 de los 5.629 títulos del rekordbox del DJ llevan algo así) o
+# una cadena entera de la pool en vez del título («Rauw Aejandro Ft Dj Playero - DJ
+# JUNIOR POICON - Reggaeton - Intro Outro - 111 Bpmbpm» en «De Carolina»). Los mashups de
+# las pools nombran las canciones sin todo eso («Krippy Kush x Cuando No Era Cantante (Arba
+# Mashup)»). Lo que es del título se queda: «(Remix)», «(feat. X)», «(Original Mix)»…
+_VERSION_WORDS = (
+    r"extended|extendida|intro|outro|mashup|mash\s*up|hype|live|acapella|acap|a\s*capella|"
+    r"break|transition|transici[oó]n|edit|short\s*edit|open\s*show|openshow|quick\s*hit|"
+    r"vip|v!p|priv|private|refresh|redrum|clean|dirty|bootleg|tool|dj\s*tool|rework|"
+    r"re-?edit|cut|cut\s*mix|starter|out")
+_KEEP_WORDS = re.compile(r"\b(?:remix|rmx|feat\.?|ft\.?|featuring|with|con|original|radio|"
+                         r"version|versi[oó]n|acoustic|ac[uú]stic[oa]|en\s+vivo|unplugged|"
+                         r"remaster(?:ed)?|prod\.?)\b", re.I)
+_VERSION_GROUP = re.compile(r"\s*[\[(]([^\[\]()]*\b(?:" + _VERSION_WORDS + r")\b[^\[\]()]*)[\])]",
+                            re.I)
+_VERSION_ONLY = re.compile(r"^(?:(?:" + _VERSION_WORDS + r"|latino?|latin|private|\+|&|y|and)\s*)+$",
+                           re.I)
+# un segmento « - … - » que es un BPM («111 Bpmbpm», «94bpm», «111 To 104bpm», «128»)
+_BPM_SEG = re.compile(r"^\d{2,3}(?:\s*(?:to|a|-|/)\s*\d{2,3})?\s*(?:bpm)*$", re.I)
+_GENRE_SEG = re.compile(r"^(?:" + "|".join(_GENRE_WORDS) + r")$", re.I)
+_DJ_SEG = re.compile(r"^(?:dj|deejay)\s+\S", re.I)
+
+
+def strip_versions(s: str) -> str:
+    """Quita los paréntesis de versión de DJ («(Dj Santi Garcia Extended)», «(Try It
+    Mashup)», «( Danny Sapy Live )», «(Intro Outro)», «(Extended Latino)») y deja los del
+    título («(Remix)», «(feat. X)», «(Original Mix)», «(Live)» a secas)."""
+    def repl(m: re.Match) -> str:
+        inner = m.group(1).strip()
+        if _KEEP_WORDS.search(inner) or re.fullmatch(r"live|en vivo", inner, re.I):
+            return m.group(0)
+        return ""
+    prev = None
+    while s != prev:
+        prev = s
+        s = _VERSION_GROUP.sub(repl, s)
+    return re.sub(r"\s{2,}", " ", s).strip(" -–")
+
+
+def _junk_segment(seg: str) -> bool:
+    """¿Un trozo « - … - » del nombre es cosa de la pool? (el género, la versión, el DJ
+    que la hizo o el BPM)."""
+    seg = seg.strip()
+    return bool(_BPM_SEG.match(seg) or _GENRE_SEG.match(seg) or _VERSION_ONLY.match(seg)
+                or _DJ_SEG.match(seg))
+
+
+def _words(s: str) -> set[str]:
+    return {w for w in re.findall(r"[\w']+", s.lower()) if not w.isdigit()}
+
+
+def _same_artist(seg: str, artist: str) -> bool:
+    """¿El trozo es el artista? (sus palabras, todas en el artista o al revés)."""
+    a, b = _words(seg), _words(artist)
+    return bool(a and b) and (a <= b or b <= a)
+
+
+def title_segments(s: str) -> tuple[list[str], bool]:
+    """El nombre limpio (clean_name y sin versiones de DJ) en sus trozos « - »,
+    sin los de la pool; y si había alguno de la pool."""
+    s = clean_name(s)
+    # el BPM suelto tras los paréntesis de la versión: «(… Hype Intro) (Extended Latino) 130 130»
+    m = re.search(r"(?<=[\])])((?:\s*-?\s*\d{2,3}){1,2})\s*$", s)
+    if m and all(NAME_BPM[0] <= int(n) <= NAME_BPM[1] for n in re.findall(r"\d+", m.group(1))):
+        s = s[:m.start()]
+    s = strip_versions(s)
+    parts = [x.strip() for x in re.split(r"\s+[-–—]\s+", s) if x.strip()]
+    keep = [x for x in parts if not _junk_segment(x)]
+    if not keep and parts:
+        keep = parts[:1]
+    return keep, len(keep) < len(parts)
+
+
+def song_part(title: str | None, path: str, artist: str | None = "") -> str:
+    """El nombre de una canción dentro de un mashup o una transición: el título de la
+    etiqueta (o, sin título, el del archivo sin «Artista - » delante) sin lo que añaden
+    las pools (ver arriba). Si el título de la etiqueta es una cadena de la pool (con
+    trozos de género, versión, DJ o BPM) y lo que queda es el artista, se usa el del
+    nombre del archivo."""
+    artist = artist or ""
+    fsegs, _ = title_segments(Path(path).stem)
+    fart = fsegs[0] if len(fsegs) >= 2 else ""
+
+    def from_file() -> str:
+        segs = [x for x in fsegs if not (artist and _same_artist(x, artist))] or fsegs
+        if len(segs) >= 2 and len(segs) == len(fsegs):
+            segs = segs[1:]                     # «Artista - Título»
+        return " - ".join(segs) if segs else "cancion"
+
+    if not title or not title.strip():
+        return from_file()
+    segs, junky = title_segments(title)
+    if len(segs) >= 2 or junky:
+        mine = [x for x in segs if not ((artist and _same_artist(x, artist))
+                                        or (junky and fart and _same_artist(x, fart)))]
+        if not mine:
+            return from_file()                  # en la etiqueta solo quedaba el artista
+        if junky and len(mine) >= 2:
+            mine = mine[1:]                     # cadena de la pool: «Artista - Título - …»
+        segs = mine
+    return " - ".join(segs) or from_file()

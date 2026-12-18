@@ -23,7 +23,7 @@ una cuenta de Apple, la primera vez hay que abrirla con clic derecho → Abrir.
 2. **Elige un estilo**: Hype (por defecto), Clásico (como los live de las pools), Hype
    Intro, Estribillo, Solo final o Solo entrada. El Clásico y la Hype Intro tienen
    **variantes** junto al selector de tipo (o con la tecla **D**): Clásico **Corto ·
-   Normal · Largo** y Hype Intro **Normal · Intro de 4 · Final a capela**.
+   Normal · Largo** y Hype Intro **Normal · Intro de 4 · Final a capela · Extendida**.
 3. **Escucha**: pulsa una parte o la onda para ir a ella.
 4. **Exporta**: elige carpeta y formato abajo y pulsa **Exportar** (o **Exportar todas**).
    La canción que se está guardando lleva una ruedita en la lista («Exportando…») y la
@@ -84,7 +84,27 @@ arrastrando su borde. Variantes (junto al selector de tipo o tecla D): **Intro d
 últimos compases cantados a capela, el ritmo para en el «1» con eco y la voz se apaga con
 eco; se exporta « (Hype Intro + Acapella Out)», como los 6 del USB que acaban así, y va a
 `HYPE INTRO`). En Ajustes solo salen las filas que valen para la Hype Intro: la intro de
-ritmo, «Ritmo de la intro debajo de la voz» y «Final: El de la canción / A capela».
+ritmo, «Ritmo de la intro debajo de la voz», «Final: El de la canción / A capela» y
+«Repetir el estribillo».
+
+**Hype Intro extendida** (4.ª variante, o «Repetir el estribillo» en Ajustes): la Hype
+Intro, pero **el 1.er estribillo suena dos veces seguidas**. Así alargan el tema las Hype
+Intro de las pools que lo hacen: de las 8 de una canción alineadas con su original, 4
+repiten un tramo y 3 de ellas el primer estribillo, justo después de sonar (Uh Ma Bb de
+Myke, los compases 4–17; Rompe de E. Rodriguez, 7–19; Sexy Movimiento de Try It, 17–25:
+8–13 compases); las 21 «Hype Intro … Extended» del USB duran 244 s de mediana frente a
+214 s de las demás. El tramo empieza en el «1» del estribillo y dura lo que él en frases de
+4 (de 8 a 16 compases); si se canta el estribillo nada más empezar, ese no cuenta (es la
+presentación). Se salta atrás en una línea de compás, con el mismo fundido de 6 ms que el
+salto de la corta (y su anacrusa); si una palabra cruza la línea del salto y un compás
+antes o después no corta ninguna, se salta ahí. Después, la canción sigue desde donde lo
+dejó hasta su propio final. En la vista de pistas sale como «Otra vez» en la fila del
+tema: su borde derecho lo alarga o lo acorta (ripple: lo de después solo se desplaza; a 0
+compases no se repite nada y el borde se queda donde estaba el salto) y el izquierdo
+cambia dónde se vuelve atrás (dura lo mismo). Se exporta « (Hype Intro)» a `HYPE INTRO`,
+como las de las pools que repiten estribillos (4 de 4 medidas se llaman así; «(Hype
+Intro) (Extended Latino)», 18 archivos, es la serie de una pool que va en 128 archivos de
+todos los tipos, y «(Hype Intro Extended)» solo lo escriben 2 de 216).
 
 **Extended** (estilo aparte): como los extended de las pools (16 pares edit/original del
 USB del DJ, alineados compás a compás): 8 compases de intro nueva y **la canción entera
@@ -226,7 +246,13 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 
 - **Mashup de dos canciones** (clic derecho en una canción → «Mashup con…» → la otra). Sale
   en la lista como «A x B (Mashup)» y se escucha, se ve y se exporta como cualquier
-  versión. Debajo del título: cambiar el orden (⇄) y **Cómo**, con dos formas (las dos que
+  versión. Cada canción va con su título sin lo que le añaden las pools (la versión y
+  quién la hizo, «(Dj Santi Garcia Extended)», «(Try It Mashup)»; el género, el DJ o el
+  BPM en trozos « - … - »; el artista delante): «Azote (Dj Santi Garcia Extended)» es
+  «Azote» y una etiqueta que es una cadena de la pool («Rauw Aejandro Ft Dj Playero - DJ
+  JUNIOR POICON - Reggaeton - Intro Outro - 111 Bpmbpm») se cambia por el título del
+  nombre del archivo («De Carolina»). «(Remix)», «(feat. …)» u «(Original Mix)» se quedan.
+  Igual en las transiciones y los de tres canciones (nombre, etiquetas, lista y XML). Debajo del título: cambiar el orden (⇄) y **Cómo**, con dos formas (las dos que
   más se repiten en ~2 400 mashups del USB del DJ; 31 medidos contra sus originales, 14 de
   ellos suyos):
   - **Voz de A sobre B**: 8 compases de la base de B, la voz de A encima (de 16 a 32
@@ -380,6 +406,15 @@ salen arriba, sin tapar los controles.
   volumen elegido) y el mismo limitador (el de la mezcla), y si aun así alguna pasa de
   −1 dB se bajan las cuatro por igual; así juntas suenan como la canción. Si ya existen,
   las cuatro nuevas llevan el mismo « (1)».
+- **A capela e instrumental** («También el a capela y el instrumental»): la canción entera
+  con el mismo criterio de volumen que los stems y la versión elegida, no igualados cada
+  uno por su lado. En un live, una sola ganancia, la que pone la canción entera (a capela +
+  instrumental) a los LUFS de Ajustes, y el mismo limitador; en un Extended o una Corta, el
+  volumen del original. Así suman la canción al volumen de la versión (en dos canciones
+  reales, a 0,1–0,4 dB del live) y el a capela queda al nivel de la voz en el tema: antes,
+  igualado solo a −9 LUFS, salía 4–5 dB más fuerte que la voz al ponerlo encima. Si uno
+  pasa del techo por su cuenta (la voz y la base se tapan en parte los picos en la suma),
+  su limitador solo toca esos picos.
 
 ## Cómo funciona
 

@@ -26,7 +26,7 @@ BASE_UNDER = "base_under"                    # (la base bajo las voces: solo en 
 LIVE_LANES = [
     ("intro", "Intro", (R.INTRO, R.BEAT_INTRO)),
     ("voz", "Voz", (R.ACAPELLA,)),
-    ("tema", "Tema", (R.FULL, R.LAST_HOOK)),
+    ("tema", "Tema", (R.FULL, R.LAST_HOOK, R.REPEAT)),
     ("final", "Final", (R.OUTRO, R.BEAT_OUTRO, R.TAIL)),
 ]
 MASH_LANES = [
@@ -68,7 +68,8 @@ ALL_STEMS = tuple(k for k, _, _ in STEM_LANES)
 
 _SHORT = {R.BEAT_INTRO: "Intro", R.INTRO: "Intro", R.ACAPELLA: "Voz",
           R.FULL: "Tema",
-          R.OUTRO: "Final", R.BEAT_OUTRO: "Final", R.TAIL: "Cola", R.LAST_HOOK: "Estribillo"}
+          R.OUTRO: "Final", R.BEAT_OUTRO: "Final", R.TAIL: "Cola", R.LAST_HOOK: "Estribillo",
+          R.REPEAT: "Otra vez"}
 EPS = 1e-3
 
 

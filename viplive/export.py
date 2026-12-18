@@ -10,8 +10,8 @@ from . import rekordbox
 from .arrange import (LiveParams, Result, Track, key_shift, render, tempo_rate, version_bpm,
                       version_key)
 from .audio import (SR, ExportError, encode, ensure_dir, fit_name, lufs, measure_lag,
-                    normalize_lufs, os_error_message, true_peak, true_peak_gain,
-                    true_peak_limit, unique_path)
+                    os_error_message, true_peak, true_peak_gain, true_peak_limit,
+                    unique_path)
 
 # Sufijos según el USB del DJ (5.629 nombres; ver el README):
 # - «Live Mashup» para todo live con intro y final a capela: es el término de 160 de sus
@@ -169,22 +169,27 @@ def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = No
 
 
 def extras_audio(t: Track, p: LiveParams) -> dict[str, "np.ndarray"]:
-    """La canción entera solo con la voz (limpia) y sin la voz, con el mismo volumen
-    final, tempo y tono que la versión live."""
-    import numpy as np
+    """La canción entera solo con la voz (limpia) y sin la voz, con el tempo y el tono
+    de la versión y su mismo criterio de volumen (shared_level, como las pistas
+    separadas): no se igualan cada uno por su lado. Con un live, UNA ganancia, la que
+    lleva la canción entera (a capela + instrumental) a p.lufs, y el mismo limitador
+    para los dos; con un extended o una corta, el volumen del original.
+
+    Así el a capela y el instrumental suman la canción al volumen de la versión: los DJ
+    los ponen a la vez (o el a capela encima de su live) y antes el a capela, igualado
+    solo a −9 LUFS, salía varios dB más fuerte que la voz en el tema (y el instrumental,
+    algo más fuerte que la base)."""
     voc = t.clean_vocals() if p.clean_vocals else t.stems["vocals"]
     inst = t.stems["drums"] + t.stems["bass"] + t.stems["other"]
     rate, semis = tempo_rate(t.analysis, p), key_shift(p)
-    out = {}
-    for kind, x in (("acapella", voc), ("instrumental", inst)):
-        x = x.astype(np.float32, copy=True)
-        if rate != 1.0 or semis:
-            from . import stretch as ST
-            if ST.available():
-                x = ST.stretch(x, rate, semis)
-        if p.lufs is not None:
-            x = normalize_lufs(x, p.lufs)
-        out[kind] = true_peak_limit(x, -1.0)
+    xs = {"acapella": voc, "instrumental": inst}
+    if rate != 1.0 or semis:
+        from . import stretch as ST
+        if ST.available():
+            xs = {k: ST.stretch(x, rate, semis) for k, x in xs.items()}
+        else:
+            rate, semis = 1.0, 0
+    out, _ = shared_level(t, p, xs, stretched=rate != 1.0 or bool(semis), own_peaks=True)
     return out
 
 
@@ -266,17 +271,7 @@ def stems_audio(t: Track, p: LiveParams | None, ceiling_db: float | None = None
     """Las cuatro pistas de la canción entera con el tempo y el tono de p, y la ganancia
     común aplicada. No se igualan una a una: llevan todas la misma ganancia y el mismo
     limitador (el de la mezcla), así siguen sumando la canción y el DJ puede ponerlas a
-    la vez en varios platos. Si aun así alguna pasa de ceiling_db de pico real, se bajan
-    las cuatro por igual.
-
-    El volumen sigue al de la versión elegida (arrange.keeps_level): en un live (o sin
-    versión) la ganancia lleva la mezcla a p.lufs y el techo es −1 dBTP; en un extended
-    o una corta, que se quedan al volumen del original, las pistas también
-    (sin ganancia) y el techo es el pico real del original (como su tema, que no se
-    toca), o entre −1 y 0 dBTP si cambian el tempo o el tono (el estirado mueve los
-    picos, como en arrange.master_audio). Así, juntas suenan como esa versión."""
-    import numpy as np
-    from .arrange import keeps_level, source_peak_db
+    la vez en varios platos (shared_level)."""
     xs = {k: t.stems[k] for k in STEMS}
     rate, semis = tempo_rate(t.analysis, p), key_shift(p)
     if rate != 1.0 or semis:
@@ -285,15 +280,41 @@ def stems_audio(t: Track, p: LiveParams | None, ceiling_db: float | None = None
             xs = {k: ST.stretch(x, rate, semis) for k, x in xs.items()}
         else:
             rate, semis = 1.0, 0
+    return shared_level(t, p, xs, ceiling_db, stretched=rate != 1.0 or bool(semis))
+
+
+def shared_level(t: Track, p: LiveParams | None, xs: dict[str, "np.ndarray"],
+                 ceiling_db: float | None = None, stretched: bool = False,
+                 own_peaks: bool = False) -> tuple[dict[str, "np.ndarray"], float]:
+    """Volumen de unas pistas que suman la canción (las cuatro separadas, o el a capela
+    y el instrumental): la misma ganancia y el mismo limitador para todas (los de su
+    suma), así siguen sumando la canción. Si aun así alguna pasa de ceiling_db de pico
+    real, se bajan todas por igual. Devuelve (pistas nuevas, ganancia).
+
+    El volumen sigue al de la versión elegida (arrange.keeps_level): en un live (o sin
+    versión) la ganancia lleva la suma a p.lufs y el techo es −1 dBTP; en un extended
+    o una corta, que se quedan al volumen del original, las pistas también
+    (sin ganancia) y el techo es el pico real del original (como su tema, que no se
+    toca), o entre −1 y 0 dBTP si cambian el tempo o el tono (stretched: el estirado
+    mueve los picos, como en arrange.master_audio). Así, juntas suenan como esa
+    versión.
+
+    own_peaks (el a capela y el instrumental): una pista que aún pase del techo (la voz
+    y la base se tapan en parte los picos en la suma, así que por separado a veces los
+    tienen más altos) pasa por su propio limitador, que solo toca esos picos, en vez de
+    bajar todas por igual: con las canciones reales eso las dejaba 1,5–1,8 dB por debajo
+    de la versión."""
+    import numpy as np
+    from .arrange import keeps_level, source_peak_db
     keep = p is not None and keeps_level(p)
     if ceiling_db is None:
         ceiling_db = -1.0
         if keep:
             peak = source_peak_db(t)
             ceiling_db = float(np.clip(peak, -1.0, 0.0))
-            if rate == 1.0 and not semis:
+            if not stretched:
                 ceiling_db = max(peak, ceiling_db)
-    mix = xs["vocals"] + xs["drums"] + xs["bass"] + xs["other"]
+    mix = sum(xs.values())
     g = 1.0
     target = None if keep else getattr(p, "lufs", None)
     if target is not None:
@@ -306,6 +327,8 @@ def stems_audio(t: Track, p: LiveParams | None, ceiling_db: float | None = None
     # (copias nuevas: las pistas de la canción se quedan como están)
     xs = {k: (x * np.float32(g) if curve is None else x * np.float32(g) * curve)
           for k, x in xs.items()}
+    if own_peaks:
+        return {k: true_peak_limit(x, ceiling_db) for k, x in xs.items()}, g
     ceil = 10 ** (ceiling_db / 20)
     top = max(true_peak(x) for x in xs.values())
     if top > ceil:
@@ -340,18 +363,22 @@ MASHUP_SUFFIX = " (Mashup)"
 MASHUP_DROP = ("TSRC", "ISRC", "BARCODE", "UPC", "album_artist")
 
 
-def song_name(title: str, path: str) -> str:
+def song_name(title: str, path: str, artist: str = "") -> str:
     """Nombre corto de una canción para el mashup: su título (de la etiqueta) o el del
-    archivo sin «Artista - » delante ni etiquetas de BPM y tono."""
-    name = clean_stem(title or Path(path).stem)
-    if not title and " - " in name:
-        name = name.split(" - ", 1)[1].strip() or name
-    return name
+    archivo sin «Artista - » delante ni etiquetas de BPM y tono, y sin lo que añaden las
+    pools (la versión y quién la hizo, el género, el BPM: filehints.song_part)."""
+    from .filehints import song_part
+    return song_part(title, path, artist)
+
+
+def track_name(t) -> str:
+    """song_name de una canción (Track o elemento de la lista: con title, path, artist)."""
+    return song_name(getattr(t, "title", "") or "", t.path, getattr(t, "artist", "") or "")
 
 
 def mashup_title(ta: Track, tb: Track) -> str:
     """«A x B» (A pone la voz; B, la base), como los mashups de DJ."""
-    return f"{song_name(ta.title, ta.path)} x {song_name(tb.title, tb.path)}"
+    return f"{track_name(ta)} x {track_name(tb)}"
 
 
 def mashup_artist(ta: Track, tb: Track) -> str:
@@ -386,8 +413,7 @@ def export_mashup(ta: Track, tb: Track, p, o: ExportOptions, result=None) -> Pat
     tempo), el tempo y la tonalidad de la base y su entrada en el XML de rekordbox
     (rejilla, con una marca de tempo por compás si cambia, y hot cues)."""
     from . import mashup as MX
-    r = result or MX.render(ta, tb, p, names=(song_name(ta.title, ta.path),
-                                              song_name(tb.title, tb.path)))
+    r = result or MX.render(ta, tb, p, names=(track_name(ta), track_name(tb)))
     camelot = tb.analysis.camelot
     ensure_dir(o.out_dir)
     bpm_from = getattr(r, "bpm_from", 0.0) or None
@@ -415,7 +441,7 @@ def export_mashup(ta: Track, tb: Track, p, o: ExportOptions, result=None) -> Pat
 
 def chain_title(tracks: list[Track]) -> str:
     """«A x B x C» (o «A x B» en una transición)."""
-    return " x ".join(song_name(t.title, t.path) for t in tracks)
+    return " x ".join(track_name(t) for t in tracks)
 
 
 def chain_artist(tracks: list[Track]) -> str:
@@ -442,7 +468,7 @@ def export_chain(tracks: list[Track], p, o: ExportOptions, result=None) -> Path:
     tonalidad de la última y su entrada en el XML de rekordbox (lista MASHUP o
     TRANSITION, rejilla con una marca de tempo por compás si cambia y hot cues)."""
     from . import mashup3 as M3
-    names = [song_name(t.title, t.path) for t in tracks]
+    names = [track_name(t) for t in tracks]
     r = result or M3.render(tracks, p, names=names)
     last = tracks[-1]
     camelot = M3.chain_camelot([t.analysis for t in tracks], p)
