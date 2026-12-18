@@ -57,7 +57,8 @@ SECTION_COLORS = {R.BEAT_INTRO: "#34d1bf", R.BEAT_OUTRO: "#f5a524", R.INTRO: "#4
                   R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae", R.LAST_HOOK: "#facc15"}
 SECTION_SHORT = {R.BEAT_INTRO: "Intro", R.BEAT_OUTRO: "Final", R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema", R.OUTRO: "Final",
                  R.TAIL: "Cola", R.LAST_HOOK: "Estribillo"}
-SECTION_COLORS.update({MX.MASH: "#c084fc", MX.MASH_B: "#e5e7eb"})
+SECTION_COLORS.update({MX.MASH: "#c084fc", MX.MASH_B: "#e5e7eb", MX.MASH_A: "#5fd3c6",
+                       MX.MASH_X: "#ffb340"})
 MASH_PREFIX = "mashup:"              # «ruta» de un mashup: mashup:<voz>|<base>
 CUE_COLORS = {"beat_intro": "#28e214", "beat_outro": "#ff8c00", "intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b",
               "last_hook": "#e0c800"}
@@ -513,11 +514,14 @@ class Controller(QObject):
 
     def item_name(self, it: Item) -> str:
         """Nombre en la lista: el título sin etiquetas de BPM ni tono; en un mashup,
-        «Voz x Base (Mashup)»."""
+        «Voz x Base (Mashup)» («(Mashup 97-126)» si cambia de tempo)."""
         if it.mash:
             a, b = it.mash["a"], it.mash["b"]
+            tc = None
+            if a.analysis and b.analysis:
+                tc = MX.tempo_change(a.analysis.grid.bpm, b.analysis.grid.bpm, it.mash["params"])
             return f"{X.song_name(a.title, a.path)} x {X.song_name(b.title, b.path)}" + \
-                X.MASHUP_SUFFIX
+                X.mashup_suffix(*(tc or (None, None)))
         return X.clean_stem(it.title or Path(it.path).stem)
 
     def cover_path(self, it: Item) -> str:
@@ -546,7 +550,8 @@ class Controller(QObject):
             tp = MX.tempo_plan(a.grid.bpm, b.grid.bpm)
             kp = MX.key_plan(a.camelot, b.camelot)
             if p.shift is not None:
-                kp = MX.KeyPlan(int(p.shift), None, "")
+                kp = MX.KeyPlan(int(p.shift), None, MP.key_match(
+                    MX.shift_camelot(a.camelot, int(p.shift)), b.camelot))
             num = lambda v: f"{v:.1f}".replace(".", ",")
             pct = (tp.rate - 1) * 100
             if p.tempo == "a":
@@ -560,6 +565,13 @@ class Controller(QObject):
                          f"Voz {'+' if pct > 0 else '−'}{num(abs(pct))} %")
             if tp.m != 1:
                 tempo += " (a doble tempo)"
+            structure = MX.structure_for(p, tp)
+            mode = MX.seq_mode(tp) if structure == "seq" else ""
+            if mode == "ramp":
+                tempo = (f"{a.grid.bpm:.0f} → {b.grid.bpm:.0f} BPM · rampa de "
+                         f"{MX.ramp_bars(a.grid.bpm, b.grid.bpm)} compases")
+            elif mode == "break":
+                tempo = f"{a.grid.bpm:.0f} → {b.grid.bpm:.0f} BPM · parón"
             st = kp.semitones
             key = ("Mismo tono" if st == 0 and kp.level in ("same", "") else
                    "Tonos compatibles" if st == 0 and kp.level == "good" else
@@ -570,8 +582,13 @@ class Controller(QObject):
                          "coverB": f"image://cover/{covers.cover_id(ib.path)}",
                          "bpmA": f"{a.grid.bpm:.0f}", "bpmB": f"{b.grid.bpm:.0f}",
                          "keyA": a.camelot or "", "keyB": b.camelot or "",
-                         "tempo": tempo, "tempoFar": tp.far, "keyText": key,
-                         "keyClash": kp.level == "clash", "ending": p.ending,
+                         "tempo": tempo, "tempoFar": tp.far and structure == "over",
+                         "keyText": key, "structure": structure,
+                         "structureAuto": p.structure not in MX.STRUCTURES,
+                         "seqMode": mode, "bridgeBars": p.bridge_bars,
+                         "dropBars": p.drop_bars, "shift": int(p.shift or 0),
+                         "keyClash": kp.level == "clash" and structure == "over",
+                         "ending": p.ending,
                          "tempoFrom": p.tempo, "vocalStart": p.vocal_start,
                          "introBars": p.intro_bars}
         if self.result is not None and isinstance(self.result, MX.MashResult) and \
@@ -1291,14 +1308,19 @@ class Controller(QObject):
         it = self._cur_item()
         if not it or not it.mash:
             return
-        if key in ("intro_bars", "a_bars", "outro_bars"):
+        if key in ("intro_bars", "a_bars", "outro_bars", "bridge_bars", "drop_bars"):
             value = int(value)
+        elif key == "shift":
+            value = None if value is None else int(value)
         elif key == "vocal_db":
             value = float(value)
         if getattr(it.mash["params"], key, None) == value:
             return
+        ch = {key: value}
+        if key == "structure" and value == "seq":
+            ch["ending"] = "b"          # «primero A, luego B» acaba siempre con B
         self._snapshot_mash(it)
-        it.mash["params"] = replace(it.mash["params"], **{key: value})
+        it.mash["params"] = replace(it.mash["params"], **ch)
         self._touch()
         self.curChanged.emit()
         self.model.changed(self.idx)
@@ -2123,7 +2145,14 @@ class Controller(QObject):
         d["key"] = MP.KEY_LABELS.get(d["keyLevel"], "")
         d["keyText"] = f"{ca} → {cb}" if d["key"] else ""
         st = tm.semitones
-        if tm.octave != 1:
+        mode, n = MP.far_plan(ba, bb)
+        if mode == "ramp":
+            tip = (f"Tempos lejanos: cada una a su tempo. Los últimos {n} compases de la 1.ª "
+                   "aceleran o frenan hasta el de la 2.ª, con los graves bajados, y entra la 2.ª.")
+        elif mode == "break":
+            tip = ("Tempos muy lejanos: la 1.ª se queda 2 compases sin graves y la 2.ª entra "
+                   "a su tempo en el «1».")
+        elif tm.octave != 1:
             tip = "Una va al doble de tempo que la otra: se cuadran contando el doble."
         elif abs(tm.rate - 1) < 0.002:
             tip = "Mismo tempo: suena tal cual."

@@ -217,6 +217,13 @@ def test_mashup_tempo_label_when_base_follows_voice(ctl, tmp_path, monkeypatch):
     ctl.makeMashup(0, 1)
     ctl.idx = 1
     monkeypatch.setattr(ctl.render_timer, "start", lambda *a: None)
+    # a más de un 8 %, primero A y luego B (cada una a su tempo; a más de un 30 %, con parón)
+    assert ctl.cur["mash"]["structure"] == "seq" and ctl.cur["mash"]["structureAuto"]
+    assert ctl.cur["mash"]["tempo"] == "88 → 128 BPM · parón"
+    assert ctl.cur["bpm"] == "128"
+    assert ctl.item_name(ctl.items[1]).endswith("(Mashup 88-128)")
+    ctl.setMashParam("structure", "over")
+    assert ctl.item_name(ctl.items[1]).endswith("(Mashup)")
     assert ctl.cur["mash"]["tempo"].startswith("Voz −27,3 %")
     ctl.setMashParam("tempo", "a")
     assert ctl.cur["mash"]["tempo"].startswith("Base +37,5 %")
