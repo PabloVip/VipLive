@@ -603,7 +603,11 @@ def _plain_analysis(bpm=75.0, t0=0.4, source="auto", dur=200.0):
 
 
 def test_octave_factor():
-    assert A.octave_factor(75.0, 150) == 2 and A.octave_factor(140.0, 70) == 0.5
+    assert A.octave_factor(75.0, 150) == 2 and A.octave_factor(150.0, 75.5) is None
+    # partir o doblar fuera de 76–152 no vale (un trap a 140 etiquetado «70» sigue a 140),
+    # salvo sin plegar
+    assert A.octave_factor(140.0, 70) is None and A.octave_factor(140.0, 70, fold=False) == 0.5
+    assert A.octave_factor(100.0, 50) is None and A.octave_factor(152.0, 76) == 0.5
     assert A.octave_factor(119.95, 120) == 1 and A.octave_factor(88.0, 81) is None
     assert A.octave_factor(103.0, 80) is None and A.octave_factor(100.0, 103.5) is None
     assert A.octave_factor(100.0, None) is None
@@ -637,9 +641,9 @@ def test_file_hints_fix_half_tempo_and_key():
 
 def test_file_hints_respect_manual_grid_and_mismatch():
     from viplive import filehints as FH
-    a = _plain_analysis(140.0, source="manual")
-    A.apply_file_hints(a, FH.gather("Tema [70].mp3"))
-    assert a.auto_grid.bpm == 70 and a.grid.bpm == 140 and a.grid.source == "manual"
+    a = _plain_analysis(75.0, source="manual")
+    A.apply_file_hints(a, FH.gather("Tema [150].mp3"))
+    assert a.auto_grid.bpm == 150 and a.grid.bpm == 75 and a.grid.source == "manual"
     # el BPM del nombre no cuadra (otra versión del tema): no se toca nada
     a = _plain_analysis(103.0)
     A.apply_file_hints(a, FH.gather("AL GOLPITO (Latin Box Extended) [80] [7B].mp3"))

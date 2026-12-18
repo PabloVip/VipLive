@@ -20,7 +20,7 @@ from viplive import partdrag as PD  # noqa: E402
 from test_core import make_track, synth_song  # noqa: E402
 from test_mashup import synth_track  # noqa: E402
 
-LIVE_PRESETS = ["Hype (con efectos)", "Live Mashup (como tus ejemplos)",
+LIVE_PRESETS = ["Hype (con efectos)", "Live Mashup (como tus ejemplos)", "Hype Intro",
                 "Live Mashup desde el estribillo", "Solo final a capela",
                 "Solo entrada a capela"]
 ALL_PRESETS = LIVE_PRESETS + ["Extended", "Short Edit"]

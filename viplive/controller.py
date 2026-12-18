@@ -45,7 +45,9 @@ MODEL = "htdemucs_ft"
 
 PRESET_UI = [
     ("Hype (con efectos)", "Hype", "Ritmo que se apaga y redoble", "bolt"),
-    ("Live Mashup (como tus ejemplos)", "Clásico", "Como tus live mashups", "wave"),
+    ("Live Mashup (como tus ejemplos)", "Clásico", "Intro, tema recortado y final a capela",
+     "wave"),
+    ("Hype Intro", "Hype Intro", "Ritmo del estribillo y la canción entera", "bolt"),
     ("Extended", "Extended", "Intro con ritmo y el tema entero hasta su final", "music"),
     ("Short Edit", "Corta", "Un bloque seguido del tema, con intro y final de batería y bajo",
      "music"),
@@ -62,14 +64,43 @@ SECTION_COLORS = {R.BEAT_INTRO: "#34d1bf", R.BEAT_OUTRO: "#f5a524", R.INTRO: "#4
                   R.OPEN_INTRO: "#a78bfa"}
 SECTION_SHORT = {R.BEAT_INTRO: "Intro", R.BEAT_OUTRO: "Final", R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema", R.OUTRO: "Final",
                  R.TAIL: "Cola", R.LAST_HOOK: "Estribillo", R.OPEN_INTRO: "Intro"}
-SECTION_COLORS.update({MX.MASH: "#c084fc", MX.MASH_B: "#e5e7eb"})
+SECTION_COLORS.update({MX.MASH: "#c084fc", MX.MASH_B: "#e5e7eb", MX.MASH_A: "#5fd3c6",
+                       MX.MASH_X: "#ffb340"})
 MASH_PREFIX = "mashup:"              # «ruta» de un mashup: mashup:<voz>|<base>
 CUE_COLORS = {"beat_intro": "#28e214", "beat_outro": "#ff8c00", "intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b",
               "last_hook": "#e0c800", "open_intro": "#28e214"}
 KINDS = ["live", "extended", "short", "openshow"]      # orden del selector (y de la tecla X)
 KIND_PRESET = {"extended": "Extended", "short": "Short Edit", "openshow": "Open Show"}
 FORMATS = [(".mp3", "MP3"), (".wav", "WAV"), (".aiff", "AIFF"), (".flac", "FLAC")]
-LUFS = [(None, "Original"), (-9.0, "−9 LUFS"), (-11.0, "−11"), (-14.0, "−14")]
+# Volumen al exportar. Los packs de las pools suenan a −8,3 LUFS (lives) y −8,0 (Hype
+# Intro): −8 es lo de serie en una instalación nueva (el limitador sigue a −1 dBTP). Se
+# guarda el valor («lufs_value»), no la posición: la lista de antes no tenía −8.
+LUFS = [(None, "Original"), (-8.0, "−8 LUFS"), (-9.0, "−9"), (-11.0, "−11"), (-14.0, "−14")]
+DEFAULT_LUFS = -8.0
+_OLD_LUFS = (None, -9.0, -11.0, -14.0)     # «lufs_i» de versiones anteriores
+
+
+def lufs_index(st) -> int:
+    """La posición en LUFS del volumen guardado: el valor (versión nueva), la posición
+    en la lista antigua (se respeta lo que eligió el usuario) o, en una instalación
+    nueva, DEFAULT_LUFS."""
+    vals = [v for v, _ in LUFS]
+    if st.contains("lufs_value"):
+        raw = str(st.value("lufs_value"))
+        try:
+            v = None if raw in ("", "orig", "None") else float(raw)
+        except ValueError:
+            v = DEFAULT_LUFS
+        if v in vals:
+            return vals.index(v)
+    elif st.contains("lufs_i"):
+        try:
+            old = int(st.value("lufs_i"))
+        except (TypeError, ValueError):
+            old = 0
+        if 0 <= old < len(_OLD_LUFS):
+            return vals.index(_OLD_LUFS[old])
+    return vals.index(DEFAULT_LUFS)
 TRIM_KEYS = ("trim_start", "trim_end")     # Inicio y Fin (arrange.LiveParams)
 SESSION = Path(os.environ.get("VIPLIVE_SESSION") or
                Path.home() / "Library" / "Application Support" / "VipLive" / "sesion.json")
@@ -316,7 +347,7 @@ class Controller(QObject):
         if self.out_dir.startswith(("/private/tmp", "/tmp", "/var/folders")) or not self.out_dir:
             self.out_dir = str(Path.home() / "Music" / "VipLive")   # nunca una carpeta temporal
         self.fmt_i = int(st.value("fmt", 0))
-        self.lufs_i = int(st.value("lufs_i", 0))
+        self.lufs_i = lufs_index(st)
         self.bpm_name = st.value("bpm_name", "true") == "true"
         self.key_name = st.value("key_name", "false") == "true"
         self.xml = st.value("xml", "true") == "true"
@@ -472,7 +503,8 @@ class Controller(QObject):
         st.setValue("live_preset", self.last_live)
         st.setValue("out_dir", self.out_dir)
         st.setValue("fmt", self.fmt_i)
-        st.setValue("lufs_i", self.lufs_i)
+        v = LUFS[self.lufs_i][0]
+        st.setValue("lufs_value", "orig" if v is None else f"{v:g}")
         st.setValue("bpm_name", "true" if self.bpm_name else "false")
         st.setValue("key_name", "true" if self.key_name else "false")
         st.setValue("xml", "true" if self.xml else "false")
@@ -519,11 +551,14 @@ class Controller(QObject):
 
     def item_name(self, it: Item) -> str:
         """Nombre en la lista: el título sin etiquetas de BPM ni tono; en un mashup,
-        «Voz x Base (Mashup)»."""
+        «Voz x Base (Mashup)» («(Mashup 97-126)» si cambia de tempo)."""
         if it.mash:
             a, b = it.mash["a"], it.mash["b"]
+            tc = None
+            if a.analysis and b.analysis:
+                tc = MX.tempo_change(a.analysis.grid.bpm, b.analysis.grid.bpm, it.mash["params"])
             return f"{X.song_name(a.title, a.path)} x {X.song_name(b.title, b.path)}" + \
-                X.MASHUP_SUFFIX
+                X.mashup_suffix(*(tc or (None, None)))
         return X.clean_stem(it.title or Path(it.path).stem)
 
     def cover_path(self, it: Item) -> str:
@@ -552,7 +587,8 @@ class Controller(QObject):
             tp = MX.tempo_plan(a.grid.bpm, b.grid.bpm)
             kp = MX.key_plan(a.camelot, b.camelot)
             if p.shift is not None:
-                kp = MX.KeyPlan(int(p.shift), None, "")
+                kp = MX.KeyPlan(int(p.shift), None, MP.key_match(
+                    MX.shift_camelot(a.camelot, int(p.shift)), b.camelot))
             num = lambda v: f"{v:.1f}".replace(".", ",")
             pct = (tp.rate - 1) * 100
             if p.tempo == "a":
@@ -566,6 +602,13 @@ class Controller(QObject):
                          f"Voz {'+' if pct > 0 else '−'}{num(abs(pct))} %")
             if tp.m != 1:
                 tempo += " (a doble tempo)"
+            structure = MX.structure_for(p, tp)
+            mode = MX.seq_mode(tp) if structure == "seq" else ""
+            if mode == "ramp":
+                tempo = (f"{a.grid.bpm:.0f} → {b.grid.bpm:.0f} BPM · rampa de "
+                         f"{MX.ramp_bars(a.grid.bpm, b.grid.bpm)} compases")
+            elif mode == "break":
+                tempo = f"{a.grid.bpm:.0f} → {b.grid.bpm:.0f} BPM · parón"
             st = kp.semitones
             key = ("Mismo tono" if st == 0 and kp.level in ("same", "") else
                    "Tonos compatibles" if st == 0 and kp.level == "good" else
@@ -576,8 +619,13 @@ class Controller(QObject):
                          "coverB": f"image://cover/{covers.cover_id(ib.path)}",
                          "bpmA": f"{a.grid.bpm:.0f}", "bpmB": f"{b.grid.bpm:.0f}",
                          "keyA": a.camelot or "", "keyB": b.camelot or "",
-                         "tempo": tempo, "tempoFar": tp.far, "keyText": key,
-                         "keyClash": kp.level == "clash", "ending": p.ending,
+                         "tempo": tempo, "tempoFar": tp.far and structure == "over",
+                         "keyText": key, "structure": structure,
+                         "structureAuto": p.structure not in MX.STRUCTURES,
+                         "seqMode": mode, "bridgeBars": p.bridge_bars,
+                         "dropBars": p.drop_bars, "shift": int(p.shift or 0),
+                         "keyClash": kp.level == "clash" and structure == "over",
+                         "ending": p.ending,
                          "tempoFrom": p.tempo, "vocalStart": p.vocal_start,
                          "introBars": p.intro_bars}
         if self.result is not None and isinstance(self.result, MX.MashResult) and \
@@ -1030,7 +1078,12 @@ class Controller(QObject):
             elif a.bpm_fix == 0.5:
                 info += f" Tempo a la mitad: {src} dice {fb} BPM."
             elif A.octave_factor(a.auto_grid.bpm, a.file_bpm) is None:
-                info += f" Ojo: {src} dice {fb} BPM y aquí se miden {a.auto_grid.bpm:.0f}."
+                if A.octave_factor(a.auto_grid.bpm, a.file_bpm, fold=False):
+                    info += (f" {src[0].upper()}{src[1:]} dice {fb} BPM (contado a "
+                             f"{'doble' if a.file_bpm > a.auto_grid.bpm else 'medio'} "
+                             f"tempo): se deja en {a.auto_grid.bpm:.0f}.")
+                else:
+                    info += f" Ojo: {src} dice {fb} BPM y aquí se miden {a.auto_grid.bpm:.0f}."
         return {"bpm": round(a.grid.bpm, 2), "source": a.grid.source, "options": opts,
                 "info": info}
 
@@ -1297,14 +1350,19 @@ class Controller(QObject):
         it = self._cur_item()
         if not it or not it.mash:
             return
-        if key in ("intro_bars", "a_bars", "outro_bars"):
+        if key in ("intro_bars", "a_bars", "outro_bars", "bridge_bars", "drop_bars"):
             value = int(value)
+        elif key == "shift":
+            value = None if value is None else int(value)
         elif key == "vocal_db":
             value = float(value)
         if getattr(it.mash["params"], key, None) == value:
             return
+        ch = {key: value}
+        if key == "structure" and value == "seq":
+            ch["ending"] = "b"          # «primero A, luego B» acaba siempre con B
         self._snapshot_mash(it)
-        it.mash["params"] = replace(it.mash["params"], **{key: value})
+        it.mash["params"] = replace(it.mash["params"], **ch)
         self._touch()
         self.curChanged.emit()
         self.model.changed(self.idx)
@@ -1340,7 +1398,7 @@ class Controller(QObject):
 
     @Slot(int)
     def presetAt(self, i: int):
-        """Teclas 1–5: estilos de live mashup en el orden de las tarjetas."""
+        """Teclas 1–6: estilos de live mashup en el orden de las tarjetas."""
         live = [n for n, *_ in PRESET_UI if R.PRESETS[n].get("kind", "live") == "live"]
         if self._cur_item() and self._cur_item().mash:
             return
@@ -2132,7 +2190,14 @@ class Controller(QObject):
         d["key"] = MP.KEY_LABELS.get(d["keyLevel"], "")
         d["keyText"] = f"{ca} → {cb}" if d["key"] else ""
         st = tm.semitones
-        if tm.octave != 1:
+        mode, n = MP.far_plan(ba, bb)
+        if mode == "ramp":
+            tip = (f"Tempos lejanos: cada una a su tempo. Los últimos {n} compases de la 1.ª "
+                   "aceleran o frenan hasta el de la 2.ª, con los graves bajados, y entra la 2.ª.")
+        elif mode == "break":
+            tip = ("Tempos muy lejanos: la 1.ª se queda 2 compases sin graves y la 2.ª entra "
+                   "a su tempo en el «1».")
+        elif tm.octave != 1:
             tip = "Una va al doble de tempo que la otra: se cuadran contando el doble."
         elif abs(tm.rate - 1) < 0.002:
             tip = "Mismo tempo: suena tal cual."
@@ -2384,15 +2449,14 @@ class Controller(QObject):
         o = self._opts()
         stub = lambda it: R.Track(it.path, np.zeros((2, 1), np.float32), {}, it.analysis,
                                   it.title, it.artist)
-        kind = lambda it, p: p.kind if p else \
-            R.PRESETS.get(it.preset or self.default_preset, {}).get("kind", "live")
 
         def name(it, p):
             if it.mash:
                 ia, ib = it.mash["a"], it.mash["b"]
                 bpm = MX.mash_bpm(ia.analysis, ib.analysis, it.mash["params"])
                 return X.mashup_out_name(stub(ia), stub(ib), o, bpm, ib.analysis.camelot)
-            return X.out_name(stub(it), o, X.SUFFIXES.get(kind(it, p), X.SUFFIX), p or tk_params(it))
+            sfx = X.suffix_for(p) if p else X.preset_suffix(it.preset or self.default_preset)
+            return X.out_name(stub(it), o, sfx, p or tk_params(it))
         def exists(it, p, *mode):
             if mode == ("stems",):
                 return any(q.exists() for q in X.stems_names(stub(it), o, p))

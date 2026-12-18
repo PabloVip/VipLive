@@ -15,20 +15,37 @@ from .audio import (SR, ExportError, encode, ensure_dir, fit_name, lufs, measure
 
 SUFFIX = " (Live Mashup)"
 # «Short Edit» es como llaman las DJ pools a la versión corta (otras: «Cut Mix», «Quick Hit»)
+# y «Hype Intro» la de intro de ritmo (201 de 216 en el USB del DJ lo llevan en el nombre)
 SUFFIXES = {"live": SUFFIX, "extended": " (Extended)", "short": " (Short Edit)",
+            "hype": " (Hype Intro)",
             "openshow": " (Open Show)"}      # como lo escriben las pools: «… (Open Show)»
 
 
+def version_type(p) -> str:
+    """El tipo de versión para el nombre y la lista: el kind, o «hype» (Hype Intro)."""
+    kind = getattr(p, "kind", "live")
+    return "hype" if kind == "live" and getattr(p, "hype_intro", False) else kind
+
+
 def suffix_for(p: LiveParams | None) -> str:
-    return SUFFIXES.get(getattr(p, "kind", "live"), SUFFIX)
+    return SUFFIXES.get(version_type(p), SUFFIX)
 
 
-# lista del XML de rekordbox para cada tipo (ver rekordbox.LISTS)
-LISTS = {"live": "LIVE", "extended": "EXTENDED", "short": "CORTA", "openshow": "OPEN SHOW"}
+def preset_suffix(name: str | None) -> str:
+    """El sufijo de un estilo (arrange.PRESETS) sin montar nada."""
+    from .arrange import PRESETS
+    return suffix_for(LiveParams(**{k: v for k, v in PRESETS.get(name or "", {}).items()
+                                    if k in ("kind", "hype_intro")}))
+
+
+# lista del XML de rekordbox para cada tipo (ver rekordbox.LISTS); «HYPE INTRO», como su
+# lista GENEROS/HypeIntro
+LISTS = {"live": "LIVE", "extended": "EXTENDED", "short": "CORTA", "hype": "HYPE INTRO",
+         "openshow": "OPEN SHOW"}
 
 
 def list_for(p: LiveParams | None) -> str:
-    return LISTS.get(getattr(p, "kind", "live"), "LIVE")
+    return LISTS.get(version_type(p), "LIVE")
 
 
 XML_NAME = "VipLive_rekordbox.xml"
@@ -315,9 +332,17 @@ def mashup_artist(ta: Track, tb: Track) -> str:
     return ", ".join(seen)
 
 
+def mashup_suffix(bpm_from: float | None = None, bpm_to: float | None = None) -> str:
+    """« (Mashup)», o « (Mashup 97-126)» si cambia de tempo al pasar de A a B (como las
+    pools: 202 mashups del USB del DJ llevan los dos BPM)."""
+    if bpm_from and bpm_to and round(bpm_from) != round(bpm_to):
+        return f" (Mashup {round(bpm_from)}-{round(bpm_to)})"
+    return MASHUP_SUFFIX
+
+
 def mashup_out_name(ta: Track, tb: Track, o: ExportOptions, bpm: float,
-                    camelot: str | None = None) -> str:
-    tail = MASHUP_SUFFIX.strip()
+                    camelot: str | None = None, bpm_from: float | None = None) -> str:
+    tail = mashup_suffix(bpm_from, bpm).strip()
     if o.bpm_in_name:
         tail += f" [{round(bpm) if abs(bpm - round(bpm)) < 0.05 else round(bpm, 1)}]"
     if o.key_in_name and camelot:
@@ -327,17 +352,19 @@ def mashup_out_name(ta: Track, tb: Track, o: ExportOptions, bpm: float,
 
 def export_mashup(ta: Track, tb: Track, p, o: ExportOptions, result=None) -> Path:
     """Exporta el mashup de ta (voz) y tb (base): audio con la carátula y etiquetas de
-    la canción de la voz, título «A x B (Mashup)», el tempo y la tonalidad de la base y
-    su entrada en el XML de rekordbox (rejilla y hot cues)."""
+    la canción de la voz, título «A x B (Mashup)» («A x B (Mashup 97-126)» si cambia de
+    tempo), el tempo y la tonalidad de la base y su entrada en el XML de rekordbox
+    (rejilla, con una marca de tempo por compás si cambia, y hot cues)."""
     from . import mashup as MX
     r = result or MX.render(ta, tb, p, names=(song_name(ta.title, ta.path),
                                               song_name(tb.title, tb.path)))
     camelot = tb.analysis.camelot
     ensure_dir(o.out_dir)
-    out = Path(o.out_dir) / mashup_out_name(ta, tb, o, r.bpm, camelot)
+    bpm_from = getattr(r, "bpm_from", 0.0) or None
+    out = Path(o.out_dir) / mashup_out_name(ta, tb, o, r.bpm, camelot, bpm_from)
     if not o.overwrite:
         out = unique_path(out)
-    title = mashup_title(ta, tb) + MASHUP_SUFFIX
+    title = mashup_title(ta, tb) + mashup_suffix(bpm_from, r.bpm)
     artist = mashup_artist(ta, tb)
     # con la carátula y el álbum de la canción de la voz, pero no su código ISRC ni de
     # barras ni su artista del álbum: el mashup no es esa grabación

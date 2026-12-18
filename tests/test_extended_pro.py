@@ -263,7 +263,7 @@ def test_extended_keeps_original_level(structured):
     tp = 20 * np.log10(AU.true_peak(hot.mix))
     assert tp > 0.5
     for name in ("Extended", "Short Edit", "Open Show"):
-        p = replace(R.default_params(hot, name), lufs=-14.0)        # (se ignora)
+        p = replace(R.default_params(hot, name), lufs=-8.0)   # (lo de serie: se ignora)
         r = R.render(hot, p)
         body = [s for s in r.sections if s.kind == R.FULL]
         s = max(body, key=lambda s: s.length)
@@ -275,6 +275,10 @@ def test_extended_keeps_original_level(structured):
         for x in new:
             seg = r.audio[:, int(x.out_start * SR):int((x.out_start + x.length) * SR) - 2048]
             assert 20 * np.log10(AU.true_peak(seg) + 1e-9) <= 0.3, (name, x.kind)
+        # recortada (Inicio y Fin): tampoco se normaliza
+        rt = R.render(hot, replace(p, trim_start=2))
+        cut = int(round(r.bar_times[2] * SR))
+        assert abs(AU.lufs(rt.audio) - AU.lufs(r.audio[:, cut:])) < 0.3, name
     live = R.render(hot, R.default_params(hot, "Live Mashup (como tus ejemplos)"))
     assert np.abs(live.audio).max() <= 10 ** (-1 / 20) + 1e-3
 

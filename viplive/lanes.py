@@ -14,6 +14,7 @@ from . import arrange as R
 from .audio import SR
 
 MASH, MASH_B = "mashup", "mashup_b"          # (los de mashup.py, sin importarlo)
+MASH_A, MASH_X = "mashup_a", "mashup_x"      # «Primero A, luego B»: A tal cual / cambio
 
 # (clave, nombre, tipos de parte que van en esa fila)
 LIVE_LANES = [
@@ -23,6 +24,7 @@ LIVE_LANES = [
     ("final", "Final", (R.OUTRO, R.BEAT_OUTRO, R.TAIL)),
 ]
 MASH_LANES = [
+    ("a", "Tema A", (MASH_A, MASH_X)),          # solo en «Primero A, luego B»
     ("intro", "Intro", (R.BEAT_INTRO, R.INTRO)),
     ("voz", "Voz de A", (MASH, R.ACAPELLA)),
     ("tema", "Entra B", (MASH_B, R.FULL, R.LAST_HOOK)),
@@ -30,7 +32,8 @@ MASH_LANES = [
 ]
 # filas que salen aunque no tengan nada (así se ve que esa versión no lleva intro, p. ej.)
 ALWAYS = {"intro", "tema", "final"}
-LANE_COLORS = {"intro": "#4aa8ff", "voz": "#c084fc", "tema": "#e5e7eb", "final": "#ff6fae"}
+LANE_COLORS = {"a": "#5fd3c6", "intro": "#4aa8ff", "voz": "#c084fc", "tema": "#e5e7eb",
+               "final": "#ff6fae"}
 
 STEM_LANES = [("vocals", "Voz", "#c084fc"), ("drums", "Batería", "#ff8a5c"),
               ("bass", "Bajo", "#4aa8ff"), ("other", "Melodía", "#5fd38d")]
@@ -104,8 +107,26 @@ def _effects(secs: list, bt: list[float], p, duration: float) -> list[tuple[str,
             return bt[k] if k < len(bt) else bt[-1]
         if bt and at(nbars) > at(first):
             out.append(("drums", at(first), at(nbars), "Batería de la intro"))
+            if getattr(p, "intro_bass", False):
+                out.append(("bass", at(first), at(nbars), "Bajo de la intro"))
         if bt and n_out and at(nbars + n_out) > at(nbars):
             out.append(("drums", at(nbars), at(nbars + n_out), "La batería se apaga"))
+    # Hype Intro: la batería de la intro sigue debajo del principio de la canción
+    under = next((s for s in secs if s.kind == R.FULL and getattr(s, "under", 0)), None)
+    if under is not None and bt and any(s.kind == R.BEAT_INTRO for s in secs):
+        k = _bar_at(bt, under.out_start)
+        e = min(k + under.under, len(bt) - 1)
+        if bt[e] > bt[k]:
+            out.append(("drums", bt[k], bt[e], "La batería de la intro sigue debajo"))
+    # stop en el «1»: el instrumental da su golpe y deja una cola de eco
+    if getattr(p, "beat_stop", False) and bt:
+        for s, nxt in zip(secs, secs[1:]):
+            if s.kind == R.FULL and nxt.kind == R.OUTRO:
+                k = _bar_at(bt, nxt.out_start)
+                e = min(k + 1, len(bt) - 1)
+                if bt[e] > bt[k]:
+                    for st in R.INSTRUMENTAL:
+                        out.append((st, bt[k], bt[e], "El ritmo para en el «1» y deja eco"))
     if getattr(p, "build", "none") == "roll" and full is not None and full.out_start > 0 and bt:
         d = _bar_at(bt, full.out_start)
         k = max(d - max(int(p.build_bars), 1), 0)
@@ -172,6 +193,9 @@ def lanes_for(result, params=None, colors: dict | None = None) -> dict:
                        and getattr(params, "kind", "live") == "live"
                        and any(s.kind == R.INTRO for s in secs)
                        and any(s.kind == R.FULL for s in secs) else set())
+    # «Primero A, luego B» no tiene intro de la base: A empieza con la suya
+    if any(s.kind == MASH_A for s in secs):
+        always = always - {"intro"}
     lanes = [ln for ln in lanes if ln["clips"] or ln["key"] in always]
     for ln in lanes:
         if ln["clips"]:

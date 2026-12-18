@@ -5,9 +5,13 @@ a pulso y a frase (el compás 1 de la intro de B cae donde empiezan los últimos
 de A). En la primera mitad de esa frase B sube de volumen sin graves; en la mitad se
 cambian los graves (los de A se van y entran los de B) y en la segunda mitad A se apaga.
 
-El tempo se iguala como en un plato sin «Master Tempo»: B se acelera o se frena
-remuestreándola, así que su tono también cambia. Para una prueba vale si la diferencia es
-pequeña (≤ 8 %); con más se avisa. Solo numpy/scipy: se prueba sin Qt."""
+El tempo se iguala como con «Master Tempo» (B se acelera o se frena sin cambiar de tono;
+sin python-stretch, remuestreando como un plato). Eso vale si la diferencia es pequeña
+(≤ 8 %, lo máximo que estiran los DJ). Con más, como en las transiciones del USB del DJ
+(«Transition 97-126»): cada una va a su tempo y los últimos compases de A aceleran o
+frenan hasta el de B en clip(|ΔBPM| / 3, 3, 8) compases con los graves −12 dB (10 de 16
+transiciones medidas), y B entra en el «1» siguiente; con más de un 30 %, un parón de 2
+compases sin graves y B en el «1». Solo numpy/scipy: se prueba sin Qt."""
 
 from __future__ import annotations
 
@@ -26,6 +30,13 @@ OUTRO_KINDS = ("outro", "beat_outro")          # final a capela / final instrume
 INTRO_KINDS = ("intro", "beat_intro", "open_intro")   # intro melódica / con ritmo / Open Show
 
 MAX_STRETCH = 0.08     # más de un 8 % de diferencia de tempo ya no suena bien
+BREAK_DIFF = 0.30      # más de un 30 %: parón en vez de rampa
+BREAK_BARS = 2
+RAMP_BPM = 3.0         # la rampa cambia ~3 BPM por compás, en 3–8 compases
+RAMP_MIN, RAMP_MAX = 3, 8
+RAMP_BASS_DB = -12.0   # graves de A durante la rampa
+BREAK_BASS_DB = -30.0  # y durante el parón (sin stems: bombo y bajo casi fuera)
+RAMP_HZ = 150.0
 LEAD_BARS = 4          # compases de A antes de que entre B
 AFTER_BARS = 4         # compases de B después de que A se haya ido
 DEFAULT_BARS = 8       # frase de mezcla si una de las dos no trae intro/final
@@ -92,11 +103,24 @@ def tempo_match(bpm_a: float, bpm_b: float) -> TempoMatch:
     return TempoMatch(rate, best, diff, diff > MAX_STRETCH + 1e-9)
 
 
-def tempo_note(bpm_a: float, bpm_b: float) -> str:
-    """Aviso corto si los tempos están demasiado lejos («» si no hace falta)."""
+def far_plan(bpm_a: float, bpm_b: float) -> tuple[str, int]:
+    """Con tempos lejanos: ("ramp", compases) o ("break", 2); ("", 0) si se igualan."""
     m = tempo_match(bpm_a, bpm_b)
-    if m.far:
-        return "Tempos muy distintos: sonará raro"
+    if not m.far:
+        return "", 0
+    if max(m.rate, 1 / m.rate) - 1 > BREAK_DIFF + 1e-9:     # 90 → 120 es un 33 %
+        return "break", BREAK_BARS
+    d = abs(bpm_b - bpm_a / m.octave)         # A contada en el tempo de B
+    return "ramp", int(np.clip(round(d / RAMP_BPM), RAMP_MIN, RAMP_MAX))
+
+
+def tempo_note(bpm_a: float, bpm_b: float) -> str:
+    """Aviso corto si los tempos están lejos («» si no hace falta)."""
+    mode, n = far_plan(bpm_a, bpm_b)
+    if mode == "ramp":
+        return f"Tempos lejanos: cambio de tempo en {n} compases"
+    if mode == "break":
+        return "Tempos muy lejanos: parón y entra la 2.ª"
     return ""
 
 
@@ -185,10 +209,12 @@ class MixPreview:
     overlap_start: float     # en la prueba (s): compás 1 de la intro de B
     swap: float              # cambio de graves
     overlap_end: float       # A ya no suena
-    bars: int                # compases de A que dura la mezcla
+    bars: int                # compases de A que dura la mezcla (o la rampa / el parón)
     bar_len: float           # duración de un compás (el de A)
     tempo: TempoMatch
     b_gain_db: float         # ganancia aplicada a B para igualar el volumen
+    mode: str = "mix"        # "mix" (B sobre A), "ramp" (rampa de tempo) o "break" (parón)
+    change_start: float = 0.0    # rampa / parón: dónde empieza (s, en la prueba)
 
     @property
     def duration(self) -> float:
@@ -205,6 +231,9 @@ def build(a_audio: np.ndarray, a_sections, a_bar: float,
     length, como arrange.Section); a_bar / b_bar: lo que dura un compás en cada una
     (Result.bar_len). Las versiones empiezan en el compás 1 (0:00) y tienen tempo fijo."""
     tm = tempo_match(240.0 / a_bar, 240.0 / b_bar)
+    if tm.far:
+        return _build_far(a_audio, a_sections, a_bar, b_audio, b_bar, tm, lead_bars,
+                          after_bars, match_level)
 
     # frase de mezcla, en compases de A (un compás de B dura `octave` compases de A)
     na = outro_bars(a_sections, a_bar) or DEFAULT_BARS
@@ -263,3 +292,70 @@ def build(a_audio: np.ndarray, a_sections, a_bar: float,
 
     tm = TempoMatch(rate, tm.octave, abs(rate - 1), tm.far)
     return MixPreview(out, t_in - lead, o0 / SR, sw / SR, o1 / SR, n, a_bar, tm, gain_db)
+
+
+def _build_far(a_audio: np.ndarray, a_sections, a_bar: float, b_audio: np.ndarray,
+               b_bar: float, tm: TempoMatch, lead_bars: int, after_bars: int,
+               match_level: bool) -> MixPreview:
+    """Tempos lejanos: A a su tempo; sus últimos compases aceleran o frenan compás a
+    compás hasta el tempo de B (lineal en BPM, el último ya al de B) con los graves −12 dB,
+    o con más de un 30 % se quedan sin graves (parón); B entra en el «1» siguiente a su
+    tempo, sin estirar."""
+    bpm_a, bpm_b = 240.0 / a_bar, 240.0 / b_bar
+    mode, n = far_plan(bpm_a, bpm_b)
+    a_end = version_end(a_sections) or a_audio.shape[1] / SR
+    n_all = max(int(math.floor(a_end / a_bar + 1e-6)), 1)
+    n = int(np.clip(n, 1, n_all))
+    t_ch = a_end - n * a_bar                                 # empieza el cambio (en A)
+    lead = math.floor(min(lead_bars * a_bar, t_ch) / a_bar + 1e-6) * a_bar
+    t0 = t_ch - lead
+
+    # A: lo de antes tal cual y los compases del cambio, cada uno a su velocidad
+    target = bpm_b * tm.octave                               # B contada en el tempo de A
+    anchors, t = [(t0, 0.0), (t_ch, lead)], lead
+    for j in range(n):
+        if mode == "ramp":
+            bpm_j = bpm_a + (target - bpm_a) * (j + 1) / n
+            t += 240.0 / bpm_j
+        else:
+            t += a_bar
+        anchors.append((t_ch + (j + 1) * a_bar, t))
+    o0 = int(round(t * SR))                                  # compás 1 de B en la prueba
+    after = max(int(after_bars), 1) * b_bar * max(tm.octave, 1.0)
+    total = o0 + int(round(after * SR))
+    a = ST.place(a_audio, anchors, 0.0, total, 0.0, 0.05) if ST.available() else \
+        np.zeros((2, total), np.float32)
+    if not ST.available():                                   # sin stretch: sin rampa
+        seg = a_audio[:, int(round(t0 * SR)):int(round(t0 * SR)) + total]
+        a[:, :seg.shape[1]] = seg
+    # los graves de A bajan durante el cambio (en un pulso) y A se va en el «1» de B
+    c0 = int(round(lead * SR))
+    low, _ = _split(a[:, c0:o0], RAMP_HZ)
+    g_end = 10 ** ((RAMP_BASS_DB if mode == "ramp" else BREAK_BASS_DB) / 20)
+    g = np.full(o0 - c0, g_end, np.float32)
+    k = min(int(a_bar / 4 * SR), o0 - c0)
+    g[:k] = np.linspace(1, g_end, k, dtype=np.float32)
+    a[:, c0:o0] -= low * (1 - g)
+    f = min(int(0.006 * SR), o0)
+    a[:, o0:] = 0
+    a[:, o0 - f:o0] *= np.linspace(1, 0, f, dtype=np.float32)
+
+    # B: desde su compás 1, a su tempo
+    b = np.zeros((2, total), np.float32)
+    seg = b_audio[:, :total - o0]
+    b[:, o0:o0 + seg.shape[1]] = seg
+    gain_db = 0.0
+    if match_level:
+        gain_db = float(np.clip(loudness_db(a_audio) - loudness_db(b_audio), -6.0, 6.0))
+        b *= np.float32(10 ** (gain_db / 20))
+    out = a + b
+    fi = min(int(0.02 * SR), total)
+    out[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
+    fo = min(int(b_bar / 4 * SR), total)
+    out[:, total - fo:] *= np.linspace(1, 0, fo, dtype=np.float32) ** 2
+    out = np.nan_to_num(out).astype(np.float32)
+    if np.abs(out).max() > 10 ** (-1 / 20):
+        out = true_peak_limit(out, -1.0)
+    t_in = o0 / SR
+    tm = TempoMatch(1.0, tm.octave, tm.diff, True)
+    return MixPreview(out, t0, t_in, t_in, t_in, n, a_bar, tm, gain_db, mode, lead)

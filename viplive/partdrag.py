@@ -41,6 +41,13 @@ Qué cambia cada borde (d > 0: hacia la derecha):
     tema_end     (ripple)  end_bar + d
     final_start  (roll)    end_bar + d, outro_bars − d    final_end (ripple) outro_bars + d
     En el Open Show no hay tema_start: el drop entra en un compás fuerte que se busca solo.
+    Con el tema recortado (body_cut, Clásico) Tema | Final mueve el corte:
+    final_start  (roll)    body_end + d, outro_bars − d   (el final a capela empieza ahí:
+                                                           lo que sigue tras el corte)
+    final_end    (ripple)  outro_bars + d                 (y los demás bordes fijan el
+                                                           corte en body_end)
+  Hype Intro
+    intro_end    (ripple)  intro_bars + d (la canción sigue entera desde su principio)
   Corta
     intro_end    (ripple)  intro_bars + d                 final_end (ripple) outro_bars + d
     body_end     borde derecho del último estribillo (ripple): body_end + d
@@ -49,7 +56,12 @@ Qué cambia cada borde (d > 0: hacia la derecha):
     intro_end    (ripple)  intro_bars + d
     a_bars       Voz de A | Entra B (ripple): a_bars (en compases de A; con doble tempo,
                  cada compás de A son 2 de la versión)
-    final_end    (ripple, «Solo esta voz»)  outro_bars + d
+    final_end    (ripple, «Solo esta voz» o B acortada)  outro_bars + d
+  Mashup «Primero A, luego B»
+    a_bars       borde derecho de A tal cual (ripple): a_bars (compases de A, como arriba);
+                 el puente o la rampa y B se desplazan
+    bridge       borde derecho del puente (ripple): bridge_bars + d (0–16; a 0, corte seco)
+    final_end    (ripple, B acortada)  outro_bars + d
 
 Una parte que se ha arrastrado hasta 0 compases (la intro del live si hay voz detrás, la
 de la corta y la del mashup; la voz del live detrás de la intro) no tiene clip, pero
@@ -76,17 +88,20 @@ import numpy as np
 from . import arrange as R
 
 MASH, MASH_B = "mashup", "mashup_b"          # (los de mashup.py, sin importarlo)
+MASH_A, MASH_X = "mashup_a", "mashup_x"
+BRIDGE_MAX = 16                               # el puente: 0–16 compases (medido 0–27)
 MAX_BARS = 32                                 # como los pasos de Ajustes (o lo que ya haya)
 EPS = 0.05                                    # s: dos bordes en el mismo sitio
 
-_LANE = {R.INTRO: "intro", R.BEAT_INTRO: "intro", R.OPEN_INTRO: "intro", R.ACAPELLA: "voz",
+_LANE = {MASH_A: "a", MASH_X: "a",
+         R.INTRO: "intro", R.BEAT_INTRO: "intro", R.OPEN_INTRO: "intro", R.ACAPELLA: "voz",
          MASH: "voz",
          R.FULL: "tema", R.LAST_HOOK: "tema", MASH_B: "tema",
          R.OUTRO: "final", R.BEAT_OUTRO: "final", R.TAIL: "final"}
 _SHORT = {R.INTRO: "Intro", R.BEAT_INTRO: "Intro", R.OPEN_INTRO: "Intro", R.ACAPELLA: "Voz",
           R.FULL: "Tema",
           R.LAST_HOOK: "Estribillo", R.OUTRO: "Final", R.BEAT_OUTRO: "Final",
-          R.TAIL: "Cola", MASH: "Voz", MASH_B: "Entra B"}
+          R.TAIL: "Cola", MASH: "Voz", MASH_B: "Entra B", MASH_A: "A", MASH_X: "Cambio"}
 
 
 @dataclass
@@ -188,12 +203,16 @@ def edges(result, params, analysis=None, voice_analysis=None) -> list[Edge]:
                         main.bars, sign, lo, hi, hs, wave, unit, fn, main.bars == 0))
 
     plan = getattr(result, "plan", None)
-    if plan is not None:
+    if plan is not None and getattr(plan, "structure", "over") == "seq":
+        _seq_edges(clips, params, plan, voice_analysis, add, handle)
+    elif plan is not None:
         _mash_edges(clips, params, plan, voice_analysis, add, handle)
     elif getattr(params, "kind", "live") in ("extended", "openshow"):
         _extended_edges(clips, params, analysis, add, handle)
     elif getattr(params, "kind", "live") == "short":
         _short_edges(clips, params, analysis, add, handle)
+    elif getattr(params, "hype_intro", False):
+        _hype_edges(clips, params, analysis, add, handle)
     else:
         _live_edges(clips, params, analysis, add, handle)
     # en la cinta de la onda, un solo agarre por borde (el primero)
@@ -236,39 +255,48 @@ def _live_edges(clips, p, a, add, handle):
     F = sum(c.bars for c in full)
     O = sum(c.bars for c in outro)
     voice_mode = p.vocal_start != "hook"
+    # Con el tema recortado (body_cut, Clásico) su corte se fija al mover cualquier otro
+    # borde: si no, el corte automático podría caer en otra frase.
+    cut = full[-1].b1 if getattr(p, "body_cut", False) and outro and full else None
+    pin = {"body_end": cut} if cut is not None else {}
 
     # Intro → (ripple) lo de después se desplaza
     if intro and len(clips) > len(intro):
         c = intro[-1]
         add("intro_end", c.t1, "ripple", c, 1, (0 if A else 1) - m, _cap(m) - m,
-            lambda d: {"intro_bars": m + d}, [handle(c, "end")])
+            lambda d: {"intro_bars": m + d, **pin}, [handle(c, "end")])
     elif not intro and voz and clips[0] is voz[0]:
         # sin intro (se arrastró a 0 compases; con voz detrás): se saca desde el principio
         c = _none(R.INTRO, clips[0])
         add("intro_end", c.t0, "ripple", c, 1, 0, _cap(0),
-            lambda d: {"intro_bars": d}, [handle(c, "end")])
+            lambda d: {"intro_bars": d, **pin}, [handle(c, "end")])
     # Voz desde más tarde (o antes) en la canción: la intro cubre lo que falta
     if voz and intro and voice_mode:
         c, sb = voz[0], voz[0].b0
         add("voz_start", c.t0, "roll", c, -1, max(-m, -sb), min(A - 1, _cap(m) - m),
-            lambda d: {"intro_bars": m + d, "start_bar": sb + d, "acapella_bars": A - d},
+            lambda d: {"intro_bars": m + d, "start_bar": sb + d, "acapella_bars": A - d,
+                       **pin},
             [handle(c, "start")], wave=False)
     elif not voz and intro and full and voice_mode:
         c, sb = full[0], full[0].b0
         add("tema_start", c.t0, "roll", c, -1, max(1 - m, -sb), min(F - 1, _cap(m) - m),
-            lambda d: {"intro_bars": m + d, "start_bar": sb + d},
+            lambda d: {"intro_bars": m + d, "start_bar": sb + d, **pin},
             [handle(c, "start")], wave=False)
     # Voz | Tema: dónde entra el tema (seguido en el original)
     if voz and full:
         c = voz[-1]
         add("voz_end", c.t1, "roll", c, 1, (0 if m else 1) - A, F - 1,
-            lambda d: {"acapella_bars": A + d}, [handle(c, "end"), handle(full[0], "start")])
+            lambda d: {"acapella_bars": A + d, **pin},
+            [handle(c, "end"), handle(full[0], "start")])
     elif not voz and intro and full and intro[-1].t1 > full[0].t0 - EPS:
         # sin voz (se arrastró a 0 compases detrás de la intro): se saca en su fila desde
         # donde entra el tema, que empieza igual de tarde
         c = _none(R.ACAPELLA, full[0])
         add("voz_end", c.t0, "roll", c, 1, 0, F - 1,
-            lambda d: {"acapella_bars": d}, [handle(c, "end")])
+            lambda d: {"acapella_bars": d, **pin}, [handle(c, "end")])
+    if cut is not None:
+        _cut_final_edges(clips, p, nb, full, outro, cut, add, handle)
+        return
     # Tema | Final: dónde empieza el final a capela (su fin se queda). Se guarda como
     # «los últimos compases cantados» hasta end_bar: con «el último estribillo» (si lo
     # encontró) el final es el mismo, pero ya no se busca al cambiar sus compases.
@@ -294,6 +322,56 @@ def _live_edges(clips, p, a, add, handle):
             min(_cap(O) - O, nb - eb),
             lambda d: {"outro_bars": O + d, "end_bar": eb + d, **last},
             [handle(outro[-1], "end")])
+
+
+def _cut_final_edges(clips, p, nb, full, outro, cut, add, handle):
+    """Tema | Final y el fin del Final de un live con el tema recortado (body_cut). El
+    borde Tema | Final mueve el corte (body_end) y el final a capela empieza ahí mismo
+    (con «lo que sigue tras el corte», seguido en el original); su fin se queda. Con el
+    final del estribillo o de los últimos compases, pasa a «los últimos compases
+    cantados» hasta donde acaba ahora (suena igual)."""
+    c = outro[0]
+    o1 = outro[-1].b1
+    O = sum(x.bars for x in outro)
+    nxt = p.outro_source == "next"
+    prev = next((x for x in reversed(clips) if x.t1 <= c.t0 + 1e-3), None)
+    if prev is not None:
+        hs = [handle(c, "start")] + ([handle(prev, "end")] if prev.kind == R.FULL else [])
+        # (con los últimos compases, el final a capela no puede empezar antes del compás 0)
+        lo = full[0].b0 + 1 - cut if nxt else max(full[0].b0 + 1 - cut, O - o1)
+        add("final_start", c.t0, "roll", c, -1, lo, O - 1,
+            lambda d: {"body_end": cut + d, "outro_bars": O - d,
+                       **({} if nxt else {"outro_source": "last", "end_bar": o1})}, hs)
+    add("final_end", outro[-1].t1, "ripple", outro[-1], 1, 1 - O,
+        min(_cap(O) - O, nb - o1),
+        lambda d: {"outro_bars": O + d, "body_end": cut,
+                   **({} if nxt else {"outro_source": "last", "end_bar": o1 + d})},
+        [handle(outro[-1], "end")])
+
+
+def _hype_edges(clips, p, a, add, handle):
+    """Hype Intro: la intro de ritmo se alarga o se acorta (ripple) y, si lleva final a
+    capela, sus bordes como en el live."""
+    nb = _nb(a, clips)
+    intro = _find(clips, R.BEAT_INTRO)
+    outro = _find(clips, R.OUTRO)
+    m = sum(c.bars for c in intro)
+    if intro and len(clips) > len(intro):
+        c = intro[-1]
+        add("intro_end", c.t1, "ripple", c, 1, -m, _cap(m) - m,
+            lambda d: {"intro_bars": m + d}, [handle(c, "end")])
+    if outro:
+        c = outro[0]
+        O = sum(x.bars for x in outro)
+        eb = outro[-1].b1
+        prev = next((x for x in reversed(clips) if x.t1 <= c.t0 + 1e-3), None)
+        if prev is not None and prev.kind == R.FULL:
+            add("final_start", c.t0, "roll", c, -1, prev.b0 + 1 - c.b0, O - 1,
+                lambda d: {"outro_bars": O - d, "end_bar": eb},
+                [handle(c, "start"), handle(prev, "end")])
+        add("final_end", outro[-1].t1, "ripple", outro[-1], 1, 1 - O,
+            min(_cap(O) - O, nb - eb),
+            lambda d: {"outro_bars": O + d, "end_bar": eb + d}, [handle(outro[-1], "end")])
 
 
 def _extended_edges(clips, p, a, add, handle):
@@ -395,6 +473,42 @@ def _mash_edges(clips, p, plan, va, add, handle):
             return {"a_bars": int(np.clip(round((n + d) / m), 4, a_max))}
         add("a_bars", c.t1, "ripple", c, 1, lo, hi, a_fn, [handle(c, "end")],
             unit=max(1, int(round(m))))
+    if outro:
+        O = sum(c.bars for c in outro)
+        add("final_end", outro[-1].t1, "ripple", outro[-1], 1, 1 - O, _cap(O) - O,
+            lambda d: {"outro_bars": O + d}, [handle(outro[-1], "end")])
+
+
+def _a_max(plan, va) -> int:
+    """Compases de A que puede durar su voz (hasta donde deja de cantar)."""
+    if va is None:
+        return max(plan.a_bars, 48)
+    nba = len(va.bar_times) - 1
+    e_a = int(np.clip(va.last_vocal_bar + 1, plan.s_a + 4, nba))
+    return max(4, 4 * ((e_a - plan.s_a) // 4))
+
+
+def _seq_edges(clips, p, plan, va, add, handle):
+    a_part = _find(clips, MASH_A)
+    bridge = _find(clips, MASH)
+    outro = _find(clips, R.BEAT_OUTRO)
+    m = float(plan.tempo.m) or 1.0
+    if a_part and len(clips) > len(a_part):
+        c = a_part[-1]
+        n_a, a_max = int(plan.a_bars), _a_max(plan, va)
+        if plan.bridge:                       # que le quede voz a A para el puente
+            a_max = max(n_a, a_max - int(np.ceil(plan.bridge / m)))
+        lo, hi = int(round((4 - n_a) * m)), int(round((a_max - n_a) * m))
+
+        def a_fn(d, n_a=n_a, m=m, a_max=a_max):
+            return {"a_bars": int(np.clip(n_a + round(d / m), 4, a_max))}
+        add("a_bars", c.t1, "ripple", c, 1, lo, hi, a_fn, [handle(c, "end")],
+            unit=max(1, int(round(m))))
+    if bridge:
+        c = bridge[-1]
+        n = sum(x.bars for x in bridge)
+        add("bridge", c.t1, "ripple", c, 1, -n, max(BRIDGE_MAX, n) - n,
+            lambda d: {"bridge_bars": n + d}, [handle(c, "end")])
     if outro:
         O = sum(c.bars for c in outro)
         add("final_end", outro[-1].t1, "ripple", outro[-1], 1, 1 - O, _cap(O) - O,

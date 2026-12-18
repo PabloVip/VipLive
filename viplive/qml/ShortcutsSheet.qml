@@ -19,7 +19,7 @@ Item {
             ["M", "Escuchar la mezcla con la siguiente"],
             ["+  −  0", "Acercar, alejar, ver la canción entera"] ] },
         { title: "Versión", keys: [
-            ["1 – 5", "Estilos de live mashup"],
+            ["1 – 6", "Estilos de live mashup"],
             ["X", "Live Mashup → Extended → Corta → Open Show"],
             ["V", "Onda ↔ pistas"],
             ["G", "El «1» del compás en el bombo más cercano"],
