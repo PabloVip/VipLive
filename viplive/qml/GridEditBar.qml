@@ -1,5 +1,6 @@
 // Editar rejilla: la barra de debajo de la onda (BPM, ×2 ÷2, Tap, el «1» aquí, mover
-// 1 ms, clic de metrónomo, qué rejilla y Listo). Si no cabe en una fila, baja a dos.
+// 1 ms, clic de metrónomo y qué rejilla; «Listo» es el botón Rejilla de abajo). Si no
+// cabe en una fila, baja a dos.
 import QtQuick
 
 Item {
@@ -107,13 +108,6 @@ Item {
             text: "Tempo fijo"; size: 30; fontSize: 12
             tip: "Sigue el tempo real de la canción: pásala a un tempo fijo (la media de sus pulsos)"
             onClicked: vl.gridFixed()
-        }
-        GlassButton {
-            objectName: "gridDone"
-            primary: true
-            icon: "check"; text: "Listo"; size: 30; fontSize: 12; iconSize: 14
-            tip: "Acabar y montar la versión con esta rejilla (Esc o R)"
-            onClicked: vl.setGridEdit(false)
         }
     }
 }

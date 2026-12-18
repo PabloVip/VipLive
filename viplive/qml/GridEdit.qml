@@ -23,8 +23,8 @@ Item {
     readonly property real anchor: info.anchor !== undefined ? info.anchor : 0
     readonly property real beatLen: info.bpm ? 60 / info.bpm : 0.5
     readonly property real beatPx: wv ? beatLen / Math.max(wv.viewLen, 1e-6) * width : 0
-    readonly property bool showBeats: beatPx >= 7
-    readonly property bool showBars: beatPx * 4 >= 7
+    readonly property bool showBeats: beatPx >= 10
+    readonly property bool showBars: beatPx * 4 >= 28    // (como la rejilla de la onda)
     // los pulsos que se ven, con una vista de margen por cada lado (lo que se arrastra
     // no desaparece a medio camino)
     readonly property int i0: lowerBound(wv ? wv.viewStart - wv.viewLen : 0)
@@ -126,13 +126,14 @@ Item {
                 }
                 onReleased: {
                     if (!moved) { ge.seek(ln.bt); return }
-                    var m = ge.mode, d = ge.dt, f = ge.fromT, to = ge.toT
-                    if (m === 1 && Math.abs(d) > 1e-6) ge.shift(d, ln.bt)
-                    else if (m === 2) ge.stretch(f, to)
-                    ge.mode = 0
+                    // (antes de avisar: con la rejilla nueva esta línea puede desaparecer)
+                    var m = ge.mode, d = ge.dt, f = ge.fromT, to = ge.toT, b = ln.bt, g = ge
+                    g.mode = 0
+                    if (m === 1 && Math.abs(d) > 1e-6) g.shift(d, b)
+                    else if (m === 2) g.stretch(f, to)
                 }
                 onCanceled: ge.mode = 0
-                onDoubleClicked: ge.downbeat(ln.bt)
+                onDoubleClicked: { var g = ge, b = ln.bt; g.downbeat(b) }
             }
         }
     }

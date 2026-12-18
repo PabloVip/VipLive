@@ -1104,7 +1104,7 @@ ApplicationWindow {
                 elide: Text.ElideRight
                 horizontalAlignment: Text.AlignRight
                 Layout.fillWidth: true
-                opacity: truncated && !vl.original ? 0 : 1
+                opacity: truncated && (!vl.original || vl.gridEdit) ? 0 : 1
             }
             GlassButton {
                 visible: vl.trimmed && !vl.original
@@ -1117,19 +1117,23 @@ ApplicationWindow {
                 model: ["Onda", "Pistas"]
                 itemHeight: 30; fontSize: 12
                 currentIndex: vl.lanesView ? 1 : 0
+                visible: !vl.gridEdit                // (editando la rejilla: sitio para la barra)
                 enabled: !vl.original
                 opacity: enabled ? 1 : 0.45
                 onActivated: (i) => vl.setLanesView(i === 1)
                 HoverHandler { id: viewHover }
                 ToolTipLite { text: "Ver la versión como onda o como pistas (V)"; show: viewHover.hovered }
             }
+            // Editar rejilla: el mismo botón la abre (Rejilla) y la cierra (Listo)
             GlassButton {
                 objectName: "gridBtn"
-                visible: win.cur.kind !== "mashup" && !vl.gridEdit
+                visible: win.cur.kind !== "mashup"
                 size: 30; fontSize: 12; iconSize: 14
-                icon: "wave"; text: "Rejilla"
-                tip: "Corregir la rejilla a mano sobre el original (R)"
-                onClicked: vl.setGridEdit(true)
+                primary: vl.gridEdit
+                icon: vl.gridEdit ? "check" : "wave"; text: vl.gridEdit ? "Listo" : "Rejilla"
+                tip: vl.gridEdit ? "Acabar y montar la versión con esta rejilla (Esc o R)"
+                                 : "Corregir la rejilla a mano sobre el original (R)"
+                onClicked: vl.setGridEdit(!vl.gridEdit)
             }
             ZoomControl {
                 label: wave.zoomLabel
