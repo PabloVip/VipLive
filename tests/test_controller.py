@@ -377,6 +377,28 @@ def test_models_notice_once_for_the_queue(ctl, tmp_path):
     assert FakeAnalyzer.made[1].warned is True and toasts == ["Primera vez: descargando…"]
 
 
+def test_kinds_open_show_and_short_styles(ctl):
+    """El selector tiene Open Show como 4.º tipo (y la X pasa por él); la Corta recuerda
+    si era la seguida (de serie) o la de salto."""
+    from viplive import controller as C
+    assert C.KINDS == ["live", "extended", "short", "openshow"]
+    ctl.setKind("openshow")
+    assert ctl.default_preset == "Open Show"
+    ctl.setKind("short")
+    assert ctl.default_preset == "Short Edit"
+    ctl.setPreset("Short Edit con salto")
+    ctl.setKind("live")
+    ctl.setKind("short")
+    assert ctl.default_preset == "Short Edit con salto"
+    seen = []
+    for _ in range(4):
+        ctl.toggleKind()
+        seen.append(C.R.PRESETS[ctl.default_preset].get("kind", "live"))
+    assert seen == ["openshow", "live", "extended", "short"]
+    names = {p["name"]: p["kind"] for p in ctl.presets}
+    assert names["Open Show"] == "openshow" and names["Short Edit con salto"] == "short"
+
+
 def role(c, i, name):
     m = c.model
     return m.data(m.index(i), Qt.UserRole + m.ROLES.index(name))

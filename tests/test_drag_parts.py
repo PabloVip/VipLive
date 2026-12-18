@@ -158,7 +158,9 @@ def test_hook_final_becomes_last_bars(track):
 
 
 def test_extended_and_short_mapping(track):
-    p = R.default_params(track, "Extended")
+    # el Extended de serie acaba con su propio final (ver test_extended_pro); con final
+    # instrumental, los bordes de siempre
+    p = replace(R.default_params(track, "Extended"), outro_bars=8)
     r = version(track, p)
     es = {e.id: e for e in PD.edges(r, p, track.analysis)}
     assert set(es) == {"intro_end", "tema_start", "tema_end", "final_start", "final_end"}

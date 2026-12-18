@@ -17,7 +17,8 @@ SUFFIX = " (Live Mashup)"
 # «Short Edit» es como llaman las DJ pools a la versión corta (otras: «Cut Mix», «Quick Hit»)
 # y «Hype Intro» la de intro de ritmo (201 de 216 en el USB del DJ lo llevan en el nombre)
 SUFFIXES = {"live": SUFFIX, "extended": " (Extended)", "short": " (Short Edit)",
-            "hype": " (Hype Intro)"}
+            "hype": " (Hype Intro)",
+            "openshow": " (Open Show)"}      # como lo escriben las pools: «… (Open Show)»
 
 
 def version_type(p) -> str:
@@ -39,7 +40,8 @@ def preset_suffix(name: str | None) -> str:
 
 # lista del XML de rekordbox para cada tipo (ver rekordbox.LISTS); «HYPE INTRO», como su
 # lista GENEROS/HypeIntro
-LISTS = {"live": "LIVE", "extended": "EXTENDED", "short": "CORTA", "hype": "HYPE INTRO"}
+LISTS = {"live": "LIVE", "extended": "EXTENDED", "short": "CORTA", "hype": "HYPE INTRO",
+         "openshow": "OPEN SHOW"}
 
 
 def list_for(p: LiveParams | None) -> str:

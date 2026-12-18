@@ -159,6 +159,15 @@ def cached_analysis(path: str, model: str, hints) -> A.Analysis | None:
         return None
     if not a.var_checked or a.grid_rev < A.GRID_REV:
         return None
+    if a.vocal_rev < A.VOCAL_REV:
+        # el nivel de la voz (dónde empieza a cantar): basta con leer la voz, una vez
+        try:
+            import soundfile as sf
+            v, _ = sf.read(cdir / "vocals.flac", dtype="float32", always_2d=True)
+            A.refresh_vocal_levels(a, {"vocals": v.T})
+            A._write_json(f, a)
+        except Exception:
+            return None
     try:
         (cdir / "last_used").touch()          # como al leer las pistas: «usada ahora»
     except OSError:

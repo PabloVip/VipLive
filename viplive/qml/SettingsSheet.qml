@@ -10,7 +10,9 @@ Glass {
     readonly property bool has: p.intro_bars !== undefined
     readonly property bool ext: p.kind === "extended"       // versión extended
     readonly property bool short: p.kind === "short"        // versión corta
-    readonly property bool beat: ext || short               // intro y final con ritmo (no live)
+    readonly property bool jump: short && p.short_style === "jump"   // la corta con salto
+    readonly property bool os: p.kind === "openshow"        // Open Show
+    readonly property bool beat: ext || short || os         // no live (intro y final de DJ)
     readonly property var rh: vl.rhythm
     readonly property var out: vl.output
     readonly property var w: vl.watch
@@ -83,13 +85,14 @@ Glass {
                     }
                 }
                 SettingRow {
-                    visible: sheet.beat || sheet.p.vocal_start !== "hook"
+                    visible: !sheet.os && (sheet.beat || sheet.p.vocal_start !== "hook")
                     label: "Empieza a cantar"; hint: sheet.beat ? "La canción empieza aquí, tras la intro" : "Compás de la canción original"
                     Stepper { value: sheet.p.start_bar || 1; from: 1; to: sheet.p.max_bar || 999; onMoved: (v) => vl.setParam("start_bar", v) }
                 }
                 SettingRow {
-                    label: sheet.beat ? "Intro con ritmo" : "Intro melódica"
-                    hint: sheet.ext ? "Con 0 se queda la intro original"
+                    label: sheet.os ? "Intro con el estribillo" : sheet.beat ? "Intro con ritmo" : "Intro melódica"
+                    hint: sheet.os ? "La mitad voz y pads; luego entran el bajo y los charles"
+                        : sheet.ext ? "Con 0 se queda la intro original"
                         : sheet.short ? "Con 0 empieza directamente cantando" : ""
                     Stepper { value: sheet.p.intro_bars || 0; step: 4; to: 32; suffix: "comp."; onMoved: (v) => vl.setParam("intro_bars", v) }
                 }
@@ -104,7 +107,7 @@ Glass {
                     Toggle { checked: !!sheet.p.bass_second_half; onToggled: (on) => vl.setParam("bass_second_half", on) }
                 }
                 SettingRow {
-                    visible: sheet.short
+                    visible: sheet.jump
                     label: "Estribillos"; hint: "Con 1, de la 1.ª estrofa salta al último"
                     Segmented {
                         model: ["1", "2", "3"]
@@ -113,13 +116,14 @@ Glass {
                     }
                 }
                 ListenButton {
-                    visible: sheet.short
+                    visible: sheet.jump
                     text: "Escuchar el salto"; onClicked: vl.preview("cut")
                 }
                 SettingRow {
+                    visible: !sheet.os
                     label: sheet.beat ? "Final instrumental" : "Final a capela"
-                    hint: sheet.ext ? "Con 0 se queda el final original"
-                        : sheet.short ? "Con 0 acaba con el último estribillo" : ""
+                    hint: sheet.ext ? "Con 0 (lo de serie), el tema hasta su propio final"
+                        : sheet.short ? "Con 0 acaba con el tema" : ""
                     Stepper { value: sheet.p.outro_bars || 0; step: 4; to: 32; suffix: "comp."; onMoved: (v) => vl.setParam("outro_bars", v) }
                 }
                 SettingRow {
@@ -184,7 +188,7 @@ Glass {
             }
             Card {
                 visible: sheet.has
-                SubTitle { text: sheet.beat ? "Cuando entra la voz" : "Cuando entra el tema" }
+                SubTitle { text: sheet.os ? "El drop" : sheet.beat ? "Cuando entra la voz" : "Cuando entra el tema" }
                 SettingRow {
                     label: "Preparación"
                     Picker { options: vl.choices.build; current: sheet.p.build || "none"; onPicked: (k) => vl.setParam("build", k) }
@@ -211,7 +215,7 @@ Glass {
                     label: "Volumen de los efectos"
                     GlassSlider { width: 130; value: sheet.p.fx_level !== undefined ? sheet.p.fx_level : 0.7; onMoved: (v) => vl.setParam("fx_level", v) }
                 }
-                ListenButton { text: sheet.beat ? "Escuchar la entrada de la voz" : "Escuchar la entrada del tema"; onClicked: vl.preview("drop") }
+                ListenButton { text: sheet.os ? "Escuchar el drop" : sheet.beat ? "Escuchar la entrada de la voz" : "Escuchar la entrada del tema"; onClicked: vl.preview("drop") }
             }
             Card {
                 visible: sheet.has && (sheet.p.outro_bars || 0) > 0
@@ -300,7 +304,7 @@ Glass {
             Group { text: "Al exportar" }
             Card {
                 SettingRow {
-                    label: "Volumen"
+                    label: "Volumen"; hint: "El Extended, la Corta y el Open Show quedan al volumen del original"
                     Segmented {
                         model: sheet.out.lufsOptions
                         currentIndex: sheet.out.lufs

@@ -30,10 +30,17 @@ Qué cambia cada borde (d > 0: hacia la derecha):
     final_end    borde derecho del Final (ripple)         outro_bars + d y end_bar + d
                  (con «el final sale del último estribillo» pasa a «los últimos compases
                  cantados» hasta end_bar: suena lo mismo, pero ya no se busca el estribillo)
-  Extended
+  Extended (y Open Show)
     intro_end    (ripple)  intro_bars + d                 tema_start (roll) intro_bars + d,
-    tema_end     (ripple)  end_bar + d                                      start_bar + d
+                                                                            start_bar + d
+    · con su propio final (outro_bars = 0, lo de serie):
+    tema_end     (ripple)  body_end = fin + d (hasta el final del tema; más a la izquierda
+                           se corta antes y se apaga en 2 pulsos; el bucle de ritmo
+                           automático del final solo va con el final entero)
+    · con final instrumental (outro_bars > 0):
+    tema_end     (ripple)  end_bar + d
     final_start  (roll)    end_bar + d, outro_bars − d    final_end (ripple) outro_bars + d
+    En el Open Show no hay tema_start: el drop entra en un compás fuerte que se busca solo.
     Con el tema recortado (body_cut, Clásico) Tema | Final mueve el corte:
     final_start  (roll)    body_end + d, outro_bars − d   (el final a capela empieza ahí:
                                                            lo que sigue tras el corte)
@@ -87,10 +94,12 @@ MAX_BARS = 32                                 # como los pasos de Ajustes (o lo 
 EPS = 0.05                                    # s: dos bordes en el mismo sitio
 
 _LANE = {MASH_A: "a", MASH_X: "a",
-         R.INTRO: "intro", R.BEAT_INTRO: "intro", R.ACAPELLA: "voz", MASH: "voz",
+         R.INTRO: "intro", R.BEAT_INTRO: "intro", R.OPEN_INTRO: "intro", R.ACAPELLA: "voz",
+         MASH: "voz",
          R.FULL: "tema", R.LAST_HOOK: "tema", MASH_B: "tema",
          R.OUTRO: "final", R.BEAT_OUTRO: "final", R.TAIL: "final"}
-_SHORT = {R.INTRO: "Intro", R.BEAT_INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema",
+_SHORT = {R.INTRO: "Intro", R.BEAT_INTRO: "Intro", R.OPEN_INTRO: "Intro", R.ACAPELLA: "Voz",
+          R.FULL: "Tema",
           R.LAST_HOOK: "Estribillo", R.OUTRO: "Final", R.BEAT_OUTRO: "Final",
           R.TAIL: "Cola", MASH: "Voz", MASH_B: "Entra B", MASH_A: "A", MASH_X: "Cambio"}
 
@@ -198,7 +207,7 @@ def edges(result, params, analysis=None, voice_analysis=None) -> list[Edge]:
         _seq_edges(clips, params, plan, voice_analysis, add, handle)
     elif plan is not None:
         _mash_edges(clips, params, plan, voice_analysis, add, handle)
-    elif getattr(params, "kind", "live") == "extended":
+    elif getattr(params, "kind", "live") in ("extended", "openshow"):
         _extended_edges(clips, params, analysis, add, handle)
     elif getattr(params, "kind", "live") == "short":
         _short_edges(clips, params, analysis, add, handle)
@@ -367,7 +376,8 @@ def _hype_edges(clips, p, a, add, handle):
 
 def _extended_edges(clips, p, a, add, handle):
     nb = _nb(a, clips)
-    intro = _find(clips, R.BEAT_INTRO)
+    openshow = getattr(p, "kind", "") == "openshow"
+    intro = _find(clips, R.OPEN_INTRO if openshow else R.BEAT_INTRO)
     full = _find(clips, R.FULL)
     outro = _find(clips, R.BEAT_OUTRO)
     if not full:
@@ -378,11 +388,23 @@ def _extended_edges(clips, p, a, add, handle):
     F = eb - sb
     if intro:
         c = intro[-1]
-        add("intro_end", c.t1, "ripple", c, 1, 1 - m, _cap(m) - m,
+        # (la intro del Open Show, de 4 compases como poco: con menos no hay subida)
+        add("intro_end", c.t1, "ripple", c, 1, (4 if openshow else 1) - m, _cap(m) - m,
             lambda d: {"intro_bars": m + d}, [handle(c, "end")])
-        add("tema_start", full[0].t0, "roll", full[0], -1, max(1 - m, -sb),
-            min(F - 1, _cap(m) - m), lambda d: {"intro_bars": m + d, "start_bar": sb + d},
-            [handle(full[0], "start")], wave=False)
+        if not openshow:
+            F0 = full[0].b1 - sb
+            add("tema_start", full[0].t0, "roll", full[0], -1, max(1 - m, -sb),
+                min(F0 - 1, _cap(m) - m),
+                lambda d: {"intro_bars": m + d, "start_bar": sb + d},
+                [handle(full[0], "start")], wave=False)
+    if openshow or not getattr(p, "outro_bars", 0):
+        # con su propio final: el borde derecho del tema lo corta antes (body_end); el
+        # bucle de ritmo que se pone solo al final no se arrastra
+        last = full[-1]
+        end = last.b1
+        add("tema_end", last.t1, "ripple", last, 1, sb + 1 - end, nb - end,
+            lambda d: {"body_end": end + d}, [handle(last, "end")])
+        return
     if outro:
         add("tema_end", full[-1].t1, "ripple", full[-1], 1, 1 - F, nb - eb,
             lambda d: {"end_bar": eb + d}, [handle(full[-1], "end")])
