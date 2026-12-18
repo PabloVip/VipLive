@@ -283,6 +283,21 @@ def test_extended_keeps_original_level(structured):
     assert np.abs(live.audio).max() <= 10 ** (-1 / 20) + 1e-3
 
 
+def test_keep_level_with_tempo_or_key_is_limited(structured):
+    """Extended, corta y open show con otro tempo o tono: el tema ya no es el original
+    (el estiramiento sube los picos) y se limita entero al pico del original; antes
+    quedaba sin limitar, por encima de 0 dBFS, y se recortaba al exportar."""
+    pytest.importorskip("python_stretch")
+    t, bt = structured
+    hot = replace(t, mix=t.mix * np.float32(1.4), stems={k: v * np.float32(1.4) for k, v in
+                                                          t.stems.items()}, _loud={})
+    for name in ("Extended", "Short Edit", "Open Show"):
+        p = R.default_params(hot, name)
+        for tk in ({"semitones": 2}, {"target_bpm": round(hot.analysis.grid.bpm * 1.05)}):
+            r = R.render(hot, replace(p, **tk))
+            assert 20 * np.log10(AU.true_peak(r.audio)) <= 0.3, (name, tk)
+
+
 def test_cached_analysis_adds_vocal_levels_from_the_voice(tmp_path, monkeypatch):
     """Al abrir la sesión, una canción ya preparada con un análisis de antes se completa
     leyendo solo la voz separada (no todo el audio), y se guarda."""

@@ -2128,6 +2128,10 @@ def master_audio(t: Track | None, p, out: np.ndarray, secs: list[Section]) -> np
     lim = true_peak_limit(out, ceil)
     if lim is out:
         return out
+    if tempo_rate(t.analysis, p) != 1.0 or key_shift(p):
+        # con otro tempo o tono el tema ya no es el original: el estiramiento mueve los
+        # picos (+2–7 dB) y sin limitar se recortaba al exportar (distorsión)
+        return lim
     n = out.shape[1]
     keep = np.zeros(n, np.float32)              # 1 = como el original (sin limitar)
     for s in secs:
