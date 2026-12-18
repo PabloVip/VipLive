@@ -231,7 +231,7 @@ def test_lufs_setting_reaches_mashups(ctl, tmp_path, monkeypatch):
     ready_songs(ctl, tmp_path, "a.mp3", "b.mp3")
     ctl.makeMashup(0, 1)
     mash = ctl.items[1]
-    assert mash.mash["params"].lufs is None
+    assert mash.mash["params"].lufs == C.DEFAULT_LUFS == -8.0    # instalación nueva
     ctl.setOutput("lufs", 1)
     assert mash.mash["params"].lufs == C.LUFS[1][0]
     ctl.save_session()

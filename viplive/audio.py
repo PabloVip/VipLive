@@ -415,6 +415,36 @@ def true_peak_limit(audio: np.ndarray, ceiling_db: float = -1.0) -> np.ndarray:
     return audio if gain is None else audio * gain
 
 
+# Desde este volumen (el −8 de los packs) se compensa lo que baja el limitador. Los de
+# antes (−9, −11, −14) siguen como siempre: normalizar y limitar.
+LOUD_FROM = -8.5
+
+
+def master(audio: np.ndarray, target: float | None = None, ceiling_db: float = -1.0
+           ) -> np.ndarray:
+    """Normaliza a target LUFS (si hay) y limita el pico real a ceiling_db. El limitador
+    baja el volumen de lo que tiene picos (una versión llevada a −8 LUFS se quedaba en
+    −9,4 tras el limitador): con target ≥ LOUD_FROM, si queda más de 0,2 dB por debajo,
+    se sube lo que falta y se vuelve a limitar (como mucho tres veces y +4 dB en total).
+    Los packs de las pools llegan a −8 a costa de picos por encima de 0 dB; aquí el techo
+    sigue en −1 dBTP."""
+    if target is None:
+        return true_peak_limit(audio, ceiling_db)
+    x = normalize_lufs(audio, target)
+    out = true_peak_limit(x, ceiling_db)
+    if target < LOUD_FROM:
+        return out
+    extra = 0.0
+    for _ in range(3):
+        cur = lufs(out)
+        short = target - cur
+        if not np.isfinite(cur) or short <= 0.2 or extra >= 4.0:
+            break
+        extra = min(extra + short * 1.4, 4.0)
+        out = true_peak_limit(x * np.float32(10 ** (extra / 20)), ceiling_db)
+    return out
+
+
 def true_peak_gain(audio: np.ndarray, ceiling_db: float = -1.0) -> np.ndarray | None:
     """La ganancia (una por muestra) del limitador de true_peak_limit, o None si no hace
     falta limitar. Sirve para aplicar el mismo limitador a varias pistas que suman una

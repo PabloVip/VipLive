@@ -80,6 +80,7 @@ ApplicationWindow {
     Shortcut { sequence: "3"; enabled: win.ready; onActivated: vl.presetAt(2) }
     Shortcut { sequence: "4"; enabled: win.ready; onActivated: vl.presetAt(3) }
     Shortcut { sequence: "5"; enabled: win.ready; onActivated: vl.presetAt(4) }
+    Shortcut { sequence: "6"; enabled: win.ready; onActivated: vl.presetAt(5) }
     Shortcut { sequence: "X"; enabled: win.ready; onActivated: vl.toggleKind() }
     Shortcut { sequence: "O"; enabled: win.ready; onActivated: vl.toggleOriginal() }
     Shortcut { sequence: "V"; enabled: win.ready; onActivated: vl.toggleLanesView() }

@@ -1111,13 +1111,20 @@ def analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], model: s
 OCTAVE_TOL = 0.03      # el BPM del archivo tiene que cuadrar (×1, ×2 o ×½) con un 3 %
 
 
-def octave_factor(measured: float, ref: float, tol: float = OCTAVE_TOL) -> float | None:
+def octave_factor(measured: float, ref: float, tol: float = OCTAVE_TOL,
+                  fold: bool = True) -> float | None:
     """Por cuánto multiplicar el BPM medido para que coincida con el del archivo: 1, 2
-    o 0,5. None si no cuadra con ninguno (el nombre puede hablar de otra versión)."""
+    o 0,5. None si no cuadra con ninguno (el nombre puede hablar de otra versión).
+    Con fold, doblar o partir solo vale si el tempo que sale queda en [BPM_MIN, BPM_MAX]:
+    muchas etiquetas (y rekordbox) cuentan el reguetón a doble tempo («176» en una de 88,
+    «190» en una de 95; 2 de 12 originales del USB salían así a doble tempo) y un tema de
+    trap a 140 etiquetado «70» sigue a 140."""
     if not measured or not ref:
         return None
     for f in (1.0, 2.0, 0.5):
         if abs(measured * f / ref - 1) <= tol:
+            if fold and f != 1.0 and not BPM_MIN - 0.5 <= measured * f <= BPM_MAX + 0.5:
+                return None
             return f
     return None
 

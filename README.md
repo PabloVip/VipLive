@@ -20,8 +20,8 @@ una cuenta de Apple, la primera vez hay que abrirla con clic derecho → Abrir.
 
 1. **Suelta canciones** (o carpetas) en la ventana o sobre el icono del Dock. Se preparan
    en cola y aparecen en la lista de la izquierda.
-2. **Elige un estilo**: Hype (por defecto), Clásico (como tus ejemplos), Estribillo,
-   Solo final o Solo entrada.
+2. **Elige un estilo**: Hype (por defecto), Clásico (como los live de las pools), Hype
+   Intro, Estribillo, Solo final o Solo entrada.
 3. **Escucha**: pulsa una parte o la onda para ir a ella.
 4. **Exporta**: elige carpeta y formato abajo y pulsa **Exportar** (o **Exportar todas**).
 
@@ -31,6 +31,35 @@ BPM y el «1» del compás, volumen y qué poner en el nombre del archivo.
 La lista de canciones y lo que hayas tocado en cada una se guarda solo: al volver a abrir
 la app sigue como la dejaste. Con clic derecho en una canción puedes verla en el Finder o
 quitarla; la papelera de arriba quita las ya exportadas o vacía la lista.
+
+**Clásico** (la receta de los live de las DJ pools, medida compás a compás en 34 lives
+del USB del DJ y comparada con sus originales en 23):
+- 8 compases de intro: 4 de melodía sola (unos 11 dB por debajo del tema) y 4 con batería
+  y bajo sacados del arranque del tema (unos 2 dB por debajo), como los pro.
+- 4 compases a capela antes del tema (voz y melodía; el bajo en la 2.ª mitad). 0 si la
+  canción ya canta con su ritmo desde que entra la voz; si su batería entra más tarde, la
+  voz entra 4 compases antes de la batería (lo cantado antes se salta; los pro no ponen
+  intros a capela largas). Con el borde de la voz se puede llevar a 8.
+- El tema **recortado** (como los pro: cortan hacia el 57 % del original y usan la mitad
+  de sus compases): acaba al final de una frase de 8 compases entre 32 y 48 compases
+  cantados, la más cercana al 57 %, sin saltar al último estribillo.
+- Salida del ritmo: el instrumental suena en el «1» y para, con una cola de eco (−7,
+  −11, −15… dB por pulso, como lo medido); la voz sigue seca.
+- Final: 8 compases a capela (unos 6 dB por debajo del tema, sin melodía) con **lo que
+  sigue tras el corte**, así la letra no salta, y el eco de la última palabra (unos
+  2,5 s). Sin el final instrumental del original. En Ajustes, el final a capela puede ser
+  el primer estribillo o los últimos compases cantados.
+- El borde Tema | Final se arrastra: mueve el corte (y el final a capela empieza ahí).
+
+**Hype Intro** (como las 201 «Hype Intro» del USB; 30 medidas): 8 compases de batería y
+bajo del primer estribillo (o de la frase con más ritmo), casi al nivel del tema (unos
+−1 dB tras el limitador; los pro, −1,8),
+y después **la canción original desde su principio y hasta su propio final**, sin a capela,
+sin redoble y sin eco. Si la canción empieza sin su batería (una intro cantada), la de la
+intro sigue debajo hasta que entra la suya: −8 dB en el primer compás, −14 en el segundo
+(deja sitio a la voz) y otra vez −8. Se exporta como « (Hype Intro)» (con la Camelot en el
+nombre como los live) y va a la lista `HYPE INTRO` del XML. La intro se alarga o se acorta
+arrastrando su borde.
 
 **Extended** (estilo aparte): la canción entera con 8 compases de intro y 8 de final
 instrumentales para mezclar, como los extended de DJ (medido en 13 de ellos). La intro
@@ -59,9 +88,9 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   cuadrar la mezcla, que al entrar la voz se puede cortar o dejar que siga 1 o 2 compases
   apagándose con un filtro (como en las Hype Intro), la voz que entra sola 1 o 2 compases
   (sin melodía ni bajo) y melodía filtrada que se abre hasta que entra la voz.
-- Hype sigue lo medido en tus Hype Intro: intro sin filtrar con batería, que se apaga al
-  entrar la voz mientras esta suena sola un compás, redoble de menos a más y el tema
-  entra limpio, sin golpe de platillo (se pueden activar en Ajustes).
+- Hype (con efectos): intro sin filtrar con batería, que se apaga al entrar la voz
+  mientras esta suena sola un compás, redoble de menos a más y el tema entra limpio, sin
+  golpe de platillo (se pueden activar en Ajustes).
 - Cuando entra el tema: preparación de 1, 2 o 4 compases (redoble de caja sacado de la
   propia canción, subida de ruido, filtro que quita los graves o repetición de la voz),
   silencio en el último pulso y golpe de platillo en el «1». La voz entra siempre seca.
@@ -70,7 +99,7 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 
 - **Espacio**: escuchar / pausa. **G**: hace «1» del compás el golpe de bombo más cercano
   al cursor. **⌘O**: añadir canciones. **⌘E**: exportar. **⇧⌘E**: exportar todas.
-  **↑ / ↓**: canción anterior / siguiente. **1–5**: estilos de live. **X**: Live Mashup →
+  **↑ / ↓**: canción anterior / siguiente. **1–6**: estilos de live. **X**: Live Mashup →
   Extended → Corta. **O**: versión ↔ original. **V**: onda ↔ pistas. **M**: escuchar la mezcla con la siguiente. **⌘Z / ⇧⌘Z**: deshacer / rehacer. **?** (o el botón «?» junto a Ajustes): todos
   los atajos y gestos en una hoja.
 - **Escuchar la mezcla** (botón «Mezcla» entre dos canciones de la lista, clic derecho →
@@ -165,7 +194,8 @@ colores de la carátula de la canción.
   DJ pools: el comentario (su URL o la tonalidad y energía de Mixed In Key del original),
   el «Mix Name» (TIT3) ni ninguna etiqueta cuyo valor sea una URL. El comentario queda
   vacío.
-- Nombre: `Original (Live Mashup) [BPM].mp3`. Los live mashup llevan además la tonalidad
+- Nombre: `Original (Live Mashup) [BPM].mp3` (`(Hype Intro)` en ese estilo). Los live mashup
+  y las Hype Intro llevan además la tonalidad
   Camelot (`[8A]`) si la del original es fiable (de su etiqueta o su nombre, p. ej. de
   Mixed In Key), como el 61 % de los Live de una biblioteca real; con «Tonalidad en el
   nombre» la llevan todos, también con la detectada (aproximada).
@@ -174,7 +204,11 @@ colores de la carátula de la canción.
   pools y los renombradores (`[None]`, `[Reggaeton]`, `[89-123]`, `(Boxremixes)`,
   `[LOW-QL]`, `085 - Artista - …`, `@usuario`). Lo que es del título se queda:
   `(Remix)`, `(feat. X)`, `(Original Mix)`, `A x B`.
-- Volumen: original, o normalizado a LUFS. Siempre con limitador de pico real a −1 dB.
+- Volumen: −8 LUFS de serie en una instalación nueva (los packs de las pools suenan a
+  −8,3 los live y −8,0 las Hype Intro), −9, −11, −14 o el original; si ya habías elegido
+  uno, se respeta. Siempre con limitador de pico real a −1 dB: si el limitador baja el
+  volumen, se sube lo que falta y se vuelve a limitar, así llega al elegido (antes se
+  quedaba 1–1,5 dB por debajo). Los pro llegan a −8 con picos por encima de 0 dB; aquí no.
 - **XML para rekordbox** (`VipLive_rekordbox.xml` en la carpeta de salida) con la rejilla
   (con tempo variable, una marca de tempo por compás) y los hot cues en los pads como se
   usan en el XDJ (sacado de los cues de una biblioteca real, 511 pistas: A+E o solo A,
@@ -188,7 +222,7 @@ colores de la carátula de la canción.
     Como mucho 5; un estribillo nunca va en E.
   - Una sola **memory cue**, en el compás 1: con *Auto Cue* en MEMORY la pista se carga
     ahí.
-  - Listas: una carpeta «VipLive» con una lista por tipo (`LIVE`, `EXTENDED`, `CORTA`,
+  - Listas: una carpeta «VipLive» con una lista por tipo (`LIVE`, `HYPE INTRO`, `EXTENDED`, `CORTA`,
     `MASHUP`, `ACAPELLA`, `INSTRUMENTAL`, `STEMS`) y `Fechas/DD-MM-AAAA` con lo
     exportado cada día. Se rehacen en cada exportación sin duplicar pistas.
 
@@ -215,7 +249,7 @@ colores de la carátula de la canción.
 |---|---|
 | Separar la voz | Mel-Band RoFormer «Kim Vocal 2» ([pesos](https://huggingface.co/KimberleyJSN/melbandroformer), MIT; código de [ZFTurbo](https://github.com/ZFTurbo/Music-Source-Separation-Training), MIT), en la GPU del Mac: a capelas con muchos menos restos de instrumentos (SDR de la voz 11,0 dB frente a 8,3 de Demucs en el banco Multisong de MVSEP) |
 | Separar batería, bajo y melodía | [Demucs](https://github.com/facebookresearch/demucs) (`htdemucs_ft`) sobre el instrumental; la melodía es lo que queda, así las cuatro pistas suman la canción |
-| Tempo | rejilla de tempo fijo ajustada a los golpes de batería y bajo, y después a donde empieza el golpe del bombo (±1 ms; en los bombos con barrido de tono, como los 808, el grave llega 10–40 ms más tarde y la línea no se va con él). Si la canción se tocó sin claqueta y el tempo se mueve (≥ 13 ms de deriva), la rejilla sigue los pulsos reales de beat_this pegados al bombo, compás a compás |
+| Tempo | si la etiqueta o el nombre del archivo dicen el doble o la mitad, se dobla o se parte solo si el resultado queda entre 76 y 152 BPM (muchas etiquetas cuentan el reguetón a doble tempo: «176» en una de 88) · rejilla de tempo fijo ajustada a los golpes de batería y bajo, y después a donde empieza el golpe del bombo (±1 ms; en los bombos con barrido de tono, como los 808, el grave llega 10–40 ms más tarde y la línea no se va con él). Si la canción se tocó sin claqueta y el tempo se mueve (≥ 13 ms de deriva), la rejilla sigue los pulsos reales de beat_this pegados al bombo, compás a compás |
 | «1» del compás | votación entre [beat_this](https://github.com/CPJKU/beat_this), [All-In-One](https://github.com/ssmall256/all-in-one-mlx) y una heurística propia (bombo, cambios de acorde, entradas de instrumentos) |
 | Partes de la canción y estribillo | All-In-One (versión para Apple Silicon), con respaldo propio por repetición |
 | Rejilla de rekordbox | lectura directa de sus archivos de análisis (`ANLZ0000.DAT`) |
