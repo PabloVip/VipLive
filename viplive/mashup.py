@@ -867,9 +867,7 @@ def _finish(out: np.ndarray, end: int, p: MashParams, master: bool) -> np.ndarra
     out[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
     out = np.nan_to_num(out).astype(np.float32)
     if master:
-        if p.lufs is not None:
-            out = normalize_lufs(out, p.lufs)
-        out = true_peak_limit(out, -1.0)
+        out = AU_master(out, p.lufs)      # (con la subida que falta a −8, como «over»)
     return out
 
 

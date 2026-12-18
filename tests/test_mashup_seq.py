@@ -591,3 +591,15 @@ def test_seq_a_bars_edge_limit_with_ramp(voice):
         e2 = PD.find(PD.edges(seq_version(voice, tb, q), q, tb.analysis, voice.analysis),
                      "a_bars")
         assert e2.bar == e.bar + d
+
+
+def test_seq_master_like_over(voice, monkeypatch):
+    """«Primero A, luego B» acaba con el mismo volumen final que «over» (audio.master: a
+    −8 LUFS se sube lo que le quita el limitador); antes se quedaba en normalizar y
+    limitar, más bajo que las demás versiones."""
+    calls = []
+    real = MX.AU_master
+    monkeypatch.setattr(MX, "AU_master", lambda x, t: (calls.append(t), real(x, t))[1])
+    tb = base(94)
+    MX.render(voice, tb, MX.MashParams(structure="seq", clean_vocals=False, lufs=-8.0))
+    assert calls == [-8.0]
