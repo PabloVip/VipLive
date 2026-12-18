@@ -41,6 +41,7 @@ import numpy as np
 
 from . import arrange as R
 from . import mashup as MX
+from . import mashup3base as MB
 from . import stretch as ST
 from .analysis import level_db
 from .audio import SR, lufs
@@ -116,7 +117,10 @@ def chain_tempos(bpms: list[float], transition: bool = False) -> Tempos:
 
 
 def heard_tempos(bpms: list[float], p: MX.MashParams) -> list[float]:
-    """Los tempos que se oyen, en orden y sin repetir (para el nombre: «Mashup 88-104»)."""
+    """Los tempos que se oyen, en orden y sin repetir (para el nombre: «Mashup 88-104»).
+    Con «Una base, dos voces», uno: el de la base."""
+    if MB.usable(bpms, p):
+        return [float(bpms[MB.base_index(bpms, p)])]
     tr = p.kind == "transition"
     tm = chain_tempos(bpms, tr)
     out: list[float] = []
@@ -137,8 +141,20 @@ def name_suffix(bpms: list[float], p: MX.MashParams) -> str:
 
 
 def chain_bpm(bpms: list[float], p: MX.MashParams) -> float:
-    """El tempo del final (el de la última canción, que no se estira)."""
+    """El tempo del final (el de la última canción, que no se estira; con «Una base, dos
+    voces», el de la base)."""
+    if MB.usable(bpms, p):
+        return float(bpms[MB.base_index(bpms, p)])
     return float(bpms[-1])
+
+
+def chain_camelot(analyses: list, p: MX.MashParams) -> str | None:
+    """La tonalidad del mashup: la de la última canción (con «Una base, dos voces», la
+    de la base)."""
+    bpms = [a.grid.bpm for a in analyses]
+    if MB.usable(bpms, p):
+        return analyses[MB.base_index(bpms, p)].camelot
+    return analyses[-1].camelot
 
 
 # --------------------------------------------------------------------------- estructura
@@ -254,8 +270,16 @@ def _vocal_mean(a, k0: int, k1: int) -> float:
     return float(np.mean(vf)) if len(vf) else 0.0
 
 
-def plan(tracks: list[R.Track], p: MX.MashParams) -> ChainPlan:
-    """Qué suena en cada compás de cada canción y dónde cae en la versión."""
+def plan(tracks: list[R.Track], p: MX.MashParams):
+    """Qué suena en cada compás de cada canción y dónde cae en la versión (con «Una base,
+    dos voces», si se puede, el plan de mashup3base)."""
+    if MB.usable([t.analysis.grid.bpm for t in tracks], p):
+        return MB.plan(tracks, p)
+    return _plan_chain(tracks, p)
+
+
+def _plan_chain(tracks: list[R.Track], p: MX.MashParams) -> ChainPlan:
+    """En fila (o la transición)."""
     tr = p.kind == "transition"
     n = len(tracks)
     an = [t.analysis for t in tracks]
@@ -682,6 +706,23 @@ def _voice_over(out: np.ndarray, v: np.ndarray, anchors: list, n: int, j_in: int
 
 def render(tracks: list[R.Track], p: MX.MashParams, master: bool = True,
            names: list[str] | None = None) -> MX.MashResult:
+    """Tres canciones en fila, «Una base, dos voces» (mashup3base) o una transición. Si
+    se pide «Una base, dos voces» y una voz tendría que estirarse más de un 8 %, va en
+    fila con el aviso."""
+    why = ""
+    if MB.wanted(p) and len(tracks) == 3:
+        nm = list(names or [t.title or "ABC"[i] for i, t in enumerate(tracks)])
+        ok, why = MB.check([t.analysis.grid.bpm for t in tracks], p, nm)
+        if ok:
+            return MB.render(tracks, p, master, names)
+    r = _render_chain(tracks, p, master, names)
+    if why:
+        r.warnings.insert(0, why)
+    return r
+
+
+def _render_chain(tracks: list[R.Track], p: MX.MashParams, master: bool = True,
+                  names: list[str] | None = None) -> MX.MashResult:
     """Tres canciones en fila o una transición: cada canción en su sitio, los puentes y
     voces encima, la última tal cual y el final."""
     tracks = [t.pinned(p.clean_vocals and i < len(tracks) - 1) for i, t in enumerate(tracks)]

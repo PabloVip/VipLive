@@ -306,6 +306,22 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   de A, B = Entra B, C = Entra C; lista MASHUP. En la vista de pistas: filas «Tema A»,
   «Puentes», «Tema B» y «Tema C»; se arrastran el final de A, el de cada puente y el de B.
   La **×** vuelve a dos canciones (y ⌘Z deshace).
+  - **«Cómo: Una base, dos voces»** (la forma de «La placita x Buenos genes x La noche de
+    anoche», del propio DJ): la base (batería, bajo y melodía) de una canción todo el rato y,
+    por turnos encima, la voz de cada una de las otras dos: 8 compases de intro, la **1.ª
+    voz** (su estrofa y su estribillo, 16–24 compases en frases de 8), la **2.ª voz** (la
+    frase que acaba con su primer estribillo limpio, 16–24), opcionalmente **vuelve** el
+    estribillo de la 1.ª y **entra la canción de la base** con su voz en el «1» de su
+    estribillo (2 compases sin graves antes; opcional, también antes de la 1.ª voz). Un
+    solo tempo, el de la base: solo se estiran las voces y como mucho un 8 %; si no, se
+    avisa y va seguida. Las voces quedan 2,4 LU por debajo de la base y, al cambiar, la que
+    sale deja un eco corto. **Base**: A, B o C; de serie, la del tempo del medio (así las
+    voces se estiran menos; si empatan, B). Las pastillas dicen quién es la base y quién la
+    voz; el tono de cada voz se mueve a mano. Se llama `A x B x C (Mashup) [BPM].mp3`; hot
+    cues E = Intro, A = 1.ª voz, B = 2.ª voz, C = la vuelta o la entrada de la base. En la
+    vista de pistas: filas «Intro», «Voz A», «Voz C», «Base» (también debajo de las voces) y
+    «Final»; se arrastran el final de cada voz y el de la vuelta (de 4 en 4 compases; la
+    vuelta a 0 deja su borde para sacarla).
 - **Transición** (101 en el USB; 18 medidas compás a compás): clic derecho en una canción
   → «Transición a…» → la siguiente de la sesión, o «Tipo: Transición» en un mashup. Una
   edición corta para **cambiar de tempo** en la sesión, cada canción a su tempo: A tal cual
