@@ -47,7 +47,8 @@ Qué cambia cada borde (d > 0: hacia la derecha):
     final_end    (ripple)  outro_bars + d                 (y los demás bordes fijan el
                                                            corte en body_end)
   Hype Intro
-    intro_end    (ripple)  intro_bars + d (la canción sigue entera desde su principio)
+    intro_end    (ripple)  intro_bars + d (la canción sigue entera desde su principio;
+                           a 0 compases, su borde se queda al principio)
   Corta
     intro_end    (ripple)  intro_bars + d                 final_end (ripple) outro_bars + d
     body_end     borde derecho del último estribillo (ripple): body_end + d
@@ -342,10 +343,14 @@ def _cut_final_edges(clips, p, nb, full, outro, cut, add, handle):
         add("final_start", c.t0, "roll", c, -1, lo, O - 1,
             lambda d: {"body_end": cut + d, "outro_bars": O - d,
                        **({} if nxt else {"outro_source": "last", "end_bar": o1})}, hs)
+    # (con el primer estribillo, que puede ir antes de que entre el tema, se queda en
+    # el estribillo: pasar a «los últimos compases cantados» con end_bar ahí recortaría
+    # también la voz del principio, que no puede acabar después de end_bar)
+    keep = nxt or p.outro_source == "hook"
     add("final_end", outro[-1].t1, "ripple", outro[-1], 1, 1 - O,
         min(_cap(O) - O, nb - o1),
         lambda d: {"outro_bars": O + d, "body_end": cut,
-                   **({} if nxt else {"outro_source": "last", "end_bar": o1 + d})},
+                   **({} if keep else {"outro_source": "last", "end_bar": o1 + d})},
         [handle(outro[-1], "end")])
 
 
@@ -360,6 +365,10 @@ def _hype_edges(clips, p, a, add, handle):
         c = intro[-1]
         add("intro_end", c.t1, "ripple", c, 1, -m, _cap(m) - m,
             lambda d: {"intro_bars": m + d}, [handle(c, "end")])
+    elif not intro:                         # sin intro: se saca desde el principio
+        c = _none(R.BEAT_INTRO, clips[0])
+        add("intro_end", c.t0, "ripple", c, 1, 0, _cap(0),
+            lambda d: {"intro_bars": d}, [handle(c, "end")])
     if outro:
         c = outro[0]
         O = sum(x.bars for x in outro)

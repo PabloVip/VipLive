@@ -297,6 +297,7 @@ def check_lands(make, p, e):
     ("Hype (con efectos)", "intro_end", "intro"),
     ("Live Mashup (como tus ejemplos)", "voz_end", "voz"),
     ("Short Edit", "intro_end", "intro"),
+    ("Hype Intro", "intro_end", "intro"),
 ])
 def test_part_dragged_to_zero_can_come_back(track, preset, edge, lane):
     """Una parte arrastrada hasta 0 compases desaparece, pero su borde sigue ahí (al
@@ -332,3 +333,25 @@ def test_mashup_intro_dragged_to_zero_comes_back(pair):
     e = PD.find(PD.edges(make(p), p, tb.analysis, ta.analysis), "intro_end")
     assert e is not None and e.zero and e.t == pytest.approx(0)
     check_lands(make, p, e)
+
+
+def test_clasico_hook_final_end_keeps_the_voice_entry():
+    """Clásico (tema recortado) con el final a capela del primer estribillo, que empieza
+    donde entra la voz: acortar el final por su borde derecho no puede recortar la voz
+    del principio (antes pasaba a «los últimos compases cantados» con end_bar dentro de
+    la voz y la entrada se quedaba en 1 compás)."""
+    t = make_track(synth_song(bars=64, vocal_bars=(8, 56)))
+    a = t.analysis
+    a.hooks = [a.bar_times[h] + 0.01 for h in (8, 32, 48)]
+    p = replace(R.default_params(t, "Live Mashup (como tus ejemplos)"), outro_source="hook",
+                acapella_bars=4, start_bar=8)
+    r = version(t, p)
+    voz = [(s.b0, s.b1) for s in r.sections if s.kind == R.ACAPELLA]
+    assert voz and next(s for s in r.sections if s.kind == R.OUTRO).b0 == 8
+    e = PD.find(PD.edges(r, p, a), "final_end")
+    for d in (e.lo, -1):
+        q = replace(p, **e.apply(d))
+        r2 = version(t, q)
+        assert [(s.b0, s.b1) for s in r2.sections if s.kind == R.ACAPELLA] == voz
+        e2 = PD.find(PD.edges(r2, q, a), "final_end")
+        assert e2.bar == e.bar + d
