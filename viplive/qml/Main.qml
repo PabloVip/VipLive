@@ -630,6 +630,11 @@ ApplicationWindow {
         readonly property bool seq: m.structure === "seq"
         readonly property bool trans: m.mode === "transition"
         readonly property bool three: (m.count || 2) > 2
+        // tres canciones «Una base, dos voces»: la base de una y las voces de las otras dos
+        readonly property bool base2: m.structure === "base"
+        readonly property var roles: m.roles || []
+        function role(i, letter) { return roles[i] === "base" ? "Base" : "Voz " + letter }
+        readonly property var voiceLetters: ["A", "B", "C"].filter((x, i) => roles[i] === "voz")
         readonly property var kinds: ["live", "extended", "short", "openshow"]
         readonly property var livePresets: vl.presets.filter(p => p.kind === "live")
         // tarjetas compactas (solo icono y nombre) si no caben bien con la descripción
@@ -716,7 +721,7 @@ ApplicationWindow {
             spacing: 8
             // con nombres largos y la ventana estrecha, las dos se acortan a la vez
             readonly property real pillMax: Math.max(styles.three ? 110 : 140, Math.min(300, (styles.width - 110 - mashInfoRow.implicitWidth) / (styles.three ? 3 : 2)))
-            SongPill { label: styles.seq || styles.trans ? "A" : "Voz"; name: styles.m.voice || ""; cover: styles.m.coverA || ""; maxWidth: mashHead.pillMax }
+            SongPill { label: styles.base2 ? styles.role(0, "A") : styles.seq || styles.trans ? "A" : "Voz"; name: styles.m.voice || ""; cover: styles.m.coverA || ""; maxWidth: mashHead.pillMax }
             GlassButton {
                 visible: !styles.three
                 icon: "swap"; size: 32; iconSize: 15
@@ -725,10 +730,10 @@ ApplicationWindow {
                 enabled: !vl.busy
                 onClicked: vl.swapMashup()
             }
-            Text { visible: styles.three; text: "→"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
-            SongPill { label: styles.seq || styles.trans ? "B" : "Base"; name: styles.m.base || ""; cover: styles.m.coverB || ""; maxWidth: mashHead.pillMax }
-            Text { visible: styles.three; text: "→"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
-            SongPill { visible: styles.three; label: "C"; name: styles.m.third || ""; cover: styles.m.coverC || ""; maxWidth: mashHead.pillMax }
+            Text { visible: styles.three; text: styles.base2 ? "+" : "→"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+            SongPill { label: styles.base2 ? styles.role(1, "B") : styles.seq || styles.trans ? "B" : "Base"; name: styles.m.base || ""; cover: styles.m.coverB || ""; maxWidth: mashHead.pillMax }
+            Text { visible: styles.three; text: styles.base2 ? "+" : "→"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+            SongPill { visible: styles.three; label: styles.base2 ? styles.role(2, "C") : "C"; name: styles.m.third || ""; cover: styles.m.coverC || ""; maxWidth: mashHead.pillMax }
             GlassButton {
                 objectName: "thirdButton"
                 visible: !styles.trans
@@ -818,8 +823,55 @@ ApplicationWindow {
                     }
                 }
             }
+            // tres canciones: seguidas o una base con las dos voces por turnos
             Labeled {
-                visible: !styles.seq && !styles.trans
+                visible: styles.three
+                text: "Cómo"
+                Segmented {
+                    objectName: "threeMode"
+                    model: ["Seguidas (A → B → C)", "Una base, dos voces"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: styles.m.threeMode === "base" ? 1 : 0
+                    accessibleName: "Cómo van las tres canciones"
+                    onActivated: (i) => vl.setMashParam("structure", i === 1 ? "base" : "seq")
+                    HoverHandler { id: threeHover }
+                    ToolTipLite {
+                        text: "Seguidas: A, B y C una tras otra, con un puente entre medias.\nUna base, dos voces: la base de una canción todo el rato y encima, por turnos, la voz de las otras dos; al final entra la de la base con su voz"
+                        show: threeHover.hovered
+                    }
+                }
+            }
+            Labeled {
+                visible: styles.three && styles.m.threeMode === "base"
+                text: "Base"
+                Segmented {
+                    objectName: "baseSong"
+                    model: ["A", "B", "C"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: styles.m.baseSong !== undefined ? styles.m.baseSong : 1
+                    accessibleName: "Qué canción pone la base"
+                    onActivated: (i) => vl.setMashParam("base_song", i)
+                    HoverHandler { id: baseHover }
+                    ToolTipLite {
+                        text: "Qué canción pone la base (batería, bajo y melodía); las otras dos ponen la voz.\nDe serie, la del tempo del medio: así las voces se estiran menos"
+                              + (styles.m.baseAuto ? "\n(Elegida sola)" : "")
+                        show: baseHover.hovered
+                    }
+                }
+            }
+            Row {
+                objectName: "baseWhy"
+                visible: styles.three && styles.m.threeMode === "base" && !styles.m.baseOk
+                height: 30; spacing: 6
+                Icon { name: "warn"; size: 13; color: "#ffb340"; anchors.verticalCenter: parent.verticalCenter }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: styles.m.baseWhy || ""
+                    color: "#ffd08a"; font.pixelSize: 12
+                }
+            }
+            Labeled {
+                visible: !styles.seq && !styles.trans && !styles.three
                 text: "Después"
                 Segmented {
                     model: ["Entra la base con su voz", "Solo esta voz"]
@@ -830,7 +882,7 @@ ApplicationWindow {
             }
             Labeled {
                 visible: !styles.trans
-                text: "La voz desde"
+                text: styles.base2 ? "La 1.ª voz desde" : "La voz desde"
                 Segmented {
                     model: ["Que empieza a cantar", "El estribillo"]
                     itemHeight: 30; fontSize: 12
@@ -854,7 +906,7 @@ ApplicationWindow {
             }
             Labeled {
                 visible: styles.m.ending !== "a" && !styles.trans
-                text: styles.three ? "Sin graves antes de entrar" : "Sin graves antes de B"
+                text: styles.base2 ? "Sin graves antes de la base" : styles.three ? "Sin graves antes de entrar" : "Sin graves antes de B"
                 Segmented {
                     readonly property var bars: [0, 1, 2, 4]
                     model: ["No", "1", "2", "4"]
@@ -876,6 +928,33 @@ ApplicationWindow {
                     onActivated: (i) => vl.setMashParam("tempo", i === 1 ? "a" : "b")
                     HoverHandler { id: tempoHover }
                     ToolTipLite { text: "El de la base: solo se ajusta la voz (suena mejor). El de la voz: se ajusta la base entera"; show: tempoHover.hovered }
+                }
+            }
+            Labeled {
+                visible: styles.base2
+                text: "Sin graves antes de la 1.ª voz"
+                Segmented {
+                    objectName: "drop1"
+                    readonly property var bars: [0, 1, 2, 4]
+                    model: ["No", "1", "2", "4"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: Math.max(0, bars.indexOf(styles.m.drop1Bars))
+                    accessibleName: "Compases sin bombo ni bajo antes de la primera voz"
+                    onActivated: (i) => vl.setMashParam("drop1_bars", bars[i])
+                }
+            }
+            Repeater {
+                model: styles.base2 ? styles.voiceLetters : []
+                Labeled {
+                    id: toneItem
+                    required property var modelData
+                    required property int index
+                    text: "Tono de la voz " + modelData
+                    Stepper {
+                        value: (toneItem.index === 0 ? styles.m.shift : styles.m.shift2) || 0; from: -6; to: 6; suffix: "st"
+                        accessibleName: "Tono de la voz " + toneItem.modelData + " en semitonos"
+                        onMoved: (v) => vl.setMashParam(toneItem.index === 0 ? "shift" : "shift2", v === 0 ? null : v)
+                    }
                 }
             }
             Labeled {

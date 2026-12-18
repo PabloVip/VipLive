@@ -65,6 +65,17 @@ Qué cambia cada borde (d > 0: hacia la derecha):
                  y su borde se queda donde acaba A para sacarlo otra vez)
     final_end    (ripple, B acortada)  outro_bars + d
 
+  Tres canciones «Una base, dos voces» (mashup3base; compases de la base, de 4 en 4)
+    intro_end    borde derecho de la Intro (ripple)  intro_bars + d (a 0, su borde se
+                 queda al principio)
+    v1           borde derecho de la 1.ª voz (ripple)  v1_bars + d (4 … hasta donde canta)
+    v2           borde derecho de la 2.ª voz (ripple)  v2_bars + d
+    back         borde derecho de la vuelta de la 1.ª voz (ripple)  back_bars + d (0–16; a
+                 0, su borde se queda donde acaba la 2.ª, en la fila de la 1.ª)
+    final_end    (ripple, la base acortada)  outro_bars + d
+    La base entra con su voz donde lo haría con las voces de serie y dónde acaba por
+    max_len se decide con las partes de serie: cada arrastre es un «ripple» exacto.
+
   Tres canciones (A, B y C en fila) y Transición
     a_bars       borde derecho de A tal cual (ripple), como en «Primero A, luego B»
     bridge       borde derecho del puente de A a B (ripple): bridge_bars + d (0–16)
@@ -111,11 +122,13 @@ from . import arrange as R
 MASH, MASH_B = "mashup", "mashup_b"          # (los de mashup.py, sin importarlo)
 MASH_A, MASH_X = "mashup_a", "mashup_x"
 MASH_M, MASH_X2, MASH2, MASH_C = "mashup_m", "mashup_x2", "mashup2", "mashup_c"
+MASH_V1, MASH_V2, MASH_VB = "mashup_v1", "mashup_v2", "mashup_vb"   # (mashup3base)
 BRIDGE_MAX = 16                               # el puente: 0–16 compases (medido 0–27)
 MAX_BARS = 32                                 # como los pasos de Ajustes (o lo que ya haya)
 EPS = 0.05                                    # s: dos bordes en el mismo sitio
 
 _LANE = {MASH_A: "a", MASH_X: "a", MASH_M: "b", MASH_X2: "b", MASH2: "voz", MASH_C: "c",
+         MASH_V1: "v1", MASH_VB: "v1", MASH_V2: "v2",
          R.INTRO: "intro", R.BEAT_INTRO: "intro", R.OPEN_INTRO: "intro", R.ACAPELLA: "voz",
          MASH: "voz",
          R.FULL: "tema", R.LAST_HOOK: "tema", MASH_B: "tema",
@@ -124,7 +137,8 @@ _SHORT = {R.INTRO: "Intro", R.BEAT_INTRO: "Intro", R.OPEN_INTRO: "Intro", R.ACAP
           R.FULL: "Tema",
           R.LAST_HOOK: "Estribillo", R.OUTRO: "Final", R.BEAT_OUTRO: "Final",
           R.TAIL: "Cola", MASH: "Voz", MASH_B: "Entra B", MASH_A: "A", MASH_X: "Cambio",
-          MASH_M: "Entra B", MASH_X2: "Cambio", MASH2: "Puente", MASH_C: "Entra C"}
+          MASH_M: "Entra B", MASH_X2: "Cambio", MASH2: "Puente", MASH_C: "Entra C",
+          MASH_V1: "Voz", MASH_V2: "Voz", MASH_VB: "Vuelve"}
 
 
 @dataclass
@@ -183,12 +197,12 @@ def clips_of(result) -> list[Clip]:
     scale = float(getattr(result, "scale", 1.0) or 1.0)
     out: list[Clip] = []
     for s in result.sections or []:
-        t0, t1 = s.out_start * scale, (s.out_start + s.length) * scale
+        t0, t1 = float(s.out_start * scale), float((s.out_start + s.length) * scale)
         if out and out[-1].kind == s.kind and abs(out[-1].t1 - t0) < EPS:
             c = out[-1]
             c.b1, c.bars, c.t1 = s.b1, c.bars + s.b1 - s.b0, t1
             continue
-        out.append(Clip(s.kind, s.b0, s.b1, s.b1 - s.b0, t0, t1))
+        out.append(Clip(s.kind, int(s.b0), int(s.b1), int(s.b1 - s.b0), t0, t1))
     return out
 
 
@@ -226,7 +240,9 @@ def edges(result, params, analysis=None, voice_analysis=None) -> list[Edge]:
                         main.bars, sign, lo, hi, hs, wave, unit, fn, main.bars == 0))
 
     plan = getattr(result, "plan", None)
-    if plan is not None and getattr(plan, "structure", "over") in ("chain", "transition"):
+    if plan is not None and getattr(plan, "structure", "over") == "base2":
+        _base2_edges(clips, params, plan, add, handle)
+    elif plan is not None and getattr(plan, "structure", "over") in ("chain", "transition"):
         _chain_edges(clips, params, plan, add, handle)
     elif plan is not None and getattr(plan, "structure", "over") == "seq":
         _seq_edges(clips, params, plan, voice_analysis, add, handle)
@@ -624,6 +640,52 @@ def _chain_edges(clips, p, plan, add, handle):
             lambda d: {"outro_bars": O + d}, [handle(outro[-1], "end")])
     elif getattr(plan, "trimmed", False) and not getattr(p, "outro_bars", 0):
         # sin final (arrastrado a 0): su borde se queda al final, para sacarlo otra vez
+        z = _none(R.BEAT_OUTRO, clips[-1], end=True)
+        add("final_end", z.t1, "ripple", z, 1, 0, _cap(0),
+            lambda d: {"outro_bars": d}, [handle(z, "end")])
+
+
+def _base2_edges(clips, p, plan, add, handle):
+    """«Una base, dos voces» (mashup3base): la intro, cada voz y la vuelta de la 1.ª
+    (todos «ripple», de frase en frase) y el final instrumental si la base se acorta."""
+    intro = _find(clips, R.BEAT_INTRO)
+    i = sum(c.bars for c in intro)
+    if intro and len(clips) > len(intro):
+        c = intro[-1]
+        add("intro_end", c.t1, "ripple", c, 1, -i, _cap(i) - i,
+            lambda d: {"intro_bars": i + d}, [handle(c, "end")])
+    elif not intro:                          # sin intro: se saca desde el principio
+        c = _none(R.BEAT_INTRO, clips[0])
+        add("intro_end", c.t0, "ripple", c, 1, 0, _cap(0),
+            lambda d: {"intro_bars": d}, [handle(c, "end")])
+    voices = {v.kind: v for v in plan.voices}
+    for kind, key, eid in ((MASH_V1, "v1_bars", "v1"), (MASH_V2, "v2_bars", "v2")):
+        part, v = _find(clips, kind), voices.get(kind)
+        if not part or v is None:
+            continue
+        c = part[-1]
+        n, top = int(v.L), max(int(v.L_max), int(v.L))
+        add(eid, c.t1, "ripple", c, 1, min(4 - n, 0), top - n,
+            lambda d, n=n, key=key: {key: n + d}, [handle(c, "end")], unit=4)
+    back = _find(clips, MASH_VB)
+    top = int(getattr(plan, "back_max", 0))
+    if back:
+        c = back[-1]
+        n = sum(x.bars for x in back)
+        add("back", c.t1, "ripple", c, 1, -n, max(top, n) - n,
+            lambda d, n=n: {"back_bars": n + d}, [handle(c, "end")], unit=4)
+    elif top >= 4 and _find(clips, MASH_V2):
+        # sin vuelta (0 compases): su borde se queda donde acaba la 2.ª voz, en la fila
+        # de la 1.ª, para sacarla
+        z = _none(MASH_VB, _find(clips, MASH_V2)[-1], end=True)
+        add("back", z.t0, "ripple", z, 1, 0, top, lambda d: {"back_bars": d},
+            [handle(z, "end")], wave=False, unit=4)
+    outro = _find(clips, R.BEAT_OUTRO)
+    if outro:
+        O = sum(c.bars for c in outro)
+        add("final_end", outro[-1].t1, "ripple", outro[-1], 1, -O, _cap(O) - O,
+            lambda d: {"outro_bars": O + d}, [handle(outro[-1], "end")])
+    elif getattr(plan, "trimmed", False) and not getattr(p, "outro_bars", 0):
         z = _none(R.BEAT_OUTRO, clips[-1], end=True)
         add("final_end", z.t1, "ripple", z, 1, 0, _cap(0),
             lambda d: {"outro_bars": d}, [handle(z, "end")])

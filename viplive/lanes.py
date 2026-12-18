@@ -17,6 +17,10 @@ MASH, MASH_B = "mashup", "mashup_b"          # (los de mashup.py, sin importarlo
 MASH_A, MASH_X = "mashup_a", "mashup_x"      # «Primero A, luego B»: A tal cual / cambio
 MASH_M, MASH_X2 = "mashup_m", "mashup_x2"    # tres canciones: B tal cual / cambio a C
 MASH2, MASH_C = "mashup2", "mashup_c"        # …puente de B a C / entra C (mashup3.py)
+MASH_V1, MASH_V2 = "mashup_v1", "mashup_v2"  # «Una base, dos voces»: cada voz sobre la base
+MASH_VB = "mashup_vb"                        # …y la vuelta de la 1.ª (mashup3base.py)
+VOICE_KINDS = (MASH_V1, MASH_V2, MASH_VB)
+BASE_UNDER = "base_under"                    # (la base bajo las voces: solo en las pistas)
 
 # (clave, nombre, tipos de parte que van en esa fila)
 LIVE_LANES = [
@@ -39,10 +43,24 @@ CHAIN_LANES = [                                 # tres canciones en fila
     ("c", "Tema C", (MASH_C,)),
     ("final", "Final", (R.BEAT_OUTRO, R.OUTRO, R.TAIL)),
 ]
+def base2_lanes(result) -> list:
+    """«Una base, dos voces»: la intro, una fila por voz («Voz A», «Voz C»), la base (que
+    también se ve debajo de las voces) y el final."""
+    plan = getattr(result, "plan", None)
+    vs = list(getattr(plan, "voices", None) or [])
+    let = lambda k: "ABC"[vs[k].i] if k < len(vs) and 0 <= vs[k].i < 3 else ("1", "2")[k]
+    return [("intro", "Intro", (R.BEAT_INTRO, R.INTRO)),
+            ("v1", f"Voz {let(0)}", (MASH_V1, MASH_VB)),
+            ("v2", f"Voz {let(1)}", (MASH_V2,)),
+            ("tema", "Base", (MASH_B, BASE_UNDER, R.FULL, R.LAST_HOOK)),
+            ("final", "Final", (R.BEAT_OUTRO, R.OUTRO, R.TAIL))]
+
+
 # filas que salen aunque no tengan nada (así se ve que esa versión no lleva intro, p. ej.)
 ALWAYS = {"intro", "tema", "final"}
 LANE_COLORS = {"a": "#5fd3c6", "intro": "#4aa8ff", "voz": "#c084fc", "tema": "#e5e7eb",
-               "final": "#ff6fae", "b": "#7dd87d", "c": "#e5e7eb"}
+               "final": "#ff6fae", "b": "#7dd87d", "c": "#e5e7eb", "v1": "#c084fc",
+               "v2": "#5fd3c6"}
 
 STEM_LANES = [("vocals", "Voz", "#c084fc"), ("drums", "Batería", "#ff8a5c"),
               ("bass", "Bajo", "#4aa8ff"), ("other", "Melodía", "#5fd38d")]
@@ -62,7 +80,7 @@ def _stems_of(kind: str, stems: tuple[str, ...], note: str = "") -> tuple[str, .
         return ALL_STEMS
     stems = tuple("drums" if s == R.HATS else s for s in stems)    # charles: la batería
     out = tuple(s for s in ALL_STEMS if s in stems)
-    over = kind in (MASH, MASH2) or (kind == MASH_X and note == "voz de B")
+    over = kind in (MASH, MASH2) + VOICE_KINDS or (kind == MASH_X and note == "voz de B")
     if over and "vocals" not in out:
         out = ("vocals",) + out
     return out
@@ -168,13 +186,17 @@ def lanes_for(result, params=None, colors: dict | None = None) -> dict:
     duration = float(audio.shape[1] / SR) if audio is not None and audio.ndim == 2 else 0.0
 
     # cada parte en la versión: (inicio, duración, sección)
-    spans = [(s.out_start * scale, s.length * scale, s) for s in secs]
+    # (en float de Python: los numpy.float64 no le llegan a QML como números y los clips
+    # no se pintaban)
+    spans = [(float(s.out_start * scale), float(s.length * scale), s) for s in secs]
     if spans:
-        duration = max(duration, spans[-1][0] + spans[-1][1])
+        duration = float(max(duration, spans[-1][0] + spans[-1][1]))
     bt = _bar_times(result, spans)
 
     chain = any(s.kind in (MASH_M, MASH_C) for s in secs)
-    lane_def = CHAIN_LANES if chain else MASH_LANES if mashup else LIVE_LANES
+    base2 = any(s.kind in VOICE_KINDS for s in secs)
+    lane_def = base2_lanes(result) if base2 else CHAIN_LANES if chain else \
+        MASH_LANES if mashup else LIVE_LANES
     lane_of = {k: key for key, _, kinds in lane_def for k in kinds}
     lanes = [{"key": key, "name": name, "color": LANE_COLORS[key], "clips": []}
              for key, name, _ in lane_def]
@@ -195,10 +217,19 @@ def lanes_for(result, params=None, colors: dict | None = None) -> dict:
             if s.kind == R.FULL and any(x.kind == R.LAST_HOOK for x in secs):
                 label = "Estrofa y estribillo"      # la corta: hasta el salto al último
         last = {"kind": s.kind, "label": label, "short": short, "start": start,
-                "length": length, "bars": s.b1 - s.b0,
+                "length": length, "bars": int(s.b1 - s.b0),
                 "color": colors.get(s.kind, "#e5e7eb"),
                 "stems": list(_stems_of(s.kind, s.stems, s.note))}
         by_key[lane_of.get(s.kind, "tema")]["clips"].append(last)
+    if base2:
+        # la base sigue debajo de cada voz: en su fila, un clip por voz (así, al arrastrar
+        # el borde de una voz, la base se alarga con ella)
+        under = [dict(c, kind=BASE_UNDER, label=labels.get(BASE_UNDER, ("Base", "Base"))[0],
+                      short="Base", color=colors.get(BASE_UNDER, LANE_COLORS["tema"]),
+                      stems=[st for st in c["stems"] if st != "vocals"])
+                 for key in ("v1", "v2") for c in by_key[key]["clips"]]
+        by_key["tema"]["clips"] = sorted(by_key["tema"]["clips"] + under,
+                                         key=lambda c: c["start"])
     # en el live con intro y tema, también la fila de la voz sin voz (arrastrada a 0
     # compases): ahí está su borde para sacarla otra vez (partdrag)
     always = ALWAYS | ({"voz"} if not mashup and isinstance(params, R.LiveParams)

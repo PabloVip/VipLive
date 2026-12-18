@@ -26,6 +26,7 @@ from . import covers
 from . import export as X
 from . import mashup as MX
 from . import mashup3 as M3
+from . import mashup3base as MB
 from . import mixpreview as MP
 from . import separation as _sep
 from . import stretch as ST
@@ -80,7 +81,9 @@ SECTION_SHORT = {R.BEAT_INTRO: "Intro", R.BEAT_OUTRO: "Final", R.INTRO: "Intro",
                  R.TAIL: "Cola", R.LAST_HOOK: "Estribillo", R.OPEN_INTRO: "Intro"}
 SECTION_COLORS.update({MX.MASH: "#c084fc", MX.MASH_B: "#e5e7eb", MX.MASH_A: "#5fd3c6",
                        MX.MASH_X: "#ffb340", M3.MASH_M: "#7dd87d", M3.MASH_X2: "#ffb340",
-                       M3.MASH2: "#c084fc", M3.MASH_C: "#e5e7eb"})
+                       M3.MASH2: "#c084fc", M3.MASH_C: "#e5e7eb",
+                       MB.MASH_V1: "#c084fc", MB.MASH_V2: "#5fd3c6", MB.MASH_VB: "#c084fc",
+                       MB.BASE_UNDER: "#7c8796"})
 MASH_PREFIX = "mashup:"              # «ruta» de un mashup: mashup:<voz>|<base>[|<C>]
 TRANS_PREFIX = "transition:"         # y de una transición: transition:<A>|<B>
 
@@ -639,6 +642,36 @@ class Controller(QObject):
         d["key"] = (f"{last.camelot} · {last.key}" + ("" if last.key_from_tags else " (aprox.)")
                     if last.camelot else "")
         d["keyTip"] = "La tonalidad de la última canción"
+        # «Una base, dos voces»: qué canción es la base y cuánto se estira cada voz
+        three = "base" if MB.wanted(p) and len(xs) == 3 else "seq"
+        bi = MB.base_index(bpms, p) if len(xs) == 3 else -1
+        ok, why = MB.check(bpms, p, [name(x) for x in xs]) if three == "base" else (False, "")
+        base_on = three == "base" and ok
+        roles = ["voz" if i != bi else "base" for i in range(len(xs))] if base_on else \
+            ["" for _ in xs]
+        key_text, shifts = "", [p.shift, p.shift2]
+        if base_on:
+            num = lambda v: f"{v:.1f}".replace(".", ",")
+            bits = [f"Base {MB.letter(bi)} · {bpms[bi]:.0f} BPM"]
+            clash = []
+            for k, i in enumerate(MB.voices_of(3, bi)):
+                tp = MX.tempo_plan(bpms[i], bpms[bi])
+                pct = (tp.rate - 1) * 100
+                bits.append(f"voz {MB.letter(i)} " + ("igual" if abs(pct) < 0.2 else
+                            f"{'+' if pct > 0 else '−'}{num(abs(pct))} %")
+                            + (" (a doble tempo)" if tp.m != 1 else ""))
+                st = shifts[k]
+                cam = MX.shift_camelot(an[i].camelot, int(st)) if st else an[i].camelot
+                if MP.key_match(cam, an[bi].camelot) == "clash":
+                    clash.append(MB.letter(i))
+            parts = ["  ·  ".join(bits)]
+            if clash:
+                key_text = "Tonos que chocan (voz " + " y ".join(clash) + ")"
+            b = an[bi]
+            d["bpm"] = bpm_text(bpms[bi])
+            d["key"] = (f"{b.camelot} · {b.key}" + ("" if b.key_from_tags else " (aprox.)")
+                        if b.camelot else "")
+            d["keyTip"] = "La tonalidad de la base"
         d["mash"] = {"mode": "transition" if tr else "mashup", "count": len(xs),
                      "voice": name(xs[0]), "base": name(xs[1]),
                      "third": name(xs[2]) if len(xs) > 2 else "",
@@ -650,12 +683,18 @@ class Controller(QObject):
                      "keyA": an[0].camelot or "", "keyB": an[1].camelot or "",
                      "keyC": (an[2].camelot or "") if len(xs) > 2 else "",
                      "tempo": "  ·  ".join(parts) or f"{tm.play[-1]:.0f} BPM",
-                     "tempoFar": False, "keyText": "", "structure": "seq",
+                     "tempoFar": False, "keyText": key_text,
+                     "structure": "base" if base_on else "seq",
+                     "threeMode": three, "baseOk": bool(ok), "baseWhy": why,
+                     "baseSong": bi, "baseAuto": not (0 <= p.base_song < len(xs)),
+                     "roles": roles, "shift2": int(p.shift2 or 0),
+                     "drop1Bars": p.drop1_bars,
                      "structureAuto": False, "seqMode": tm.modes[0],
                      "seqModes": list(tm.modes),
                      "bridgeBars": p.bridge_bars,
                      "bridge2Bars": p.bridge_bars if p.bridge2_bars < 0 else p.bridge2_bars,
-                     "dropBars": p.drop_bars, "shift": 0, "keyClash": False,
+                     "dropBars": p.drop_bars, "shift": int(p.shift or 0) if base_on else 0,
+                     "keyClash": bool(key_text),
                      "ending": "b", "tempoFrom": "b", "vocalStart": p.vocal_start,
                      "introBars": p.intro_bars}
         return d
@@ -1495,6 +1534,9 @@ class Controller(QObject):
             return
         p = it.mash["params"]
         p2 = replace(p, trim_start=None, trim_end=None, b_bars=0, bridge2_bars=-1,
+                     structure="over" if p.structure == MB.STRUCTURE else p.structure,
+                     base_song=-1, v1_bars=0, v2_bars=0, back_bars=0, shift2=None,
+                     drop1_bars=0, shift=None if p.structure == MB.STRUCTURE else p.shift,
                      bridge_bars=MX.BRIDGE_BARS if p.bridge_bars == M3.BRIDGE3_BARS else p.bridge_bars,
                      max_len=MX.MAX_LEN if p.max_len == M3.MAX_LEN3 else p.max_len)
         self._snapshot_mash(it)
@@ -1582,9 +1624,9 @@ class Controller(QObject):
         if not it or not it.mash:
             return
         if key in ("intro_bars", "a_bars", "outro_bars", "bridge_bars", "drop_bars", "b_bars",
-                   "bridge2_bars"):
+                   "bridge2_bars", "base_song", "v1_bars", "v2_bars", "back_bars", "drop1_bars"):
             value = int(value)
-        elif key == "shift":
+        elif key in ("shift", "shift2"):
             value = None if value is None else int(value)
         elif key == "vocal_db":
             value = float(value)
@@ -1593,6 +1635,12 @@ class Controller(QObject):
         ch = {key: value}
         if key == "structure" and value == "seq":
             ch["ending"] = "b"          # «primero A, luego B» acaba siempre con B
+        if key in ("structure", "base_song") and len(it.mash_items()) == 3:
+            # tres canciones: otra forma (u otra base) es otra versión: el Inicio y el
+            # Fin, las voces arrastradas y sus tonos eran de la de antes
+            ch.update(trim_start=None, trim_end=None, v1_bars=0, v2_bars=0, back_bars=0)
+            if key == "base_song" or value == MB.STRUCTURE:
+                ch.update(shift=None, shift2=None)
         self._snapshot_mash(it)
         it.mash["params"] = replace(it.mash["params"], **ch)
         self._touch()

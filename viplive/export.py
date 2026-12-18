@@ -447,7 +447,7 @@ def export_chain(tracks: list[Track], p, o: ExportOptions, result=None) -> Path:
     names = [song_name(t.title, t.path) for t in tracks]
     r = result or M3.render(tracks, p, names=names)
     last = tracks[-1]
-    camelot = last.analysis.camelot
+    camelot = M3.chain_camelot([t.analysis for t in tracks], p)
     sfx = M3.name_suffix([t.analysis.grid.bpm for t in tracks], p)
     ensure_dir(o.out_dir)
     out = Path(o.out_dir) / chain_out_name(tracks, o, r.bpm, camelot, sfx)
@@ -486,5 +486,5 @@ def mash_out_name(tracks: list[Track], p, o: ExportOptions) -> str:
         return mashup_out_name(tracks[0], tracks[1], o, bpm, a[1].camelot,
                                tc[0] if tc else None)
     bpms = [x.grid.bpm for x in a]
-    return chain_out_name(tracks, o, M3.chain_bpm(bpms, p), a[-1].camelot,
+    return chain_out_name(tracks, o, M3.chain_bpm(bpms, p), M3.chain_camelot(a, p),
                           M3.name_suffix(bpms, p))
