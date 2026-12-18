@@ -548,7 +548,7 @@ ApplicationWindow {
                     onClicked: tkPop.opened ? tkPop.close() : tkPop.open()
                 }
                 Chip {
-                    text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: ", "openshow": "Open Show: ", "mashup": (win.cur.mash && win.cur.mash.mode === "transition" ? "Transición: " : "Mashup: ") }[win.cur.kind] || "Live: ") + wave.fmt(vl.versionDuration) : (win.cur.duration || "")
+                    text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: ", "mashup": (win.cur.mash && win.cur.mash.mode === "transition" ? "Transición: " : "Mashup: ") }[win.cur.kind] || "Live: ") + wave.fmt(vl.versionDuration) : (win.cur.duration || "")
                     highlight: vl.trimmed          // con Inicio o Fin: lo que dura recortada
                     tip: vl.trimmed ? "Recortada (entera dura " + wave.fmt(vl.duration) + ")" : ""
                 }
@@ -624,13 +624,13 @@ ApplicationWindow {
         opacity: win.ready ? 1 : 0.45
         anchors.left: mainArea.left; anchors.right: mainArea.right
         anchors.top: hero.bottom; anchors.topMargin: win.compact ? 18 : 26
-        readonly property bool ext: win.cur.kind === "extended" || win.cur.kind === "short" || win.cur.kind === "openshow"    // sin tarjetas
+        readonly property bool ext: win.cur.kind === "extended" || win.cur.kind === "short"    // sin tarjetas
         readonly property bool mash: win.cur.kind === "mashup"
         readonly property var m: win.cur.mash || ({})
         readonly property bool seq: m.structure === "seq"
         readonly property bool trans: m.mode === "transition"
         readonly property bool three: (m.count || 2) > 2
-        readonly property var kinds: ["live", "extended", "short", "openshow"]
+        readonly property var kinds: ["live", "extended", "short"]
         readonly property var livePresets: vl.presets.filter(p => p.kind === "live")
         // tarjetas compactas (solo icono y nombre) si no caben bien con la descripción
         readonly property bool slim: win.compact || (width - 40) / Math.max(livePresets.length, 1) < 165
@@ -647,7 +647,7 @@ ApplicationWindow {
             spacing: 10
             Segmented {
                 anchors.verticalCenter: parent.verticalCenter
-                model: ["Live Mashup", "Extended", "Corta", "Open Show"]
+                model: ["Live Mashup", "Extended", "Corta"]
                 itemHeight: 30; fontSize: styles.narrow ? 12 : 13
                 currentIndex: Math.max(0, styles.kinds.indexOf(win.cur.kind || "live"))
                 onActivated: (i) => vl.setKind(styles.kinds[i])
@@ -681,7 +681,6 @@ ApplicationWindow {
                 text: win.cur.kind === "short"
                       ? (win.cur.preset === "Short Edit con salto" ? "Estrofa, estribillo y salto al último"
                                                                     : "Un bloque seguido, con intro y final de batería y bajo")
-                      : win.cur.kind === "openshow" ? "Intro con el estribillo sin bombo, subida y drop al tema"
                       : "Intro con ritmo y el tema entero hasta su final"
                 color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
             }
@@ -1014,7 +1013,7 @@ ApplicationWindow {
                 text: win.cur.status === "error" ? "No se pudo procesar esta canción"
                     : win.ready && win.cur.renderError ? "No se pudo montar la versión"
                     : win.cur.status === "pendiente" ? "En cola…"
-                    : win.ready ? ({ "extended": "Montando la versión extended…", "short": "Montando la versión corta…", "openshow": "Montando el Open Show…", "mashup": "Montando el mashup…" }[win.cur.kind] || "Montando la versión live…")
+                    : win.ready ? ({ "extended": "Montando la versión extended…", "short": "Montando la versión corta…", "mashup": "Montando el mashup…" }[win.cur.kind] || "Montando la versión live…")
                     : (win.cur.message || "Preparando…")
                 color: "white"; font.pixelSize: 16; font.weight: Font.DemiBold
             }

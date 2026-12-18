@@ -54,7 +54,6 @@ PRESET_UI = [
      "music"),
     ("Short Edit con salto", "Corta con salto", "Estrofa, estribillo y salto al último",
      "music"),
-    ("Open Show", "Open Show", "Intro con el estribillo sin bombo, subida y drop", "star"),
     ("Live Mashup desde el estribillo", "Estribillo", "Entra y acaba en el estribillo",
      "star"),
     ("Solo final a capela", "Solo final", "El tema y un final a capela", "end"),
@@ -74,10 +73,9 @@ VARIANT_UI = {
 CYCLE = {v: fam for fam in [*R.VARIANTS.values(), ["Short Edit", "Short Edit con salto"]]
          for v in fam}
 SECTION_COLORS = {R.BEAT_INTRO: "#34d1bf", R.BEAT_OUTRO: "#f5a524", R.INTRO: "#4aa8ff", R.ACAPELLA: "#c084fc", R.FULL: "#e5e7eb",
-                  R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae", R.LAST_HOOK: "#facc15",
-                  R.OPEN_INTRO: "#a78bfa"}
+                  R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae", R.LAST_HOOK: "#facc15"}
 SECTION_SHORT = {R.BEAT_INTRO: "Intro", R.BEAT_OUTRO: "Final", R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema", R.OUTRO: "Final",
-                 R.TAIL: "Cola", R.LAST_HOOK: "Estribillo", R.OPEN_INTRO: "Intro"}
+                 R.TAIL: "Cola", R.LAST_HOOK: "Estribillo"}
 SECTION_COLORS.update({MX.MASH: "#c084fc", MX.MASH_B: "#e5e7eb", MX.MASH_A: "#5fd3c6",
                        MX.MASH_X: "#ffb340", M3.MASH_M: "#7dd87d", M3.MASH_X2: "#ffb340",
                        M3.MASH2: "#c084fc", M3.MASH_C: "#e5e7eb"})
@@ -90,9 +88,9 @@ def mash_path(items, kind: str = "mashup") -> str:
     pre = TRANS_PREFIX if kind == "transition" else MASH_PREFIX
     return pre + "|".join(x.path for x in items)
 CUE_COLORS = {"beat_intro": "#28e214", "beat_outro": "#ff8c00", "intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b",
-              "last_hook": "#e0c800", "open_intro": "#28e214"}
-KINDS = ["live", "extended", "short", "openshow"]      # orden del selector (y de la tecla X)
-KIND_PRESET = {"extended": "Extended", "short": "Short Edit", "openshow": "Open Show"}
+              "last_hook": "#e0c800"}
+KINDS = ["live", "extended", "short"]      # orden del selector (y de la tecla X)
+KIND_PRESET = {"extended": "Extended", "short": "Short Edit"}
 FORMATS = [(".mp3", "MP3"), (".wav", "WAV"), (".aiff", "AIFF"), (".flac", "FLAC")]
 # Volumen al exportar. Los packs de las pools suenan a −8,3 LUFS (lives) y −8,0 (Hype
 # Intro): −8 es lo de serie en una instalación nueva (el limitador sigue a −1 dBTP). Se
@@ -2894,7 +2892,7 @@ class Controller(QObject):
         """Clic derecho → «Separar en stems»: solo los cuatro stems de la canción
         (voz, batería, bajo y melodía), sin hacer la versión. Con el tempo y el tono que
         tenga puestos y el volumen de Ajustes (o el del original si el tipo elegido se
-        queda a su volumen: extended, corta y open show; export.stems_audio)."""
+        queda a su volumen: extended y corta; export.stems_audio)."""
         it = self._ready_song(row)
         if it is None:
             self.toast.emit("Espera a que la canción esté lista")

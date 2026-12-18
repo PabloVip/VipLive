@@ -124,7 +124,6 @@ def test_hype_variants_structure(structured):
     ("Extended", " (Extended)", "EXTENDED"),
     ("Short Edit", " (Short Edit)", "CORTA"),
     ("Short Edit con salto", " (Short Edit)", "CORTA"),
-    ("Open Show", " (Open Show)", "OPEN SHOW"),
 ])
 def test_names_and_lists_per_variant(structured, name, suffix, lst):
     p = R.default_params(structured, name)
@@ -357,7 +356,7 @@ def test_sheet_and_selector_per_style(ctl, tmp_path):  # noqa: F811
     expect = {R.CLASICO: (True, True, False, 1), R.CLASICO_SHORT: (True, True, False, 0),
               R.HYPE_INTRO: (True, False, True, 0), R.HYPE_ACAP: (True, False, True, 2),
               "Hype (con efectos)": (False, True, False, None),
-              "Extended": (False, False, False, None), "Open Show": (False, False, False, None)}
+              "Extended": (False, False, False, None)}
     for name, (v, bl, he, idx) in expect.items():
         ctl.setPreset(name)
         QTest.qWait(80)

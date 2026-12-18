@@ -33,7 +33,7 @@ def write(p: Path, n: int = 100):
     "Tema (Instrumental).mp3", "Tema (Hype Intro + Acapella Out) [100].mp3",
     # mashups y pistas separadas (antes se volvían a procesar como canciones nuevas)
     "A x B (Mashup) [94].mp3", "A x B (Mashup 97-126) [126].mp3", "Tema (Vocals) [100].wav",
-    "Tema (Melody).mp3", "Tema (Open Show) [128].mp3",
+    "Tema (Melody).mp3",
 ])
 def test_export_names_are_skipped(name):
     assert W.is_export_name(name)

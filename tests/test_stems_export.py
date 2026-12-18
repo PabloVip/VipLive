@@ -210,7 +210,7 @@ def test_worker_stems_job(quiet, tmp_path):
     assert len(list(Path(w.stems_dir).iterdir())) == 4
 
 
-@pytest.mark.parametrize("preset", ["Extended", "Short Edit", "Open Show"])
+@pytest.mark.parametrize("preset", ["Extended", "Short Edit"])
 def test_keep_level_kinds_stems_at_original_level(quiet, loud, preset):
     """Con una versión que se queda al volumen del original (extended, corta, open
     show), las pistas también: sin la ganancia a LUFS (antes se normalizaban aunque la

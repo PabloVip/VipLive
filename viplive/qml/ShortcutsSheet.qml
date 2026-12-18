@@ -21,7 +21,7 @@ Item {
         { title: "Versión", keys: [
             ["1 – 6", "Estilos de live mashup"],
             ["D", "Variante del estilo: Clásico corto / normal / largo, Hype Intro…"],
-            ["X", "Live Mashup → Extended → Corta → Open Show"],
+            ["X", "Live Mashup → Extended → Corta"],
             ["V", "Onda ↔ pistas"],
             ["G", "El «1» del compás en el bombo más cercano"],
             ["⌘Z  ⇧⌘Z", "Deshacer / rehacer"] ] },
