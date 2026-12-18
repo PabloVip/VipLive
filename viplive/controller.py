@@ -26,6 +26,7 @@ from . import covers
 from . import export as X
 from . import mashup as MX
 from . import mashup3 as M3
+from . import mashup3base as MB
 from . import mixpreview as MP
 from . import separation as _sep
 from . import stretch as ST
@@ -35,9 +36,11 @@ from . import partdrag as PD
 from . import waveitem
 from .watch import FolderWatcher
 from .models import DOWNLOAD_PREFIX
-from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, ListenWorker, LoadWorker,
-                      MashWorker, MixWorker, RenderWorker, TrackCache, band_peaks, bar_grid,
-                      failure_text, fmt, resolve_params, snap_to_kick)
+from .workers import (FINE_HOP, FINE_RATE, PEAK_RATE, AnalyzeWorker, ExportWorker, FnWorker,
+                      Item, ListenWorker, LoadWorker, MashWorker, MixWorker, RenderWorker,
+                      TrackCache, band_peaks, bar_grid, failure_text, fmt, resolve_params,
+                      snap_to_kick, write_wav)
+from . import gridedit as GE
 from .workers import envelope as _envelope
 
 READY = ("lista", "exportada")
@@ -68,17 +71,22 @@ VARIANT_UI = {
     R.HYPE_INTRO: ("Hype Intro", "Normal"),
     R.HYPE_4: ("Hype Intro de 4 compases", "Intro de 4"),
     R.HYPE_ACAP: ("Hype Intro + final a capela", "Final a capela"),
+    R.HYPE_EXT: ("Hype Intro extendida", "Extendida"),
 }
 # tecla D: la variante siguiente del estilo (la Corta: seguida ↔ con salto)
 CYCLE = {v: fam for fam in [*R.VARIANTS.values(), ["Short Edit", "Short Edit con salto"]]
          for v in fam}
 SECTION_COLORS = {R.BEAT_INTRO: "#34d1bf", R.BEAT_OUTRO: "#f5a524", R.INTRO: "#4aa8ff", R.ACAPELLA: "#c084fc", R.FULL: "#e5e7eb",
-                  R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae", R.LAST_HOOK: "#facc15"}
+                  R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae", R.LAST_HOOK: "#facc15",
+                  R.REPEAT: "#facc15"}
 SECTION_SHORT = {R.BEAT_INTRO: "Intro", R.BEAT_OUTRO: "Final", R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema", R.OUTRO: "Final",
-                 R.TAIL: "Cola", R.LAST_HOOK: "Estribillo"}
+                 R.TAIL: "Cola", R.LAST_HOOK: "Estribillo",
+                 R.REPEAT: "Otra vez"}
 SECTION_COLORS.update({MX.MASH: "#c084fc", MX.MASH_B: "#e5e7eb", MX.MASH_A: "#5fd3c6",
                        MX.MASH_X: "#ffb340", M3.MASH_M: "#7dd87d", M3.MASH_X2: "#ffb340",
-                       M3.MASH2: "#c084fc", M3.MASH_C: "#e5e7eb"})
+                       M3.MASH2: "#c084fc", M3.MASH_C: "#e5e7eb",
+                       MB.MASH_V1: "#c084fc", MB.MASH_V2: "#5fd3c6", MB.MASH_VB: "#c084fc",
+                       MB.BASE_UNDER: "#7c8796"})
 MASH_PREFIX = "mashup:"              # «ruta» de un mashup: mashup:<voz>|<base>[|<C>]
 TRANS_PREFIX = "transition:"         # y de una transición: transition:<A>|<B>
 
@@ -304,6 +312,12 @@ class SongModel(QAbstractListModel):
 
 # --------------------------------------------------------------------------- controlador
 
+def _click_wav(mix: np.ndarray, beats, nums, wav: str) -> str:
+    """Editar rejilla, «Clic»: el original con el metrónomo encima, en un WAV."""
+    write_wav(GE.with_click(mix, beats, nums, AU.SR), wav)
+    return wav
+
+
 class Controller(QObject):
     curChanged = Signal()
     countChanged = Signal()
@@ -430,6 +444,18 @@ class Controller(QObject):
         self.session_timer.timeout.connect(self.save_session)
         self.restoring = False
         self._last_change, self._last_time = None, 0.0
+        # Editar rejilla (sobre la onda del original)
+        self._grid_edit = False
+        self._grid_dirty = False             # ha cambiado: se monta la versión al acabar
+        self._grid_anchor = None             # (ruta, s): el pulso que se ha colocado el último
+        self._grid_click = False
+        self._taps: list[float] = []
+        self._fine: dict = {}                # ruta -> onda fina del original
+        self._click_gen = 0
+        self._click_wav = None
+        self.click_timer = QTimer(singleShot=True, interval=250)
+        self.click_timer.timeout.connect(self._make_click)
+        self.rhythmChanged.connect(self._grid_changed)
 
     # ------------------------------------------------------------------ sesión
     # La lista de canciones y lo que se ha tocado en cada una se guarda al momento, para
@@ -549,7 +575,7 @@ class Controller(QObject):
         (análisis, montajes, exportación). Devuelve False si algo sigue: entonces no se
         puede dejar que Python destruya esos hilos (Qt aborta y macOS dice que la app
         «se cerró inesperadamente»)."""
-        for t in (self.level_timer, self.render_timer, self.session_timer):
+        for t in (self.level_timer, self.render_timer, self.session_timer, self.click_timer):
             t.stop()
         self.watcher.stop()
         self.player.stop()
@@ -587,12 +613,12 @@ class Controller(QObject):
                 sfx = " (Transition)" if p.kind == "transition" else X.MASHUP_SUFFIX
                 if all(x.analysis for x in xs):
                     sfx = M3.name_suffix([x.analysis.grid.bpm for x in xs], p)
-                return " x ".join(X.song_name(x.title, x.path) for x in xs) + sfx
+                return " x ".join(X.track_name(x) for x in xs) + sfx
             a, b = it.mash["a"], it.mash["b"]
             tc = None
             if a.analysis and b.analysis:
                 tc = MX.tempo_change(a.analysis.grid.bpm, b.analysis.grid.bpm, it.mash["params"])
-            return f"{X.song_name(a.title, a.path)} x {X.song_name(b.title, b.path)}" + \
+            return f"{X.track_name(a)} x {X.track_name(b)}" + \
                 X.mashup_suffix(*(tc or (None, None)))
         return X.clean_stem(it.title or Path(it.path).stem)
 
@@ -616,7 +642,7 @@ class Controller(QObject):
     def _chain_cur(self, it: Item, d: dict) -> dict:
         """Lo de arriba de un mashup de tres canciones o de una transición."""
         xs, p = it.mash_items(), it.mash["params"]
-        name = lambda x: X.song_name(x.title, x.path)
+        name = lambda x: X.track_name(x)
         tr = p.kind == "transition"
         an = [x.analysis for x in xs]
         bpms = [a.grid.bpm for a in an]
@@ -637,6 +663,36 @@ class Controller(QObject):
         d["key"] = (f"{last.camelot} · {last.key}" + ("" if last.key_from_tags else " (aprox.)")
                     if last.camelot else "")
         d["keyTip"] = "La tonalidad de la última canción"
+        # «Una base, dos voces»: qué canción es la base y cuánto se estira cada voz
+        three = "base" if MB.wanted(p) and len(xs) == 3 else "seq"
+        bi = MB.base_index(bpms, p) if len(xs) == 3 else -1
+        ok, why = MB.check(bpms, p, [name(x) for x in xs]) if three == "base" else (False, "")
+        base_on = three == "base" and ok
+        roles = ["voz" if i != bi else "base" for i in range(len(xs))] if base_on else \
+            ["" for _ in xs]
+        key_text, shifts = "", [p.shift, p.shift2]
+        if base_on:
+            num = lambda v: f"{v:.1f}".replace(".", ",")
+            bits = [f"Base {MB.letter(bi)} · {bpms[bi]:.0f} BPM"]
+            clash = []
+            for k, i in enumerate(MB.voices_of(3, bi)):
+                tp = MX.tempo_plan(bpms[i], bpms[bi])
+                pct = (tp.rate - 1) * 100
+                bits.append(f"voz {MB.letter(i)} " + ("igual" if abs(pct) < 0.2 else
+                            f"{'+' if pct > 0 else '−'}{num(abs(pct))} %")
+                            + (" (a doble tempo)" if tp.m != 1 else ""))
+                st = shifts[k]
+                cam = MX.shift_camelot(an[i].camelot, int(st)) if st else an[i].camelot
+                if MP.key_match(cam, an[bi].camelot) == "clash":
+                    clash.append(MB.letter(i))
+            parts = ["  ·  ".join(bits)]
+            if clash:
+                key_text = "Tonos que chocan (voz " + " y ".join(clash) + ")"
+            b = an[bi]
+            d["bpm"] = bpm_text(bpms[bi])
+            d["key"] = (f"{b.camelot} · {b.key}" + ("" if b.key_from_tags else " (aprox.)")
+                        if b.camelot else "")
+            d["keyTip"] = "La tonalidad de la base"
         d["mash"] = {"mode": "transition" if tr else "mashup", "count": len(xs),
                      "voice": name(xs[0]), "base": name(xs[1]),
                      "third": name(xs[2]) if len(xs) > 2 else "",
@@ -648,12 +704,18 @@ class Controller(QObject):
                      "keyA": an[0].camelot or "", "keyB": an[1].camelot or "",
                      "keyC": (an[2].camelot or "") if len(xs) > 2 else "",
                      "tempo": "  ·  ".join(parts) or f"{tm.play[-1]:.0f} BPM",
-                     "tempoFar": False, "keyText": "", "structure": "seq",
+                     "tempoFar": False, "keyText": key_text,
+                     "structure": "base" if base_on else "seq",
+                     "threeMode": three, "baseOk": bool(ok), "baseWhy": why,
+                     "baseSong": bi, "baseAuto": not (0 <= p.base_song < len(xs)),
+                     "roles": roles, "shift2": int(p.shift2 or 0),
+                     "drop1Bars": p.drop1_bars,
                      "structureAuto": False, "seqMode": tm.modes[0],
                      "seqModes": list(tm.modes),
                      "bridgeBars": p.bridge_bars,
                      "bridge2Bars": p.bridge_bars if p.bridge2_bars < 0 else p.bridge2_bars,
-                     "dropBars": p.drop_bars, "shift": 0, "keyClash": False,
+                     "dropBars": p.drop_bars, "shift": int(p.shift or 0) if base_on else 0,
+                     "keyClash": bool(key_text),
                      "ending": "b", "tempoFrom": "b", "vocalStart": p.vocal_start,
                      "introBars": p.intro_bars}
         return d
@@ -661,7 +723,7 @@ class Controller(QObject):
     def _mash_cur(self, it: Item) -> dict:
         ia, ib = it.mash["a"], it.mash["b"]
         p = it.mash["params"]
-        name = lambda x: X.song_name(x.title, x.path)
+        name = lambda x: X.track_name(x)
         artist = ", ".join(dict.fromkeys(x.artist for x in (ia, ib) if x.artist))
         d = {"status": it.status, "path": it.path, "title": self.item_name(it),
              "artist": artist, "cover": f"image://cover/{covers.cover_id(ia.path)}",
@@ -739,12 +801,28 @@ class Controller(QObject):
         if not it:
             return {"status": "none"}
         d = self._mash_cur(it) if it.mash else self._song_cur(it)
+        d["versionLabel"] = self.version_label(it)
         if self.render_error:
             d["renderError"] = self.render_error
             if self.result is not None:      # se queda la de antes: que se sepa
                 d["warnings"] = d["warnings"] + [
                     f"No se pudo montar con estos ajustes: {self.render_error}"]
         return d
+
+    def version_label(self, it: Item) -> str:
+        """El tipo de versión para el chip de la duración («Hype Intro: 3:32»): el de sus
+        ajustes (una Hype Intro es un live por dentro) o, sin abrir, el de su estilo."""
+        if it.mash:
+            p = it.mash["params"]
+            return "Transición" if getattr(p, "kind", "") == "transition" else "Mashup"
+        p = it.params
+        if p is None:
+            pr = R.PRESETS.get(it.preset or self.default_preset, {})
+            p = R.LiveParams(**{k: v for k, v in pr.items() if k in ("kind", "hype_intro")})
+        if p.kind == "live" and p.hype_intro:
+            return "Hype Intro"
+        return {"extended": "Extended", "short": "Corta"}.get(
+            p.kind, "Live")
 
     def _song_cur(self, it: Item) -> dict:
         d = {"status": it.status, "path": it.path, "title": X.clean_stem(it.title or Path(it.path).stem),
@@ -800,8 +878,9 @@ class Controller(QObject):
         if base == R.CLASICO:
             return list(R.BODY_LEN).index(p.body_len) if p.body_cut and p.body_len in R.BODY_LEN \
                 else -1
-        sig = lambda d: (d.get("intro_bars", 8), d.get("outro_bars", 8) > 0)
-        mine = (p.intro_bars, p.outro_bars > 0)
+        sig = lambda d: (d.get("intro_bars", 8), d.get("outro_bars", 8) > 0,
+                         bool(d.get("hype_extend", False)))
+        mine = (p.intro_bars, p.outro_bars > 0, bool(p.hype_extend))
         return next((i for i, v in enumerate(vs) if sig(R.PRESETS[v]) == mine), -1)
 
     @Property("QVariantList", constant=True)
@@ -886,6 +965,19 @@ class Controller(QObject):
                  LN.lanes_for(self.result, p, SECTION_COLORS))
             self._lanes_cache = c
         return c[2]
+
+    @Property(str, notify=resultChanged)
+    def repeatInfo(self):
+        """Hype extendida: qué compases de la canción suenan dos veces (para Ajustes)."""
+        it = self._cur_item()
+        if not self.result or self._orig_on or not it or it.mash or not self._result_params \
+                or self._result_params[0] != it.path:
+            return ""
+        rep = [s for s in self.result.sections if s.kind == R.REPEAT]
+        if not rep:
+            return ""
+        b0, b1 = rep[0].b0, rep[-1].b1
+        return f"Los compases {b0 + 1}–{b1} de la canción ({b1 - b0}) suenan dos veces"
 
     # ---- alargar y acortar las partes arrastrando sus bordes (partdrag)
     def _edges(self) -> list:
@@ -1041,6 +1133,14 @@ class Controller(QObject):
 
     def _set_wave(self, bands):
         """La onda que se ve (versión u original) con su rejilla de compases."""
+        if self._grid_edit and self._orig_on and self.track is not None:
+            # Editar rejilla: la onda fina (si ya está) y sin líneas: las pinta la
+            # interfaz encima, para moverlas al arrastrar
+            fine = self._fine.get(self._cur_path())
+            waveitem.set_wave(bands if fine is None else fine,
+                              PEAK_RATE if fine is None else FINE_RATE, None)
+            self.wave_version += 1
+            return
         bars = None
         if isinstance(self.result, MX.MashResult) and not self._orig_on:
             bars = np.asarray(self.result.bar_times[:-1], float)
@@ -1092,6 +1192,7 @@ class Controller(QObject):
         """Escuchar la canción original en el mismo punto, para comparar (A/B)."""
         if not on:
             self._orig_want = None
+            self._end_grid_edit()            # (O o «Versión»: se acaba de editar la rejilla)
         if on == self._orig_on or not self.result or self.track is None or self._ver is None:
             return
         pos = self._pos_ms() / 1000
@@ -1493,6 +1594,9 @@ class Controller(QObject):
             return
         p = it.mash["params"]
         p2 = replace(p, trim_start=None, trim_end=None, b_bars=0, bridge2_bars=-1,
+                     structure="over" if p.structure == MB.STRUCTURE else p.structure,
+                     base_song=-1, v1_bars=0, v2_bars=0, back_bars=0, shift2=None,
+                     drop1_bars=0, shift=None if p.structure == MB.STRUCTURE else p.shift,
                      bridge_bars=MX.BRIDGE_BARS if p.bridge_bars == M3.BRIDGE3_BARS else p.bridge_bars,
                      max_len=MX.MAX_LEN if p.max_len == M3.MAX_LEN3 else p.max_len)
         self._snapshot_mash(it)
@@ -1580,9 +1684,9 @@ class Controller(QObject):
         if not it or not it.mash:
             return
         if key in ("intro_bars", "a_bars", "outro_bars", "bridge_bars", "drop_bars", "b_bars",
-                   "bridge2_bars"):
+                   "bridge2_bars", "base_song", "v1_bars", "v2_bars", "back_bars", "drop1_bars"):
             value = int(value)
-        elif key == "shift":
+        elif key in ("shift", "shift2"):
             value = None if value is None else int(value)
         elif key == "vocal_db":
             value = float(value)
@@ -1591,6 +1695,12 @@ class Controller(QObject):
         ch = {key: value}
         if key == "structure" and value == "seq":
             ch["ending"] = "b"          # «primero A, luego B» acaba siempre con B
+        if key in ("structure", "base_song") and len(it.mash_items()) == 3:
+            # tres canciones: otra forma (u otra base) es otra versión: el Inicio y el
+            # Fin, las voces arrastradas y sus tonos eran de la de antes
+            ch.update(trim_start=None, trim_end=None, v1_bars=0, v2_bars=0, back_bars=0)
+            if key == "base_song" or value == MB.STRUCTURE:
+                ch.update(shift=None, shift2=None)
         self._snapshot_mash(it)
         it.mash["params"] = replace(it.mash["params"], **ch)
         self._touch()
@@ -1849,6 +1959,7 @@ class Controller(QObject):
         self.gen += 1
         self.render_timer.stop()
         self.track, self.result, self.env = None, None, None
+        self._end_grid_edit(render=False)
         self._orig_on, self._ver, self._ab_anchor = False, None, None
         self._orig_want = None
         self._result_params = None
@@ -1991,7 +2102,7 @@ class Controller(QObject):
         self._touch()
         self.curChanged.emit()
         self.paramsChanged.emit()
-        self.render_timer.start()
+        self._rerender()
 
     @Slot()
     def undo(self):
@@ -2026,7 +2137,7 @@ class Controller(QObject):
     # Lo que es de cada canción (dónde canta, dónde entra la batería, su tono) no se copia.
     # El tempo sí: «todas a 100» (las que estén lejos de 100 se quedan como están).
     SONG_SPECIFIC = ("start_bar", "end_bar", "acapella_bars", "body_end", "lufs", "semitones",
-                     *TRIM_KEYS)
+                     "repeat_bars", "repeat_at", *TRIM_KEYS)
 
     @Slot()
     def applyToAll(self):
@@ -2064,7 +2175,7 @@ class Controller(QObject):
         """Un ajuste como llega de la interfaz, al tipo de LiveParams."""
         if key == "start_bar":
             return int(value) - 1
-        if key == "body_end":
+        if key in ("body_end", "repeat_bars", "repeat_at"):
             return None if value is None or value == "" else int(value)
         if key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars", "build_bars",
                    "drums_out", "choruses", "voice_alone"):
@@ -2073,7 +2184,7 @@ class Controller(QObject):
             return float(value)
         if key in ("intro_filter", "bass_second_half", "outro_melody", "clean_vocals",
                    "impact", "gap", "balance", "intro_bass", "body_cut", "beat_stop",
-                   "pool_levels"):
+                   "pool_levels", "hype_extend"):
             return bool(value)
         return value
 
@@ -2318,6 +2429,9 @@ class Controller(QObject):
 
     # ------------------------------------------------------------------ escucha
     def _start_render(self):
+        if self._grid_edit:                  # editando la rejilla: se monta al acabar
+            self._grid_dirty = True
+            return
         it = self._cur_item()
         if self.render_error:
             self.render_error = ""
@@ -2391,8 +2505,10 @@ class Controller(QObject):
                 pass
 
     def _rendered(self, gen, r: R.Result, ready):
-        if gen != self.gen or self._superseded(gen):
-            # un montaje que ya no vale
+        if gen != self.gen or self._superseded(gen) or self._grid_edit:
+            # un montaje que ya no vale (o se está editando la rejilla sobre el original:
+            # se vuelve a montar al acabar)
+            self._grid_dirty = self._grid_dirty or self._grid_edit
             self._drop_wav(ready[2] if isinstance(ready, tuple) else None)
             return
         bands, env, wav = ready
@@ -2678,11 +2794,11 @@ class Controller(QObject):
             self.mix_player.play()
 
     # ------------------------------------------------------------------ ritmo
-    def _apply_analysis(self, a: A.Analysis):
+    def _apply_analysis(self, a: A.Analysis, key: str | None = None):
         it = self._cur_item()
         if it is None or it.mash:
             return
-        self._snapshot(it)
+        self._snapshot(it, key)
         it.analysis = a
         self.track.analysis = a
         A.save_grid(it.path, MODEL, a)
@@ -2692,7 +2808,14 @@ class Controller(QObject):
         self.curChanged.emit()
         self.paramsChanged.emit()
         self.rhythmChanged.emit()
-        self.render_timer.start()
+        self._rerender()
+
+    def _rerender(self):
+        """Volver a montar la versión (editando la rejilla, al acabar)."""
+        if self._grid_edit:
+            self._grid_dirty = True
+        else:
+            self.render_timer.start()
 
     @Slot(int)
     def nudge(self, d: int):
@@ -2740,8 +2863,262 @@ class Controller(QObject):
                 return
             t_src = snap_to_kick(self.track.stems["drums"], s.to_src(t_out), 0.07)
         a = self._cur_item().analysis
-        self._apply_analysis(a.with_grid(A.Grid(a.grid.bpm, t_src, "manual", a.grid.var)))
+        self._grid_anchor = (self._cur_item().path, t_src)
+        self._apply_analysis(a.with_grid(replace(a.grid, t0=t_src, source="manual")))
         self.toast.emit(f"«1» marcado en {fmt(t_src)} de la canción original")
+
+    # ------------------------------------------------------------------ editar rejilla
+    # Sobre la onda del original: las líneas de la rejilla se arrastran (mover), doble
+    # clic pone el «1», ⌥ + arrastrar estira el tempo con el ancla quieta (el último pulso
+    # colocado), ← → mueven 1 ms (⇧: 10 ms) y el BPM se escribe, se sube o baja o se
+    # marca con Tap. Cada cambio es un ⌘Z, deja la rejilla «A mano» y se guarda con el
+    # análisis; la versión se vuelve a montar al acabar (Listo, Esc, R u O).
+    gridEditChanged = Signal()
+
+    @Property(bool, notify=gridEditChanged)
+    def gridEdit(self):
+        return self._grid_edit
+
+    @Property(bool, notify=gridEditChanged)
+    def gridClick(self):
+        return self._grid_click
+
+    def _grid_ok(self) -> bool:
+        it = self._cur_item()
+        return bool(it and not it.mash and it.analysis is not None and self.track is not None)
+
+    @Slot(bool)
+    def setGridEdit(self, on: bool):
+        if bool(on) == self._grid_edit:
+            return
+        if not on:
+            self._end_grid_edit()
+            self.setOriginal(False)          # a escuchar cómo queda la versión
+            return
+        it = self._cur_item()
+        if it and it.mash:
+            self.toast.emit("En un mashup, la rejilla se corrige en cada canción")
+            return
+        if not self._grid_ok() or not self.result or self._ver is None:
+            return
+        self._grid_edit = True
+        self._grid_dirty = False
+        self._taps = []
+        if it.path not in self._fine:
+            w = FnWorker(it.path, band_peaks, self.track.mix, FINE_HOP)
+            w.done.connect(self._fine_ready)
+            self.renderers.add(w)
+            w.finished.connect(self._reap)
+            w.start()
+        self.gridEditChanged.emit()
+        if self._orig_on:
+            self._show_orig()
+        else:
+            self.setOriginal(True)
+        self.rhythmChanged.emit()
+
+    @Slot()
+    def toggleGridEdit(self):
+        self.setGridEdit(not self._grid_edit)
+
+    def _end_grid_edit(self, render: bool = True):
+        if not self._grid_edit:
+            return
+        self._grid_edit = False
+        self.click_timer.stop()
+        self._click_gen += 1
+        # (quien acaba vuelve a la versión o cierra la canción: ya no suena el clic)
+        self._drop_wav(self._click_wav)
+        self._click_wav = None
+        self.gridEditChanged.emit()
+        if self._grid_dirty and render:
+            self.render_timer.start()
+        self._grid_dirty = False
+
+    def _show_orig(self, wav: str | None = None):
+        """Vuelve a cargar el original que se ve (con otra onda o con el clic) en el
+        mismo punto."""
+        o = self._orig.get(self._cur_path())
+        if not self._orig_on or o is None:
+            return
+        bands, env, plain = o
+        self._load_audio(bands, env, wav or plain, self._pos_ms() / 1000)
+        self.resultChanged.emit()
+
+    def _fine_ready(self, path, bands):
+        if bands is None:
+            return
+        self._fine = {path: bands}           # solo la de la que se edita
+        if self._grid_edit and path == self._cur_path() and self._orig_on:
+            self._set_wave(None)
+            self.resultChanged.emit()
+
+    @Property("QVariantMap", notify=rhythmChanged)
+    def gridInfo(self):
+        """La rejilla para editarla: pulsos (s), número de compás de cada «1» (0 en los
+        demás), el ancla (el pulso que no se mueve al cambiar el tempo) y su pulso."""
+        if not self._grid_ok():
+            return {}
+        a = self._cur_item().analysis
+        beats, nums = GE.beat_times(a)
+        anchor, phase = self._anchor(beats, nums)
+        return {"beats": [round(float(b), 6) for b in beats], "nums": [int(n) for n in nums],
+                "bpm": round(a.grid.bpm, 2), "var": a.variable, "source": a.grid.source,
+                "anchor": anchor, "phase": phase, "hasRb": a.rb_grid is not None}
+
+    def _anchor(self, beats=None, nums=None) -> tuple[float, int]:
+        """El ancla: el último pulso colocado a mano en esta canción o, si no, el «1» de
+        la rejilla. (s, en qué pulso del compás cae)"""
+        a = self._cur_item().analysis
+        if beats is None:
+            beats, nums = GE.beat_times(a)
+        ga = self._grid_anchor
+        ref = ga[1] if ga and ga[0] == self._cur_path() else a.grid.t0
+        i = GE.nearest(beats, ref)
+        return float(beats[i]), GE.phase_at(nums, i)
+
+    def _grid_set(self, g: A.Grid | None, key: str | None = None, anchor: float | None = None):
+        if g is None or not self._grid_ok():
+            return
+        it = self._cur_item()
+        if anchor is not None:
+            self._grid_anchor = (it.path, float(anchor))
+        self._apply_analysis(it.analysis.with_grid(g), key)
+
+    @Slot(float, float)
+    def gridShift(self, dt: float, grabbed: float = -1.0):
+        """Mueve toda la rejilla dt s (arrastrando la línea que estaba en grabbed)."""
+        if not self._grid_ok() or abs(dt) < 1e-6:
+            return
+        g = self._cur_item().analysis.grid
+        ref = grabbed if grabbed >= 0 else self._anchor()[0]
+        self._grid_set(GE.shifted(g, dt), anchor=ref + dt)
+
+    @Slot(float)
+    def gridNudgeMs(self, ms: float):
+        if not self._grid_ok():
+            return
+        g = self._cur_item().analysis.grid
+        anc = self._anchor()[0]
+        self._grid_set(GE.shifted(g, ms / 1000), "grid_nudge", anc + ms / 1000)
+
+    @Slot(float)
+    def gridSetDownbeat(self, t: float):
+        """El pulso más cercano a t pasa a ser el «1» del compás."""
+        if not self._grid_ok():
+            return
+        a = self._cur_item().analysis
+        beats, _ = GE.beat_times(a)
+        tb = float(beats[GE.nearest(beats, t)])
+        self._grid_set(GE.with_downbeat(a.grid, tb), anchor=tb)
+
+    @Slot()
+    def gridDownbeatHere(self):
+        """«Poner el 1 aquí»: en el pulso más cercano a donde está sonando."""
+        if self._orig_on:
+            self.gridSetDownbeat(self._pos_ms() / 1000)
+
+    @Slot(float, float)
+    def gridStretch(self, t_from: float, t_to: float):
+        """⌥ + arrastrar: el pulso de t_from va a t_to y el ancla se queda quieta."""
+        if not self._grid_ok():
+            return
+        a = self._cur_item().analysis
+        beats, nums = GE.beat_times(a)
+        anchor, phase = self._anchor(beats, nums)
+        n = GE.nearest(beats, t_from) - GE.nearest(beats, anchor)
+        g = GE.stretched(anchor, phase, n, t_to)
+        if g is None:
+            if n == 0:                       # el ancla misma: se mueve todo
+                self.gridShift(t_to - t_from, anchor)
+            return
+        self._grid_set(g, anchor=anchor)
+
+    @Slot(float)
+    def gridSetBpm(self, bpm: float):
+        """BPM escrito: el ancla se queda en su sitio."""
+        if not self._grid_ok() or not bpm or abs(bpm - self._cur_item().analysis.grid.bpm) < 1e-4:
+            return
+        anchor, phase = self._anchor()
+        self._grid_set(GE.rebpm(float(bpm), anchor, phase), "grid_bpm")
+
+    @Slot(float)
+    def gridStepBpm(self, d: float):
+        """± 0,01 o ± 1 BPM, desde lo que hay (a 2 decimales)."""
+        if self._grid_ok():
+            self.gridSetBpm(round(self._cur_item().analysis.grid.bpm + d, 2))
+
+    @Slot(float)
+    def gridScale(self, f: float):
+        """×2 / ÷2: el mismo «1», el doble o la mitad de pulsos (sigue variable si lo era)."""
+        it = self._cur_item()
+        if self._grid_ok():
+            g = it.analysis.grid
+            self._apply_analysis(it.analysis.set_bpm(g.bpm * f))
+
+    @Slot()
+    def gridTap(self):
+        now = time.monotonic()
+        self._taps = (self._taps + [now])[-GE.TAP_KEEP - 1:]
+        bpm = GE.tap_bpm(self._taps)
+        if bpm is not None and self._grid_ok():
+            self.gridSetBpm(bpm)             # (los golpes seguidos: un solo ⌘Z)
+        elif len(self._taps) == 1 or now - self._taps[-2] > GE.TAP_GAP:
+            self.toast.emit("Sigue pulsando Tap (T) al ritmo: el tempo sale al tercer golpe")
+
+    @Slot()
+    def gridFixed(self):
+        """Tempo fijo: una rejilla variable pasa a ser la recta que mejor va con sus pulsos."""
+        if not self._grid_ok():
+            return
+        a = self._cur_item().analysis
+        beats, nums = GE.beat_times(a)
+        self._grid_set(GE.to_fixed(beats, nums, self._anchor(beats, nums)[0]))
+
+    @Slot(bool)
+    def setGridClick(self, on: bool):
+        if bool(on) == self._grid_click:
+            return
+        self._grid_click = bool(on)
+        self.gridEditChanged.emit()
+        if not self._grid_edit:
+            return
+        if on:
+            self._make_click()
+        else:
+            self._click_gen += 1
+            self._show_orig()
+            self._drop_wav(self._click_wav)
+            self._click_wav = None
+
+    def _grid_changed(self):
+        if self._grid_edit and self._grid_click:
+            self.click_timer.start()
+
+    def _make_click(self):
+        """El original con el clic en cada pulso, en un hilo; al llegar, suena en su lugar."""
+        if not (self._grid_edit and self._grid_click and self._grid_ok()):
+            return
+        self._click_gen += 1
+        beats, nums = GE.beat_times(self._cur_item().analysis)
+        w = FnWorker((self._click_gen, self._cur_path()), _click_wav, self.track.mix,
+                     beats, nums, self._wav_name("clic"))
+        w.done.connect(self._click_ready)
+        self.renderers.add(w)
+        w.finished.connect(self._reap)
+        w.start()
+
+    def _click_ready(self, key, wav):
+        gen, path = key
+        if wav is None:
+            return
+        if gen != self._click_gen or not (self._grid_edit and self._grid_click) \
+                or path != self._cur_path() or not self._orig_on:
+            self._drop_wav(wav)
+            return
+        old, self._click_wav = self._click_wav, wav
+        self._show_orig(wav)
+        self._drop_wav(old)
 
     # ------------------------------------------------------------------ salida
     @Slot()

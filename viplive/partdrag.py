@@ -48,6 +48,13 @@ Qué cambia cada borde (d > 0: hacia la derecha):
   Hype Intro
     intro_end    (ripple)  intro_bars + d (la canción sigue entera desde su principio;
                            a 0 compases, su borde se queda al principio)
+    · Hype extendida (el estribillo otra vez, «Otra vez» en la fila del tema):
+    repeat_end   borde derecho de «Otra vez» (ripple): repeat_bars + d, con el salto
+                 fijo (repeat_at = donde está): se repite desde d compases antes y lo de
+                 después solo se desplaza. A 0 compases no se repite nada y su borde se
+                 queda en la fila del tema, donde estaba el salto, para sacarlo otra vez.
+    repeat_at    Tema | Otra vez: dónde se vuelve atrás (repeat_at + d, el mismo largo):
+                 la versión dura lo mismo
   Corta
     intro_end    (ripple)  intro_bars + d                 final_end (ripple) outro_bars + d
     body_end     borde derecho del último estribillo (ripple): body_end + d
@@ -63,6 +70,17 @@ Qué cambia cada borde (d > 0: hacia la derecha):
     bridge       borde derecho del puente (ripple): bridge_bars + d (0–16; a 0, corte seco,
                  y su borde se queda donde acaba A para sacarlo otra vez)
     final_end    (ripple, B acortada)  outro_bars + d
+
+  Tres canciones «Una base, dos voces» (mashup3base; compases de la base, de 4 en 4)
+    intro_end    borde derecho de la Intro (ripple)  intro_bars + d (a 0, su borde se
+                 queda al principio)
+    v1           borde derecho de la 1.ª voz (ripple)  v1_bars + d (4 … hasta donde canta)
+    v2           borde derecho de la 2.ª voz (ripple)  v2_bars + d
+    back         borde derecho de la vuelta de la 1.ª voz (ripple)  back_bars + d (0–16; a
+                 0, su borde se queda donde acaba la 2.ª, en la fila de la 1.ª)
+    final_end    (ripple, la base acortada)  outro_bars + d
+    La base entra con su voz donde lo haría con las voces de serie y dónde acaba por
+    max_len se decide con las partes de serie: cada arrastre es un «ripple» exacto.
 
   Tres canciones (A, B y C en fila) y Transición
     a_bars       borde derecho de A tal cual (ripple), como en «Primero A, luego B»
@@ -110,20 +128,24 @@ from . import arrange as R
 MASH, MASH_B = "mashup", "mashup_b"          # (los de mashup.py, sin importarlo)
 MASH_A, MASH_X = "mashup_a", "mashup_x"
 MASH_M, MASH_X2, MASH2, MASH_C = "mashup_m", "mashup_x2", "mashup2", "mashup_c"
+MASH_V1, MASH_V2, MASH_VB = "mashup_v1", "mashup_v2", "mashup_vb"   # (mashup3base)
 BRIDGE_MAX = 16                               # el puente: 0–16 compases (medido 0–27)
 MAX_BARS = 32                                 # como los pasos de Ajustes (o lo que ya haya)
 EPS = 0.05                                    # s: dos bordes en el mismo sitio
 
 _LANE = {MASH_A: "a", MASH_X: "a", MASH_M: "b", MASH_X2: "b", MASH2: "voz", MASH_C: "c",
+         MASH_V1: "v1", MASH_VB: "v1", MASH_V2: "v2",
          R.INTRO: "intro", R.BEAT_INTRO: "intro", R.ACAPELLA: "voz",
          MASH: "voz",
-         R.FULL: "tema", R.LAST_HOOK: "tema", MASH_B: "tema",
+         R.FULL: "tema", R.LAST_HOOK: "tema", R.REPEAT: "tema", MASH_B: "tema",
          R.OUTRO: "final", R.BEAT_OUTRO: "final", R.TAIL: "final"}
 _SHORT = {R.INTRO: "Intro", R.BEAT_INTRO: "Intro", R.ACAPELLA: "Voz",
           R.FULL: "Tema",
-          R.LAST_HOOK: "Estribillo", R.OUTRO: "Final", R.BEAT_OUTRO: "Final",
+          R.LAST_HOOK: "Estribillo", R.REPEAT: "Otra vez", R.OUTRO: "Final",
+          R.BEAT_OUTRO: "Final",
           R.TAIL: "Cola", MASH: "Voz", MASH_B: "Entra B", MASH_A: "A", MASH_X: "Cambio",
-          MASH_M: "Entra B", MASH_X2: "Cambio", MASH2: "Puente", MASH_C: "Entra C"}
+          MASH_M: "Entra B", MASH_X2: "Cambio", MASH2: "Puente", MASH_C: "Entra C",
+          MASH_V1: "Voz", MASH_V2: "Voz", MASH_VB: "Vuelve"}
 
 
 @dataclass
@@ -182,12 +204,12 @@ def clips_of(result) -> list[Clip]:
     scale = float(getattr(result, "scale", 1.0) or 1.0)
     out: list[Clip] = []
     for s in result.sections or []:
-        t0, t1 = s.out_start * scale, (s.out_start + s.length) * scale
+        t0, t1 = float(s.out_start * scale), float((s.out_start + s.length) * scale)
         if out and out[-1].kind == s.kind and abs(out[-1].t1 - t0) < EPS:
             c = out[-1]
             c.b1, c.bars, c.t1 = s.b1, c.bars + s.b1 - s.b0, t1
             continue
-        out.append(Clip(s.kind, s.b0, s.b1, s.b1 - s.b0, t0, t1))
+        out.append(Clip(s.kind, int(s.b0), int(s.b1), int(s.b1 - s.b0), t0, t1))
     return out
 
 
@@ -225,7 +247,9 @@ def edges(result, params, analysis=None, voice_analysis=None) -> list[Edge]:
                         main.bars, sign, lo, hi, hs, wave, unit, fn, main.bars == 0))
 
     plan = getattr(result, "plan", None)
-    if plan is not None and getattr(plan, "structure", "over") in ("chain", "transition"):
+    if plan is not None and getattr(plan, "structure", "over") == "base2":
+        _base2_edges(clips, params, plan, add, handle)
+    elif plan is not None and getattr(plan, "structure", "over") in ("chain", "transition"):
         _chain_edges(clips, params, plan, add, handle)
     elif plan is not None and getattr(plan, "structure", "over") == "seq":
         _seq_edges(clips, params, plan, voice_analysis, add, handle)
@@ -378,8 +402,9 @@ def _cut_final_edges(clips, p, nb, full, outro, cut, add, handle):
 
 
 def _hype_edges(clips, p, a, add, handle):
-    """Hype Intro: la intro de ritmo se alarga o se acorta (ripple) y, si lleva final a
-    capela, sus bordes como en el live."""
+    """Hype Intro: la intro de ritmo se alarga o se acorta (ripple), en la extendida los
+    bordes del estribillo que se repite y, si lleva final a capela, sus bordes como en
+    el live."""
     nb = _nb(a, clips)
     intro = _find(clips, R.BEAT_INTRO)
     outro = _find(clips, R.OUTRO)
@@ -392,6 +417,8 @@ def _hype_edges(clips, p, a, add, handle):
         c = _none(R.BEAT_INTRO, clips[0])
         add("intro_end", c.t0, "ripple", c, 1, 0, _cap(0),
             lambda d: {"intro_bars": d}, [handle(c, "end")])
+    if getattr(p, "hype_extend", False):
+        _repeat_edges(clips, p, a, add, handle)
     if outro:
         c = outro[0]
         O = sum(x.bars for x in outro)
@@ -404,6 +431,47 @@ def _hype_edges(clips, p, a, add, handle):
         add("final_end", outro[-1].t1, "ripple", outro[-1], 1, 1 - O,
             min(_cap(O) - O, nb - eb),
             lambda d: {"outro_bars": O + d, "end_bar": eb + d}, [handle(outro[-1], "end")])
+
+
+def _repeat_edges(clips, p, a, add, handle):
+    """Hype extendida: el borde derecho del tramo repetido (ripple, repeat_bars) y el de
+    su izquierda (dónde se salta atrás, repeat_at). Los dos fijan el salto y el largo:
+    así, arrastrar uno no hace que lo automático elija otro estribillo."""
+    full = _find(clips, R.FULL)
+    rep = _find(clips, R.REPEAT)
+    if not full:
+        return
+    s0 = full[0].b0
+    end = full[-1].b1                       # donde acaba la canción (o empieza el final)
+    hi_x = end - R.REPEAT_TAIL
+    if rep:
+        c = rep[0]
+        x, n = c.b1, c.bars
+        add("repeat_end", c.t1, "ripple", c, 1, -n, min(_cap(n), x - s0) - n,
+            lambda d: {"repeat_bars": n + d, "repeat_at": x}, [handle(c, "end")])
+        prev = full[0]
+        if prev.t1 <= c.t0 + 1e-3:
+            add("repeat_at", c.t0, "roll", c, -1, s0 + n - x, hi_x - x,
+                lambda d: {"repeat_at": x + d, "repeat_bars": n},
+                [handle(c, "start"), handle(prev, "end")], wave=False)
+        return
+    # sin tramo repetido (arrastrado a 0): su borde, en la fila del tema, donde estaba el
+    # salto (o al final del 1.er estribillo si nunca se arrastró)
+    x = p.repeat_at
+    if x is None and a is not None:
+        runs = [r for r in R.chorus_runs(a) if r[0] >= s0 and r[1] <= hi_x]
+        x = runs[0][1] if runs else None
+    c = next((f for f in full if f.b0 < (x or -1) <= f.b1), None)
+    if c is None or x is None or x - s0 < 1:
+        return
+    bt = a.bar_times if a is not None else None
+    if bt is not None and bt[c.b1] > bt[c.b0]:
+        t = c.t0 + (bt[x] - bt[c.b0]) * (c.t1 - c.t0) / (bt[c.b1] - bt[c.b0])
+    else:
+        t = c.t0 + (x - c.b0) * (c.t1 - c.t0) / max(c.bars, 1)
+    z = Clip(R.REPEAT, x, x, 0, t, t)
+    add("repeat_end", t, "ripple", z, 1, 0, min(_cap(0), x - s0),
+        lambda d: {"repeat_bars": d, "repeat_at": x}, [handle(z, "end")])
 
 
 def _extended_edges(clips, p, a, add, handle):
@@ -620,6 +688,52 @@ def _chain_edges(clips, p, plan, add, handle):
             lambda d: {"outro_bars": O + d}, [handle(outro[-1], "end")])
     elif getattr(plan, "trimmed", False) and not getattr(p, "outro_bars", 0):
         # sin final (arrastrado a 0): su borde se queda al final, para sacarlo otra vez
+        z = _none(R.BEAT_OUTRO, clips[-1], end=True)
+        add("final_end", z.t1, "ripple", z, 1, 0, _cap(0),
+            lambda d: {"outro_bars": d}, [handle(z, "end")])
+
+
+def _base2_edges(clips, p, plan, add, handle):
+    """«Una base, dos voces» (mashup3base): la intro, cada voz y la vuelta de la 1.ª
+    (todos «ripple», de frase en frase) y el final instrumental si la base se acorta."""
+    intro = _find(clips, R.BEAT_INTRO)
+    i = sum(c.bars for c in intro)
+    if intro and len(clips) > len(intro):
+        c = intro[-1]
+        add("intro_end", c.t1, "ripple", c, 1, -i, _cap(i) - i,
+            lambda d: {"intro_bars": i + d}, [handle(c, "end")])
+    elif not intro:                          # sin intro: se saca desde el principio
+        c = _none(R.BEAT_INTRO, clips[0])
+        add("intro_end", c.t0, "ripple", c, 1, 0, _cap(0),
+            lambda d: {"intro_bars": d}, [handle(c, "end")])
+    voices = {v.kind: v for v in plan.voices}
+    for kind, key, eid in ((MASH_V1, "v1_bars", "v1"), (MASH_V2, "v2_bars", "v2")):
+        part, v = _find(clips, kind), voices.get(kind)
+        if not part or v is None:
+            continue
+        c = part[-1]
+        n, top = int(v.L), max(int(v.L_max), int(v.L))
+        add(eid, c.t1, "ripple", c, 1, min(4 - n, 0), top - n,
+            lambda d, n=n, key=key: {key: n + d}, [handle(c, "end")], unit=4)
+    back = _find(clips, MASH_VB)
+    top = int(getattr(plan, "back_max", 0))
+    if back:
+        c = back[-1]
+        n = sum(x.bars for x in back)
+        add("back", c.t1, "ripple", c, 1, -n, max(top, n) - n,
+            lambda d, n=n: {"back_bars": n + d}, [handle(c, "end")], unit=4)
+    elif top >= 4 and _find(clips, MASH_V2):
+        # sin vuelta (0 compases): su borde se queda donde acaba la 2.ª voz, en la fila
+        # de la 1.ª, para sacarla
+        z = _none(MASH_VB, _find(clips, MASH_V2)[-1], end=True)
+        add("back", z.t0, "ripple", z, 1, 0, top, lambda d: {"back_bars": d},
+            [handle(z, "end")], wave=False, unit=4)
+    outro = _find(clips, R.BEAT_OUTRO)
+    if outro:
+        O = sum(c.bars for c in outro)
+        add("final_end", outro[-1].t1, "ripple", outro[-1], 1, -O, _cap(O) - O,
+            lambda d: {"outro_bars": O + d}, [handle(outro[-1], "end")])
+    elif getattr(plan, "trimmed", False) and not getattr(p, "outro_bars", 0):
         z = _none(R.BEAT_OUTRO, clips[-1], end=True)
         add("final_end", z.t1, "ripple", z, 1, 0, _cap(0),
             lambda d: {"outro_bars": d}, [handle(z, "end")])

@@ -118,6 +118,13 @@ class MashParams:
     b_bars: int = 0                # compases de B tal cual (la del medio de tres o la B
                                    # de la transición; 0 = automático)
     bridge2_bars: int = -1         # tres canciones: puente de B a C (−1 = como bridge_bars)
+    # tres canciones «Una base, dos voces» (structure="base", mashup3base.py)
+    base_song: int = -1            # qué canción pone la base (0, 1, 2; −1 = automático)
+    v1_bars: int = 0               # compases (de la base) de la 1.ª voz (0 = automático)
+    v2_bars: int = 0               # …y de la 2.ª
+    back_bars: int = 0             # vuelve el estribillo de la 1.ª voz (0 = no)
+    shift2: int | None = None      # semitonos de la 2.ª voz (shift: los de la 1.ª)
+    drop1_bars: int = 0            # compases sin bombo ni bajo antes de la 1.ª voz
 
 
 ENDINGS = {"b": "Entra B con su voz", "a": "Solo la voz de A"}

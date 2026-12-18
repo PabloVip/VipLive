@@ -70,6 +70,13 @@ ApplicationWindow {
 
     Shortcut { sequence: "Space"; enabled: !overwrite.shown && !quitAsk.shown; onActivated: vl.togglePlay() }
     Shortcut { sequence: "G"; onActivated: vl.markOne() }
+    // Editar rejilla (R): ← → la mueven 1 ms (⇧: 10 ms), T es Tap
+    Shortcut { sequence: "R"; enabled: win.ready && win.cur.kind !== "mashup"; onActivated: vl.toggleGridEdit() }
+    Shortcut { sequence: "Left"; enabled: vl.gridEdit; onActivated: vl.gridNudgeMs(-1) }
+    Shortcut { sequence: "Right"; enabled: vl.gridEdit; onActivated: vl.gridNudgeMs(1) }
+    Shortcut { sequence: "Shift+Left"; enabled: vl.gridEdit; onActivated: vl.gridNudgeMs(-10) }
+    Shortcut { sequence: "Shift+Right"; enabled: vl.gridEdit; onActivated: vl.gridNudgeMs(10) }
+    Shortcut { sequence: "T"; enabled: vl.gridEdit; onActivated: vl.gridTap() }
     Shortcut { sequences: [StandardKey.Open]; onActivated: vl.openFiles() }
     Shortcut { sequence: "Ctrl+E"; onActivated: vl.exportCurrent() }
     Shortcut { sequence: "Ctrl+Shift+E"; enabled: vl.readyCount > 1 && !vl.busy; onActivated: vl.exportAll() }
@@ -97,7 +104,7 @@ ApplicationWindow {
     Shortcut { sequences: ["0", "Ctrl+0"]; enabled: wave.visible; onActivated: wave.fit() }
     Shortcut { sequence: "M"; enabled: vl.count > 1; onActivated: vl.mix.state === "idle" ? vl.mixWithNext(-1) : vl.stopMix() }
     Shortcut { sequences: ["?", "Shift+?", StandardKey.HelpContents]; onActivated: help.shown = !help.shown }
-    Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false; quitAsk.shown = false; help.shown = false; vl.stopMix() } }
+    Shortcut { sequence: "Esc"; onActivated: { if (vl.gridEdit && !sheet.open && !help.shown && !overwrite.shown && !quitAsk.shown) vl.setGridEdit(false); sheet.open = false; overwrite.shown = false; quitAsk.shown = false; help.shown = false; vl.stopMix() } }
 
     Backdrop {
         id: backdrop
@@ -548,7 +555,8 @@ ApplicationWindow {
                     onClicked: tkPop.opened ? tkPop.close() : tkPop.open()
                 }
                 Chip {
-                    text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: ", "mashup": (win.cur.mash && win.cur.mash.mode === "transition" ? "Transición: " : "Mashup: ") }[win.cur.kind] || "Live: ") + wave.fmt(vl.versionDuration) : (win.cur.duration || "")
+                    objectName: "durationChip"
+                    text: vl.versionDuration > 0 ? (win.cur.versionLabel || "Live") + ": " + wave.fmt(vl.versionDuration) : (win.cur.duration || "")
                     highlight: vl.trimmed          // con Inicio o Fin: lo que dura recortada
                     tip: vl.trimmed ? "Recortada (entera dura " + wave.fmt(vl.duration) + ")" : ""
                 }
@@ -630,6 +638,11 @@ ApplicationWindow {
         readonly property bool seq: m.structure === "seq"
         readonly property bool trans: m.mode === "transition"
         readonly property bool three: (m.count || 2) > 2
+        // tres canciones «Una base, dos voces»: la base de una y las voces de las otras dos
+        readonly property bool base2: m.structure === "base"
+        readonly property var roles: m.roles || []
+        function role(i, letter) { return roles[i] === "base" ? "Base" : "Voz " + letter }
+        readonly property var voiceLetters: ["A", "B", "C"].filter((x, i) => roles[i] === "voz")
         readonly property var kinds: ["live", "extended", "short"]
         readonly property var livePresets: vl.presets.filter(p => p.kind === "live")
         // tarjetas compactas (solo icono y nombre) si no caben bien con la descripción
@@ -715,7 +728,7 @@ ApplicationWindow {
             spacing: 8
             // con nombres largos y la ventana estrecha, las dos se acortan a la vez
             readonly property real pillMax: Math.max(styles.three ? 110 : 140, Math.min(300, (styles.width - 110 - mashInfoRow.implicitWidth) / (styles.three ? 3 : 2)))
-            SongPill { label: styles.seq || styles.trans ? "A" : "Voz"; name: styles.m.voice || ""; cover: styles.m.coverA || ""; maxWidth: mashHead.pillMax }
+            SongPill { label: styles.base2 ? styles.role(0, "A") : styles.seq || styles.trans ? "A" : "Voz"; name: styles.m.voice || ""; cover: styles.m.coverA || ""; maxWidth: mashHead.pillMax }
             GlassButton {
                 visible: !styles.three
                 icon: "swap"; size: 32; iconSize: 15
@@ -724,10 +737,10 @@ ApplicationWindow {
                 enabled: !vl.busy
                 onClicked: vl.swapMashup()
             }
-            Text { visible: styles.three; text: "→"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
-            SongPill { label: styles.seq || styles.trans ? "B" : "Base"; name: styles.m.base || ""; cover: styles.m.coverB || ""; maxWidth: mashHead.pillMax }
-            Text { visible: styles.three; text: "→"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
-            SongPill { visible: styles.three; label: "C"; name: styles.m.third || ""; cover: styles.m.coverC || ""; maxWidth: mashHead.pillMax }
+            Text { visible: styles.three; text: styles.base2 ? "+" : "→"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+            SongPill { label: styles.base2 ? styles.role(1, "B") : styles.seq || styles.trans ? "B" : "Base"; name: styles.m.base || ""; cover: styles.m.coverB || ""; maxWidth: mashHead.pillMax }
+            Text { visible: styles.three; text: styles.base2 ? "+" : "→"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+            SongPill { visible: styles.three; label: styles.base2 ? styles.role(2, "C") : "C"; name: styles.m.third || ""; cover: styles.m.coverC || ""; maxWidth: mashHead.pillMax }
             GlassButton {
                 objectName: "thirdButton"
                 visible: !styles.trans
@@ -817,8 +830,59 @@ ApplicationWindow {
                     }
                 }
             }
+            // tres canciones: seguidas o una base con las dos voces por turnos
             Labeled {
-                visible: !styles.seq && !styles.trans
+                visible: styles.three
+                text: "Cómo"
+                Segmented {
+                    objectName: "threeMode"
+                    model: ["Seguidas (A → B → C)", "Una base, dos voces"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: styles.m.threeMode === "base" ? 1 : 0
+                    accessibleName: "Cómo van las tres canciones"
+                    onActivated: (i) => vl.setMashParam("structure", i === 1 ? "base" : "seq")
+                    HoverHandler { id: threeHover }
+                    ToolTipLite {
+                        text: "Seguidas: A, B y C una tras otra, con un puente entre medias.\nUna base, dos voces: la base de una canción todo el rato y encima, por turnos, la voz de las otras dos; al final entra la de la base con su voz"
+                        show: threeHover.hovered
+                    }
+                }
+            }
+            Labeled {
+                visible: styles.three && styles.m.threeMode === "base"
+                text: "Base"
+                Segmented {
+                    objectName: "baseSong"
+                    model: ["A", "B", "C"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: styles.m.baseSong !== undefined ? styles.m.baseSong : 1
+                    accessibleName: "Qué canción pone la base"
+                    onActivated: (i) => vl.setMashParam("base_song", i)
+                    HoverHandler { id: baseHover }
+                    ToolTipLite {
+                        text: "Qué canción pone la base (batería, bajo y melodía); las otras dos ponen la voz.\nDe serie, la del tempo del medio: así las voces se estiran menos"
+                              + (styles.m.baseAuto ? "\n(Elegida sola)" : "")
+                        show: baseHover.hovered
+                    }
+                }
+            }
+            Row {
+                objectName: "baseWhy"
+                visible: styles.three && styles.m.threeMode === "base" && !styles.m.baseOk
+                height: 30; spacing: 6
+                Icon { name: "warn"; size: 13; color: "#ffb340"; anchors.verticalCenter: parent.verticalCenter }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, mashOpts.width - 30)
+                    elide: Text.ElideMiddle
+                    text: styles.m.baseWhy || ""
+                    color: "#ffd08a"; font.pixelSize: 12
+                    HoverHandler { id: whyHover }
+                    ToolTipLite { text: styles.m.baseWhy || ""; show: whyHover.hovered && parent.truncated }
+                }
+            }
+            Labeled {
+                visible: !styles.seq && !styles.trans && !styles.three
                 text: "Después"
                 Segmented {
                     model: ["Entra la base con su voz", "Solo esta voz"]
@@ -829,7 +893,7 @@ ApplicationWindow {
             }
             Labeled {
                 visible: !styles.trans
-                text: "La voz desde"
+                text: styles.base2 ? "La 1.ª voz desde" : "La voz desde"
                 Segmented {
                     model: ["Que empieza a cantar", "El estribillo"]
                     itemHeight: 30; fontSize: 12
@@ -853,7 +917,7 @@ ApplicationWindow {
             }
             Labeled {
                 visible: styles.m.ending !== "a" && !styles.trans
-                text: styles.three ? "Sin graves antes de entrar" : "Sin graves antes de B"
+                text: styles.base2 ? "Sin graves antes de la base" : styles.three ? "Sin graves antes de entrar" : "Sin graves antes de B"
                 Segmented {
                     readonly property var bars: [0, 1, 2, 4]
                     model: ["No", "1", "2", "4"]
@@ -875,6 +939,33 @@ ApplicationWindow {
                     onActivated: (i) => vl.setMashParam("tempo", i === 1 ? "a" : "b")
                     HoverHandler { id: tempoHover }
                     ToolTipLite { text: "El de la base: solo se ajusta la voz (suena mejor). El de la voz: se ajusta la base entera"; show: tempoHover.hovered }
+                }
+            }
+            Labeled {
+                visible: styles.base2
+                text: "Sin graves antes de la 1.ª voz"
+                Segmented {
+                    objectName: "drop1"
+                    readonly property var bars: [0, 1, 2, 4]
+                    model: ["No", "1", "2", "4"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: Math.max(0, bars.indexOf(styles.m.drop1Bars))
+                    accessibleName: "Compases sin bombo ni bajo antes de la primera voz"
+                    onActivated: (i) => vl.setMashParam("drop1_bars", bars[i])
+                }
+            }
+            Repeater {
+                model: styles.base2 ? styles.voiceLetters : []
+                Labeled {
+                    id: toneItem
+                    required property var modelData
+                    required property int index
+                    text: "Tono de la voz " + modelData
+                    Stepper {
+                        value: (toneItem.index === 0 ? styles.m.shift : styles.m.shift2) || 0; from: -6; to: 6; suffix: "st"
+                        accessibleName: "Tono de la voz " + toneItem.modelData + " en semitonos"
+                        onMoved: (v) => vl.setMashParam(toneItem.index === 0 ? "shift" : "shift2", v === 0 ? null : v)
+                    }
                 }
             }
             Labeled {
@@ -953,7 +1044,7 @@ ApplicationWindow {
             objectName: "wave"
             visible: win.ready && vl.duration > 0
             anchors.left: parent.left; anchors.right: parent.right
-            anchors.top: parent.top; anchors.bottom: transport.top
+            anchors.top: parent.top; anchors.bottom: gridBar.visible ? gridBar.top : transport.top
             anchors.margins: 20; anchors.bottomMargin: 10
             sections: vl.sections
             cues: vl.cues
@@ -975,6 +1066,12 @@ ApplicationWindow {
             // los bordes de las partes se arrastran (también en la vista de pistas)
             edges: vl.partEdges
             onDragPart: (id, d) => { if (!vl.dragPart(id, d)) clearDrag() }
+            // Editar rejilla (R)
+            gridEdit: vl.gridEdit
+            gridInfo: vl.gridEdit ? vl.gridInfo : ({})
+            onGridShift: (dt, grabbed) => vl.gridShift(dt, grabbed)
+            onGridStretch: (f, t) => vl.gridStretch(f, t)
+            onGridDownbeat: (t) => vl.gridSetDownbeat(t)
             // con la vista de pistas, la onda sigue debajo (lleva el zoom, el cursor y el
             // imán del Inicio y el Fin)
             opacity: lanes.visible ? 0 : 1
@@ -1044,6 +1141,16 @@ ApplicationWindow {
             }
         }
 
+        // Editar rejilla: BPM, Tap, el «1», clic… (encima de los controles de escuchar)
+        GridEditBar {
+            id: gridBar
+            objectName: "gridBar"
+            visible: wave.visible && vl.gridEdit
+            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: transport.top
+            anchors.leftMargin: 20; anchors.rightMargin: 20; anchors.bottomMargin: 6
+            height: implicitHeight
+        }
+
         RowLayout {
             id: transport
             visible: wave.visible
@@ -1070,7 +1177,8 @@ ApplicationWindow {
                 // ocupa el hueco y se pega a la derecha (con un espaciador al lado, el
                 // reparto del RowLayout lo cortaba aunque sobrase sitio); corto, y si aun
                 // así no cabe, no se ve: entero en «?»
-                text: vl.original ? "Estás escuchando la canción original"
+                text: vl.gridEdit ? "Arrastra una línea: mover · ⌥: estirar el tempo · doble clic: el «1» · ← →: 1 ms"
+                    : vl.original ? "Estás escuchando la canción original"
                     : wave.zoomed ? "Arrastra o desliza para moverte"
                     : vl.trimmed ? "Arrastra el Inicio o el Fin para moverlos"
                     : lanes.visible ? "Pulsa un clip para escucharlo · clic derecho: Inicio y Fin"
@@ -1079,7 +1187,7 @@ ApplicationWindow {
                 elide: Text.ElideRight
                 horizontalAlignment: Text.AlignRight
                 Layout.fillWidth: true
-                opacity: truncated && !vl.original ? 0 : 1
+                opacity: truncated && (!vl.original || vl.gridEdit) ? 0 : 1
             }
             GlassButton {
                 visible: vl.trimmed && !vl.original
@@ -1092,11 +1200,23 @@ ApplicationWindow {
                 model: ["Onda", "Pistas"]
                 itemHeight: 30; fontSize: 12
                 currentIndex: vl.lanesView ? 1 : 0
+                visible: !vl.gridEdit                // (editando la rejilla: sitio para la barra)
                 enabled: !vl.original
                 opacity: enabled ? 1 : 0.45
                 onActivated: (i) => vl.setLanesView(i === 1)
                 HoverHandler { id: viewHover }
                 ToolTipLite { text: "Ver la versión como onda o como pistas (V)"; show: viewHover.hovered }
+            }
+            // Editar rejilla: el mismo botón la abre (Rejilla) y la cierra (Listo)
+            GlassButton {
+                objectName: "gridBtn"
+                visible: win.cur.kind !== "mashup"
+                size: 30; fontSize: 12; iconSize: 14
+                primary: vl.gridEdit
+                icon: vl.gridEdit ? "check" : "wave"; text: vl.gridEdit ? "Listo" : "Rejilla"
+                tip: vl.gridEdit ? "Acabar y montar la versión con esta rejilla (Esc o R)"
+                                 : "Corregir la rejilla a mano sobre el original (R)"
+                onClicked: vl.setGridEdit(!vl.gridEdit)
             }
             ZoomControl {
                 label: wave.zoomLabel
