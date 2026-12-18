@@ -103,10 +103,20 @@ def test_tempo_scales_every_time(track, preset, target):
     # la rejilla de la onda (compases de la versión) también llega antes
     assert np.allclose(R.output_bars(track.analysis.bar_times, r2.sections),
                        np.array(r1.bar_times[:-1]) / rate)
-    # y los bombos del audio estirado caen en esas líneas
+    # y los bombos del audio estirado caen en esas líneas (las que tienen bombo en el
+    # original: en una línea sin batería, el ataque del bajo estirado se adelanta y no
+    # dice nada de la rejilla)
     lines = np.array(r2.bar_times[:-1])
-    off = _kick_offsets(r2.audio, lines[lines < r2.audio.shape[1] / SR - 0.2])
-    ok = off[np.isfinite(off)]
+    lines = lines[lines < r2.audio.shape[1] / SR - 0.2]
+
+    def kick_here(x):
+        s = next((s for s in r2.sections if s.out_start - 1e-3 <= x < s.out_start + s.length), None)
+        if s is None or not ("drums" in s.stems or s.stems == ("mix",)):
+            return False
+        a0 = int(s.to_src(x) * SR)
+        return np.abs(track.stems["drums"][:, max(a0 - 400, 0):a0 + 2000]).max() > 0.05
+    off = _kick_offsets(r2.audio, lines)
+    ok = off[np.isfinite(off) & np.array([kick_here(x) for x in lines])]
     assert len(ok) >= 8
     assert np.abs(ok).max() < 10, f"bombo a {np.abs(ok).max():.1f} ms de la línea"
 

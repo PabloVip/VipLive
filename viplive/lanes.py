@@ -17,7 +17,7 @@ MASH, MASH_B = "mashup", "mashup_b"          # (los de mashup.py, sin importarlo
 
 # (clave, nombre, tipos de parte que van en esa fila)
 LIVE_LANES = [
-    ("intro", "Intro", (R.INTRO, R.BEAT_INTRO)),
+    ("intro", "Intro", (R.INTRO, R.BEAT_INTRO, R.OPEN_INTRO)),
     ("voz", "Voz", (R.ACAPELLA,)),
     ("tema", "Tema", (R.FULL, R.LAST_HOOK)),
     ("final", "Final", (R.OUTRO, R.BEAT_OUTRO, R.TAIL)),
@@ -36,7 +36,8 @@ STEM_LANES = [("vocals", "Voz", "#c084fc"), ("drums", "Batería", "#ff8a5c"),
               ("bass", "Bajo", "#4aa8ff"), ("other", "Melodía", "#5fd38d")]
 ALL_STEMS = tuple(k for k, _, _ in STEM_LANES)
 
-_SHORT = {R.BEAT_INTRO: "Intro", R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema",
+_SHORT = {R.BEAT_INTRO: "Intro", R.INTRO: "Intro", R.OPEN_INTRO: "Intro", R.ACAPELLA: "Voz",
+          R.FULL: "Tema",
           R.OUTRO: "Final", R.BEAT_OUTRO: "Final", R.TAIL: "Cola", R.LAST_HOOK: "Estribillo"}
 EPS = 1e-3
 
@@ -46,6 +47,7 @@ def _stems_of(kind: str, stems: tuple[str, ...]) -> tuple[str, ...]:
     mashup, la base de B y encima la voz de A."""
     if tuple(stems) == ("mix",):
         return ALL_STEMS
+    stems = tuple("drums" if s == R.HATS else s for s in stems)    # charles: la batería
     out = tuple(s for s in ALL_STEMS if s in stems)
     if kind == MASH and "vocals" not in out:
         out = ("vocals",) + out
@@ -173,7 +175,9 @@ def lanes_for(result, params=None, colors: dict | None = None) -> dict:
     blocks: dict[str, list[dict]] = {k: [] for k in ALL_STEMS}
     for start, length, s in spans:
         for st in _stems_of(s.kind, s.stems):
-            blocks[st].append({"start": start, "length": length, "fx": False, "note": ""})
+            hats = st == "drums" and R.HATS in s.stems      # (Open Show) sin bombo
+            blocks[st].append({"start": start, "length": length, "fx": hats,
+                               "note": "Charles (sin bombo)" if hats else ""})
     if spans:
         start, length, s = spans[-1]
         end = start + length

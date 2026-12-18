@@ -23,7 +23,7 @@ from .audio import SR, true_peak_limit
 
 # tipos de parte de arrange (se repiten aquí para no cargar arrange solo por esto)
 OUTRO_KINDS = ("outro", "beat_outro")          # final a capela / final instrumental
-INTRO_KINDS = ("intro", "beat_intro")          # intro melódica / intro con ritmo
+INTRO_KINDS = ("intro", "beat_intro", "open_intro")   # intro melódica / con ritmo / Open Show
 
 MAX_STRETCH = 0.08     # más de un 8 % de diferencia de tempo ya no suena bien
 LEAD_BARS = 4          # compases de A antes de que entre B

@@ -46,23 +46,28 @@ MODEL = "htdemucs_ft"
 PRESET_UI = [
     ("Hype (con efectos)", "Hype", "Ritmo que se apaga y redoble", "bolt"),
     ("Live Mashup (como tus ejemplos)", "Clásico", "Como tus live mashups", "wave"),
-    ("Extended", "Extended", "Intro y final con ritmo para mezclar", "music"),
-    ("Short Edit", "Corta", "Lo esencial del tema para pinchar más canciones", "music"),
+    ("Extended", "Extended", "Intro con ritmo y el tema entero hasta su final", "music"),
+    ("Short Edit", "Corta", "Un bloque seguido del tema, con intro y final de batería y bajo",
+     "music"),
+    ("Short Edit con salto", "Corta con salto", "Estrofa, estribillo y salto al último",
+     "music"),
+    ("Open Show", "Open Show", "Intro con el estribillo sin bombo, subida y drop", "star"),
     ("Live Mashup desde el estribillo", "Estribillo", "Entra y acaba en el estribillo",
      "star"),
     ("Solo final a capela", "Solo final", "El tema y un final a capela", "end"),
     ("Solo entrada a capela", "Solo entrada", "Entrada a capela y el tema", "start"),
 ]
 SECTION_COLORS = {R.BEAT_INTRO: "#34d1bf", R.BEAT_OUTRO: "#f5a524", R.INTRO: "#4aa8ff", R.ACAPELLA: "#c084fc", R.FULL: "#e5e7eb",
-                  R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae", R.LAST_HOOK: "#facc15"}
+                  R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae", R.LAST_HOOK: "#facc15",
+                  R.OPEN_INTRO: "#a78bfa"}
 SECTION_SHORT = {R.BEAT_INTRO: "Intro", R.BEAT_OUTRO: "Final", R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema", R.OUTRO: "Final",
-                 R.TAIL: "Cola", R.LAST_HOOK: "Estribillo"}
+                 R.TAIL: "Cola", R.LAST_HOOK: "Estribillo", R.OPEN_INTRO: "Intro"}
 SECTION_COLORS.update({MX.MASH: "#c084fc", MX.MASH_B: "#e5e7eb"})
 MASH_PREFIX = "mashup:"              # «ruta» de un mashup: mashup:<voz>|<base>
 CUE_COLORS = {"beat_intro": "#28e214", "beat_outro": "#ff8c00", "intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b",
-              "last_hook": "#e0c800"}
-KINDS = ["live", "extended", "short"]      # orden del selector (y de la tecla X)
-KIND_PRESET = {"extended": "Extended", "short": "Short Edit"}
+              "last_hook": "#e0c800", "open_intro": "#28e214"}
+KINDS = ["live", "extended", "short", "openshow"]      # orden del selector (y de la tecla X)
+KIND_PRESET = {"extended": "Extended", "short": "Short Edit", "openshow": "Open Show"}
 FORMATS = [(".mp3", "MP3"), (".wav", "WAV"), (".aiff", "AIFF"), (".flac", "FLAC")]
 LUFS = [(None, "Original"), (-9.0, "−9 LUFS"), (-11.0, "−11"), (-14.0, "−14")]
 TRIM_KEYS = ("trim_start", "trim_end")     # Inicio y Fin (arrange.LiveParams)
@@ -296,6 +301,7 @@ class Controller(QObject):
         self.key_name = st.value("key_name", "false") == "true"
         self.xml = st.value("xml", "true") == "true"
         self.extras = st.value("extras", "false") == "true"
+        self.last_kind_preset: dict[str, str] = {}   # Corta: «Short Edit» o «… con salto»
         self.also_ext = st.value("also_extended", "false") == "true"
         self.stems = st.value("stems", "false") == "true"
         # carpeta vigilada: lo nuevo que llegue se prepara y se exporta solo
@@ -1495,7 +1501,8 @@ class Controller(QObject):
     def setKind(self, kind: str):
         """Live Mashup, Extended o Corta: al volver a live se recupera el último estilo live."""
         if kind in KIND_PRESET:
-            self.setPreset(KIND_PRESET[kind])
+            # (la Corta recuerda si era la seguida o la de salto)
+            self.setPreset(self.last_kind_preset.get(kind, KIND_PRESET[kind]))
         else:
             self.setPreset(self.last_live)
 
@@ -1507,6 +1514,8 @@ class Controller(QObject):
         self.default_preset = name
         if R.PRESETS.get(name, {}).get("kind", "live") == "live":
             self.last_live = name
+        else:
+            self.last_kind_preset[R.PRESETS[name]["kind"]] = name
         self.watchChanged.emit()          # el estilo con el que se hacen las que lleguen
         if not it or not self.track:
             self.curChanged.emit()

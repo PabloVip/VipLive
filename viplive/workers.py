@@ -157,8 +157,8 @@ def cached_analysis(path: str, model: str, hints) -> A.Analysis | None:
         a = A.Analysis.from_json(f.read_text())
     except Exception:
         return None
-    if not a.var_checked or a.grid_rev < A.GRID_REV:
-        return None
+    if not a.var_checked or a.grid_rev < A.GRID_REV or a.vocal_rev < A.VOCAL_REV:
+        return None              # (falta algo que se calcula con las pistas: una vez)
     try:
         (cdir / "last_used").touch()          # como al leer las pistas: «usada ahora»
     except OSError:

@@ -111,7 +111,12 @@ def test_render_presets(song, preset):
     r = R.render(t, p)
     assert r.audio.shape[0] == 2 and r.audio.shape[1] > SR
     assert np.isfinite(r.audio).all()
-    assert np.abs(r.audio).max() <= 10 ** (-1 / 20) + 1e-3      # limitador a -1 dB
+    if R.keeps_level(p):
+        # extended, corta y open show: al volumen del original (lo nuevo, como mucho a
+        # su pico; el tema, intacto)
+        assert np.abs(r.audio).max() <= np.abs(t.mix).max() * 1.05 + 1e-3
+    else:
+        assert np.abs(r.audio).max() <= 10 ** (-1 / 20) + 1e-3      # limitador a -1 dB
     for s in r.sections:   # todas las partes empiezan en una línea de compás
         k = s.out_start / r.bar_len
         assert abs(k - round(k)) < 1e-6
@@ -432,21 +437,31 @@ def test_own_intro_does_not_start_silent(song, preset):
 
 
 def test_extended(song, tmp_path):
-    """Extended: intro con el ritmo del tema (1.er compás solo batería), la canción desde
-    que canta y final instrumental; sin voz fuera de la canción y con « (Extended)»."""
+    """Extended: intro con el ritmo del tema (todo con batería, bajo y melodía, sin
+    compás de batería sola), la canción desde que canta hasta su propio final; sin voz
+    en la intro y con « (Extended)». Con outro_bars > 0, el final instrumental de antes."""
     from viplive import export as X
     t = make_track(song)
+    nb = len(t.analysis.bar_times) - 1
     p = R.default_params(t, "Extended")
+    assert p.outro_bars == 0
     r = R.render(t, p, master=False)
     kinds = [s.kind for s in r.sections]
-    assert kinds[0] == R.BEAT_INTRO and R.FULL in kinds and kinds[-1] == R.BEAT_OUTRO
-    assert r.sections[0].stems == ("drums",) and r.sections[0].b1 - r.sections[0].b0 == 1
+    assert kinds[0] == R.BEAT_INTRO and R.FULL in kinds and kinds[-1] == R.FULL
     intro = [s for s in r.sections if s.kind == R.BEAT_INTRO]
-    outro = [s for s in r.sections if s.kind == R.BEAT_OUTRO]
-    full = next(s for s in r.sections if s.kind == R.FULL)
-    assert sum(s.b1 - s.b0 for s in intro) == 8 and sum(s.b1 - s.b0 for s in outro) == 8
-    assert full.b0 == p.start_bar and full.b1 == p.end_bar
-    assert all("vocals" not in s.stems for s in intro + outro)
+    assert all(s.stems == R.INSTRUMENTAL for s in intro)
+    full = [s for s in r.sections if s.kind == R.FULL]
+    assert sum(s.b1 - s.b0 for s in intro) == 8
+    assert full[0].b0 == p.start_bar and full[-1].b1 == nb       # hasta su final
+    assert all("vocals" not in s.stems for s in intro)
+    # final de DJ (como antes): la canción hasta que acaba la voz y 8 de instrumental
+    r8 = R.render(t, R.replace(p, outro_bars=8), master=False)
+    outro = [s for s in r8.sections if s.kind == R.BEAT_OUTRO]
+    full8 = next(s for s in r8.sections if s.kind == R.FULL)
+    assert sum(s.b1 - s.b0 for s in outro) == 8 and r8.sections[-1].kind == R.BEAT_OUTRO
+    assert full8.b0 == p.start_bar and full8.b1 == p.end_bar
+    assert all("vocals" not in s.stems for s in outro)
+    assert np.abs(r8.audio[:, -64:]).max() < 0.02
     # la batería del ritmo suena en la intro (la de la canción no empieza hasta el compás 12)
     bar = int(r.bar_len * SR)
     assert _rms_db(fx.lowpass(r.audio[:, 2 * bar:6 * bar], 120)) > -40
@@ -470,8 +485,8 @@ def test_beat_outro_loops_bars_with_drums(song):
     t.stems["drums"][:, a0:] = 0
     t.mix = sum(t.stems.values())
     lev, ref = R._drum_levels(t)
-    for preset in ("Extended", "Short Edit"):
-        p = R.replace(R.default_params(t, preset), end_bar=40)
+    for preset in ("Extended", "Short Edit con salto"):
+        p = R.replace(R.default_params(t, preset), end_bar=40, outro_bars=8)
         r = R.render(t, p, master=False)
         outro = [s for s in r.sections if s.kind == R.BEAT_OUTRO]
         assert sum(s.b1 - s.b0 for s in outro) == 8
@@ -748,7 +763,7 @@ def test_short_edit(structured, tmp_path):
     t, bt = structured
     a = t.analysis
     bar = lambda b: a.bar_at(bt(b))          # compás del análisis de un compás de la canción
-    p = R.default_params(t, "Short Edit")
+    p = R.default_params(t, "Short Edit con salto")
     r = R.render(t, p, master=False)
     kinds = [s.kind for s in r.sections]
     assert kinds[0] == R.BEAT_INTRO and kinds[-1] == R.BEAT_OUTRO
@@ -787,7 +802,7 @@ def test_short_edit_choruses(structured):
     t, bt = structured
     a = t.analysis
     bar = lambda b: a.bar_at(bt(b))
-    base = R.default_params(t, "Short Edit")
+    base = R.default_params(t, "Short Edit con salto")
     spans = lambda p: [(s.kind, s.b0, s.b1) for s in R.make_sections(t, p)[0]
                        if s.kind in (R.FULL, R.LAST_HOOK)]
     assert spans(R.replace(base, choruses=1)) == [(R.FULL, bar(8), bar(16)),
@@ -943,7 +958,7 @@ def test_first_kick_keeps_its_attack(song):
     de 0,7 ms y no le quita pegada al primer golpe (con 6 ms perdía unos 3,5 dB en sus
     primeros 6 ms)."""
     t = make_track(song)
-    r = R.render(t, R.default_params(t, "Extended"), master=False)
+    r = R.render(t, R.default_params(t, "Short Edit con salto"), master=False)
     s0 = r.sections[0]
     assert s0.stems == ("drums",)                        # «batería sola»: el golpe tal cual
     a = int(round(s0.src_start * SR))

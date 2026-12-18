@@ -15,7 +15,8 @@ from .audio import (SR, ExportError, encode, ensure_dir, fit_name, lufs, measure
 
 SUFFIX = " (Live Mashup)"
 # «Short Edit» es como llaman las DJ pools a la versión corta (otras: «Cut Mix», «Quick Hit»)
-SUFFIXES = {"live": SUFFIX, "extended": " (Extended)", "short": " (Short Edit)"}
+SUFFIXES = {"live": SUFFIX, "extended": " (Extended)", "short": " (Short Edit)",
+            "openshow": " (Open Show)"}      # como lo escriben las pools: «… (Open Show)»
 
 
 def suffix_for(p: LiveParams | None) -> str:
@@ -23,7 +24,7 @@ def suffix_for(p: LiveParams | None) -> str:
 
 
 # lista del XML de rekordbox para cada tipo (ver rekordbox.LISTS)
-LISTS = {"live": "LIVE", "extended": "EXTENDED", "short": "CORTA"}
+LISTS = {"live": "LIVE", "extended": "EXTENDED", "short": "CORTA", "openshow": "OPEN SHOW"}
 
 
 def list_for(p: LiveParams | None) -> str:

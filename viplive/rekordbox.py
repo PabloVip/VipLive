@@ -187,7 +187,7 @@ CUE_COLORS = {  # colores de hot cue de rekordbox
     "intro": (40, 226, 20), "acapella": (180, 50, 255), "full": (48, 90, 255),
     "outro": (255, 18, 123), "tail": (255, 18, 123),
     "beat_intro": (40, 226, 20), "beat_outro": (255, 140, 0),
-    "last_hook": (224, 200, 0),
+    "last_hook": (224, 200, 0), "open_intro": (40, 226, 20),
 }
 
 
@@ -263,7 +263,7 @@ def tempo_marks(bar_times, offset: float = 0.0, tol: float = 0.001
 # C, D los siguientes en orden de tiempo. Así A y E significan siempre lo mismo.
 PAD_A, PAD_E = 0, 4
 PAD_REST = (1, 2, 3)               # B, C, D
-INTRO_KINDS = ("intro", "beat_intro")
+INTRO_KINDS = ("intro", "beat_intro", "open_intro")     # (en el Open Show, A = el drop)
 FILLER = ("Estribillo",)           # cues de relleno: solo si quedan pads libres
 START_NAME = "Inicio"              # E cuando el Inicio recortado no dejó cue en el compás 1
 
@@ -305,10 +305,12 @@ def assign_pads(cues: list[tuple[str, str, float]], start: float, bpm: float
 # carpeta «VipLive», y una por día de exportación como su carpeta Fechas/DD-MM-AAAA.
 FOLDER = "VipLive"
 DATES_FOLDER = "Fechas"
-LISTS = ("LIVE", "EXTENDED", "CORTA", "MASHUP", "ACAPELLA", "INSTRUMENTAL", "STEMS")
+LISTS = ("LIVE", "EXTENDED", "CORTA", "OPEN SHOW", "MASHUP", "ACAPELLA", "INSTRUMENTAL",
+         "STEMS")
 # para pistas de XML antiguos (una sola lista plana): la lista sale del nombre
 _LIST_BY_SUFFIX = (("(Live Mashup)", "LIVE"), ("(Extended)", "EXTENDED"),
-                   ("(Short Edit)", "CORTA"), ("(Mashup)", "MASHUP"),
+                   ("(Short Edit)", "CORTA"), ("(Open Show)", "OPEN SHOW"),
+                   ("(Mashup)", "MASHUP"),
                    ("(Acapella)", "ACAPELLA"), ("(Instrumental)", "INSTRUMENTAL"),
                    ("(Vocals)", "STEMS"), ("(Drums)", "STEMS"), ("(Bass)", "STEMS"),
                    ("(Melody)", "STEMS"))

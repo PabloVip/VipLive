@@ -526,7 +526,7 @@ ApplicationWindow {
                     onClicked: tkPop.opened ? tkPop.close() : tkPop.open()
                 }
                 Chip {
-                    text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: ", "mashup": "Mashup: " }[win.cur.kind] || "Live: ") + wave.fmt(vl.versionDuration) : (win.cur.duration || "")
+                    text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: ", "openshow": "Open Show: ", "mashup": "Mashup: " }[win.cur.kind] || "Live: ") + wave.fmt(vl.versionDuration) : (win.cur.duration || "")
                     highlight: vl.trimmed          // con Inicio o Fin: lo que dura recortada
                     tip: vl.trimmed ? "Recortada (entera dura " + wave.fmt(vl.duration) + ")" : ""
                 }
@@ -602,10 +602,10 @@ ApplicationWindow {
         opacity: win.ready ? 1 : 0.45
         anchors.left: mainArea.left; anchors.right: mainArea.right
         anchors.top: hero.bottom; anchors.topMargin: win.compact ? 18 : 26
-        readonly property bool ext: win.cur.kind === "extended" || win.cur.kind === "short"    // sin tarjetas
+        readonly property bool ext: win.cur.kind === "extended" || win.cur.kind === "short" || win.cur.kind === "openshow"    // sin tarjetas
         readonly property bool mash: win.cur.kind === "mashup"
         readonly property var m: win.cur.mash || ({})
-        readonly property var kinds: ["live", "extended", "short"]
+        readonly property var kinds: ["live", "extended", "short", "openshow"]
         readonly property var livePresets: vl.presets.filter(p => p.kind === "live")
         // tarjetas compactas (solo icono y nombre) si no caben bien con la descripción
         readonly property bool slim: win.compact || (width - 40) / Math.max(livePresets.length, 1) < 165
@@ -619,16 +619,29 @@ ApplicationWindow {
             spacing: 10
             Segmented {
                 anchors.verticalCenter: parent.verticalCenter
-                model: ["Live Mashup", "Extended", "Corta"]
+                model: ["Live Mashup", "Extended", "Corta", "Open Show"]
                 itemHeight: 30; fontSize: 13
                 currentIndex: Math.max(0, styles.kinds.indexOf(win.cur.kind || "live"))
                 onActivated: (i) => vl.setKind(styles.kinds[i])
             }
+            // la Corta: seguida (como las DJ pools, de serie) o con salto al último estribillo
+            Segmented {
+                objectName: "shortStyle"
+                visible: win.cur.kind === "short"
+                anchors.verticalCenter: parent.verticalCenter
+                model: ["Seguida", "Con salto"]
+                itemHeight: 26; fontSize: 12
+                currentIndex: win.cur.preset === "Short Edit con salto" ? 1 : 0
+                onActivated: (i) => vl.setPreset(i === 1 ? "Short Edit con salto" : "Short Edit")
+            }
             Text {
                 visible: styles.ext
                 anchors.verticalCenter: parent.verticalCenter
-                text: win.cur.kind === "short" ? "Lo esencial del tema: sin 2.ª estrofa ni puente"
-                                               : "Intro y final instrumentales para mezclar"
+                text: win.cur.kind === "short"
+                      ? (win.cur.preset === "Short Edit con salto" ? "Estrofa, estribillo y salto al último"
+                                                                    : "Un bloque seguido, con intro y final de batería y bajo")
+                      : win.cur.kind === "openshow" ? "Intro con el estribillo sin bombo, subida y drop al tema"
+                      : "Intro con ritmo y el tema entero hasta su final"
                 color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
             }
             Rectangle {
@@ -856,7 +869,7 @@ ApplicationWindow {
                 text: win.cur.status === "error" ? "No se pudo procesar esta canción"
                     : win.ready && win.cur.renderError ? "No se pudo montar la versión"
                     : win.cur.status === "pendiente" ? "En cola…"
-                    : win.ready ? ({ "extended": "Montando la versión extended…", "short": "Montando la versión corta…", "mashup": "Montando el mashup…" }[win.cur.kind] || "Montando la versión live…")
+                    : win.ready ? ({ "extended": "Montando la versión extended…", "short": "Montando la versión corta…", "openshow": "Montando el Open Show…", "mashup": "Montando el mashup…" }[win.cur.kind] || "Montando la versión live…")
                     : (win.cur.message || "Preparando…")
                 color: "white"; font.pixelSize: 16; font.weight: Font.DemiBold
             }
