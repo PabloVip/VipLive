@@ -212,6 +212,67 @@ def test_lanes_grip_drag_emits_bars(tmp_path):
     assert app is not None
 
 
+def test_lanes_zero_final_grip_at_the_end(tmp_path):
+    """El final de una transición arrastrado a 0 compases: su agarre está al final de la
+    versión; se ve justo antes (después no cabía y no se veía) y se arrastra a la
+    derecha para sacarlo otra vez."""
+    pytest.importorskip("python_stretch")
+    from PySide6.QtCore import QPoint, Qt, QUrl
+    from PySide6.QtQuick import QQuickView
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from test_drag_ripple import version
+    from test_mashup3 import song as song3
+    import numpy as np
+    from viplive import lanes as LN, mashup as MX, partdrag as PD, waveitem
+    app = QApplication.instance() or QApplication([])
+    ts = [song3(96, "A", seed=0, hz=330), song3(120, "R", seed=3, hz=450, bars=160)]
+    p = MX.MashParams(kind="transition", clean_vocals=False, outro_bars=0)
+    r = version(ts, p)
+    d = LN.lanes_for(r, p)
+    es = [e.to_dict() for e in PD.edges(r, p, ts[-1].analysis, ts[0].analysis)]
+    fin = next(e for e in es if e["id"] == "final_end")
+    assert fin["zero"] and fin["t"] == pytest.approx(d["duration"], abs=0.05)
+    es = [fin] + [e for e in es if e is not fin]       # (el QML mira edgesData[0])
+    waveitem.set_wave(np.random.default_rng(0).random((3, int(d["duration"] * 150)))
+                      .astype(np.float32), 150.0, d["bars"][:-1])
+    view = QQuickView()
+    warns = []
+    view.engine().warnings.connect(lambda ws: warns.extend(w.toString() for w in ws))
+    view.rootContext().setContextProperty("lanesData", d)
+    view.rootContext().setContextProperty("edgesData", es)
+    qml = (Path(__file__).resolve().parents[1] / "viplive" / "qml").as_uri()
+    f = tmp_path / "drag.qml"
+    f.write_text(QML % (qml, qml, d["duration"]), encoding="utf-8")
+    view.setSource(QUrl.fromLocalFile(str(f)))
+    assert not view.errors(), [e.toString() for e in view.errors()]
+    view.show()
+    QTest.qWait(150)
+    root = view.rootObject()
+    lv = root.findChild(type(root), "lanes")
+    head = lv.property("headW")
+    keys = [ln["key"] for ln in d["lanes"]]
+    row = keys.index("final")
+    y = int(lv.property("lanesTop") + row * (lv.property("laneH") + lv.property("gap"))
+            + lv.property("laneH") / 2)
+    x = int(1000 - 7)                                   # el agarre, dentro de la vista
+    QTest.mouseMove(view, QPoint(x, y))
+    QTest.qWait(50)
+    QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, QPoint(x, y))
+    bar_px = (1000 - head) * (d["bars"][-1] - d["bars"][-2]) / d["duration"]
+    for k in range(1, 6):
+        QTest.mouseMove(view, QPoint(int(x + k * bar_px), y))
+        QTest.qWait(15)
+    assert lv.property("dragEdge") is not None and lv.property("dragD") > 0
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.NoModifier, QPoint(int(x + 5 * bar_px), y))
+    QTest.qWait(30)
+    got = root.property("dragged").toVariant()
+    assert len(got) == 1 and got[0].startswith("final_end:") and int(got[0].split(":")[1]) > 0
+    assert not warns, warns
+    view.close()
+    assert app is not None
+
+
 def test_choruses_reset_dragged_short_end(ready, song):
     t, p, r = song
     it = ready.items[0]

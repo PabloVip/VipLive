@@ -309,7 +309,8 @@ Item {
             // arrastra a la derecha para sacarla otra vez
             readonly property bool zero: !!modelData.zero
             width: zero ? 11 : 9; height: 26
-            x: zero ? ex + 1 : ex - 6
+            // (al final de la versión no cabe después: justo antes)
+            x: zero ? Math.min(ex + 1, w.width - width - 1) : ex - 6
             z: zero ? 2 : 0                  // (encima de la etiqueta de la parte de al lado)
             visible: !w.original && !w.dragPending && ex > -10 && ex < w.width + 10
                      && (zero || Math.abs(w.xOf(atEnd ? h.t0 : h.t1) - ex) >= 18)

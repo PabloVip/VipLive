@@ -673,9 +673,10 @@ Item {
         readonly property color laneColor: (lv.laneList.find(l => l.key === handle.lane) || {}).color || "white"
         // dentro del clip, pegado a su borde (si el clip es muy estrecho, no se coge); a 0
         // compases, un clip plegado justo después del borde, por encima del agarre del
-        // Inicio (que sin recorte está en el mismo sitio)
+        // Inicio (que sin recorte está en el mismo sitio). Al final de la versión (el
+        // final a 0 compases) no cabe después: va justo antes, para que se vea
         width: zero ? 11 : 9
-        x: zero ? ex + 3 : atEnd ? ex - width : ex
+        x: zero ? Math.min(ex + 3, tl.width - width - 1) : atEnd ? ex - width : ex
         z: zero ? 3 : 0
         visible: !lv.dragPending && ex > -10 && ex < tl.width + 10
                  && (zero || Math.abs(lv.xOf(atEnd ? handle.t0 : handle.t1) - ex) >= 18)
