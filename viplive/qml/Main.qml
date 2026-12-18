@@ -44,8 +44,9 @@ ApplicationWindow {
         property string label
         property string name
         property string cover
+        property real maxWidth: 300
         height: 32; radius: 16
-        width: Math.min(pillRow.implicitWidth + 20, 300)
+        width: Math.min(pillRow.implicitWidth + 20, maxWidth)
         color: Qt.rgba(1, 1, 1, 0.10)
         border.color: Qt.rgba(1, 1, 1, 0.16)
         Row {
@@ -53,10 +54,10 @@ ApplicationWindow {
             x: 5; anchors.verticalCenter: parent.verticalCenter
             spacing: 8
             RoundImage { width: 22; height: 22; radius: 11; source: pill.cover; sourceSize: Qt.size(44, 44); anchors.verticalCenter: parent.verticalCenter }
-            Text { text: pill.label; color: Qt.rgba(1, 1, 1, 0.55); font.pixelSize: 12; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+            Text { text: pill.label; color: Qt.rgba(1, 1, 1, 0.66); font.pixelSize: 12; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
             Text {
                 text: pill.name; color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold
-                width: Math.min(implicitWidth, 200); elide: Text.ElideRight
+                width: Math.min(implicitWidth, 200, pill.maxWidth - x - 25); elide: Text.ElideRight
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
@@ -79,6 +80,8 @@ ApplicationWindow {
     Shortcut { sequence: "3"; enabled: win.ready; onActivated: vl.presetAt(2) }
     Shortcut { sequence: "4"; enabled: win.ready; onActivated: vl.presetAt(3) }
     Shortcut { sequence: "5"; enabled: win.ready; onActivated: vl.presetAt(4) }
+    Shortcut { sequence: "6"; enabled: win.ready; onActivated: vl.presetAt(5) }
+    Shortcut { sequence: "D"; enabled: win.ready; onActivated: vl.cycleVariant() }
     Shortcut { sequence: "X"; enabled: win.ready; onActivated: vl.toggleKind() }
     Shortcut { sequence: "O"; enabled: win.ready; onActivated: vl.toggleOriginal() }
     Shortcut { sequence: "V"; enabled: win.ready; onActivated: vl.toggleLanesView() }
@@ -93,7 +96,8 @@ ApplicationWindow {
     Shortcut { sequences: ["-", StandardKey.ZoomOut]; enabled: wave.visible; onActivated: wave.zoomOut() }
     Shortcut { sequences: ["0", "Ctrl+0"]; enabled: wave.visible; onActivated: wave.fit() }
     Shortcut { sequence: "M"; enabled: vl.count > 1; onActivated: vl.mix.state === "idle" ? vl.mixWithNext(-1) : vl.stopMix() }
-    Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false; quitAsk.shown = false; vl.stopMix() } }
+    Shortcut { sequences: ["?", "Shift+?", StandardKey.HelpContents]; onActivated: help.shown = !help.shown }
+    Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false; quitAsk.shown = false; help.shown = false; vl.stopMix() } }
 
     Backdrop {
         id: backdrop
@@ -101,6 +105,7 @@ ApplicationWindow {
         anchors.margins: -80
         colors: win.cur.palette || ["#7c3aed", "#2563eb", "#db2777"]
         cover: win.cur.cover || ""
+        veil: win.cur.veil || 0
         level: vl.level
     }
 
@@ -146,20 +151,28 @@ ApplicationWindow {
             property bool canMash: false
             property bool canSplit: false
             property bool isMash: false
+            property bool canThird: false
             property Item at: null
             property real px: 0
             property real py: 0
             width: 270
-            actions: (canMash ? [{key: "mashup", label: "Mashup con…"}] : [])
+            actions: (canMash ? [{key: "mashup", label: "Mashup con…"}, {key: "transition", label: "Transición a…"}] : [])
+                     .concat(canThird ? [{key: "third", label: "Añadir una tercera canción…"}] : [])
                      .concat(hasNext ? [{key: "mix", label: "Escuchar la mezcla con la siguiente"}] : [])
-                     .concat(canSplit ? [{key: "stems", label: "Separar en pistas"}] : [])
+                     .concat(canSplit ? [{key: "stems", label: "Separar en stems"}] : [])
                      .concat(hasOut ? [{key: "out", label: isMash ? "Mostrar el mashup exportado" : "Mostrar la versión exportada"}] : [])
                      .concat([{key: "finder", label: isMash ? "Mostrar la canción de la voz en el Finder" : "Mostrar el original en el Finder"},
                               {key: "remove", label: "Quitar de la lista", danger: true}])
             onChosen: (k) => {
-                if (k === "mashup") {
+                if (k === "mashup" || k === "transition") {
                     mashMenu.voice = row
+                    mashMenu.mode = k
                     mashMenu.actions = vl.mashCandidates(row).map(c => ({key: String(c.row), label: c.title}))
+                    mashMenu.showAt(at, px, py)
+                } else if (k === "third") {
+                    mashMenu.voice = row
+                    mashMenu.mode = "third"
+                    mashMenu.actions = vl.thirdCandidates(row).map(c => ({key: String(c.row), label: c.title}))
                     mashMenu.showAt(at, px, py)
                 } else if (k === "mix") vl.mixWithNext(row)
                 else if (k === "stems") vl.separateAt(row)
@@ -168,14 +181,19 @@ ApplicationWindow {
                 else vl.removeAt(row)
             }
         }
-        // «Mashup con…»: la voz de la canción elegida sobre la base de otra de la lista
+        // «Mashup con…»: la voz de la canción elegida sobre la base de otra de la lista;
+        // «Transición a…»: pasar de esta a otra (cambio de tempo); y la tercera canción
         GlassMenu {
             id: mashMenu
             objectName: "mashMenu"
             property int voice: -1
+            property string mode: "mashup"
             width: 290
-            title: "Su voz sobre la base de…"
-            onChosen: (k) => vl.makeMashup(voice, parseInt(k))
+            title: mode === "transition" ? "Pasar de esta a… (cambio de tempo)"
+                 : mode === "third" ? "Después de B, entra…" : "Su voz sobre la base de…"
+            onChosen: (k) => mode === "transition" ? vl.makeTransition(voice, parseInt(k))
+                           : mode === "third" ? vl.addThirdSong(voice, parseInt(k))
+                           : vl.makeMashup(voice, parseInt(k))
         }
 
         // carpeta vigilada: lo nuevo que llegue se prepara y se exporta solo
@@ -221,6 +239,7 @@ ApplicationWindow {
 
         ListView {
             id: list
+            objectName: "songList"
             anchors.top: watchPill.visible ? watchPill.bottom : sideHead.bottom; anchors.topMargin: watchPill.visible ? 8 : 12
             anchors.left: parent.left; anchors.right: parent.right
             anchors.bottom: exportAll.visible ? exportAll.top : parent.bottom
@@ -243,6 +262,8 @@ ApplicationWindow {
                 required property int mix
                 required property bool mashup
                 required property string cover2
+                required property string mixTo
+                required property bool exporting
                 readonly property bool sel: index === vl.currentIndex
                 width: list.width; height: 60
                 // el botón de mezcla asoma sobre la fila siguiente: esta va delante
@@ -279,7 +300,8 @@ ApplicationWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 3
                     Text { width: parent.width; text: row.title; elide: Text.ElideRight; color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold }
-                    Text { width: parent.width; text: row.subtitle; elide: Text.ElideRight; color: Qt.rgba(1, 1, 1, 0.58); font.pixelSize: 11 }
+                    // (en la fila elegida, más claro: su fondo también lo es)
+                    Text { width: parent.width; text: row.subtitle; elide: Text.ElideRight; color: Qt.rgba(1, 1, 1, row.sel ? 0.86 : 0.74); font.pixelSize: 11 }
                     Rectangle {
                         visible: row.status === "analizando"
                         width: parent.width; height: 3; radius: 1.5
@@ -293,13 +315,14 @@ ApplicationWindow {
                     width: 22; height: 22
                     anchors.right: parent.right; anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    Spinner { anchors.centerIn: parent; size: 15; visible: row.status === "analizando" && !rowMa.containsMouse }
-                    Icon { anchors.centerIn: parent; name: "check"; size: 16; color: "#7ee2a8"; visible: row.status === "exportada" && !rowMa.containsMouse }
+                    Spinner { anchors.centerIn: parent; size: 15; visible: (row.status === "analizando" || row.exporting) && !rowMa.containsMouse }
+                    Icon { anchors.centerIn: parent; name: "check"; size: 16; color: "#7ee2a8"; visible: row.status === "exportada" && !row.exporting && !rowMa.containsMouse }
                     Icon { anchors.centerIn: parent; name: "warn"; size: 16; color: "#ffb340"; visible: row.status === "error" && !rowMa.containsMouse }
                     GlassButton {
                         anchors.centerIn: parent
-                        visible: rowMa.containsMouse
+                        visible: rowMa.containsMouse && !row.exporting
                         icon: "close"; size: 22; iconSize: 11
+                        tip: "Quitar de la lista"
                         onClicked: vl.removeAt(row.index)
                     }
                 }
@@ -342,6 +365,7 @@ ApplicationWindow {
                             rowMenu.hasNext = row.mix > 0
                             rowMenu.isMash = row.mashup
                             rowMenu.canMash = !row.mashup && vl.mashCandidates(row.index).length > 0
+                            rowMenu.canThird = row.mashup && vl.thirdCandidates(row.index).length > 0
                             rowMenu.canSplit = !row.mashup && (row.status === "lista" || row.status === "exportada")
                             rowMenu.at = row; rowMenu.px = ev.x; rowMenu.py = ev.y
                             rowMenu.showAt(row, ev.x, ev.y)
@@ -378,6 +402,7 @@ ApplicationWindow {
                     ToolTipLite {
                         text: !joinPill.ok ? "Espera a que estén listas las dos"
                             : joinPill.active ? "Pausa / sigue (espacio)"
+                            : row.mixTo !== "" ? "Escuchar cómo pasa a la siguiente canción, «" + row.mixTo + "» (M)"
                             : "Escuchar cómo pasa a la siguiente (M)"
                         show: joinMa.containsMouse
                     }
@@ -391,7 +416,7 @@ ApplicationWindow {
             spacing: 6
             width: parent.width - 60
             Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: "Aún no hay canciones"; color: Qt.rgba(1, 1, 1, 0.75); font.pixelSize: 14; font.weight: Font.DemiBold }
-            Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; text: win.watch.on ? "Las nuevas de " + win.watch.name + " aparecerán aquí" : "Arrástralas a la ventana"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 12 }
+            Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; text: win.watch.on ? "Las nuevas de " + win.watch.name + " aparecerán aquí" : "Arrástralas a la ventana"; color: Qt.rgba(1, 1, 1, 0.62); font.pixelSize: 12 }
         }
 
         GlassButton {
@@ -482,7 +507,7 @@ ApplicationWindow {
         Column {
             id: info
             anchors.left: bigCover.right; anchors.leftMargin: 26
-            anchors.right: settingsBtn.left; anchors.rightMargin: 16
+            anchors.right: helpBtn.left; anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
             spacing: 6
             Text {
@@ -523,7 +548,7 @@ ApplicationWindow {
                     onClicked: tkPop.opened ? tkPop.close() : tkPop.open()
                 }
                 Chip {
-                    text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: ", "mashup": "Mashup: " }[win.cur.kind] || "Live: ") + wave.fmt(vl.versionDuration) : (win.cur.duration || "")
+                    text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: ", "mashup": (win.cur.mash && win.cur.mash.mode === "transition" ? "Transición: " : "Mashup: ") }[win.cur.kind] || "Live: ") + wave.fmt(vl.versionDuration) : (win.cur.duration || "")
                     highlight: vl.trimmed          // con Inicio o Fin: lo que dura recortada
                     tip: vl.trimmed ? "Recortada (entera dura " + wave.fmt(vl.duration) + ")" : ""
                 }
@@ -572,10 +597,19 @@ ApplicationWindow {
         }
 
         GlassButton {
+            id: helpBtn
+            anchors.right: settingsBtn.left; anchors.rightMargin: 8; anchors.top: parent.top
+            icon: "help"; size: 34; iconSize: 17
+            tip: "Atajos y gestos (?)"
+            accessibleName: "Atajos y gestos"
+            onClicked: help.shown = !help.shown
+        }
+        GlassButton {
             id: settingsBtn
             anchors.right: parent.right; anchors.top: parent.top
             icon: "sliders"; text: "Ajustes"; size: 34
             tip: "⌘,"
+            accessibleName: "Ajustes"
             onClicked: sheet.open = !sheet.open
         }
     }
@@ -583,7 +617,9 @@ ApplicationWindow {
     // estilo (plantillas)
     Item {
         id: styles
-        visible: win.hasSong
+        objectName: "styles"
+        // una canción que no se pudo procesar no tiene estilos: solo el aviso y «Reintentar»
+        visible: win.hasSong && win.cur.status !== "error"
         enabled: win.ready
         opacity: win.ready ? 1 : 0.45
         anchors.left: mainArea.left; anchors.right: mainArea.right
@@ -591,10 +627,16 @@ ApplicationWindow {
         readonly property bool ext: win.cur.kind === "extended" || win.cur.kind === "short"    // sin tarjetas
         readonly property bool mash: win.cur.kind === "mashup"
         readonly property var m: win.cur.mash || ({})
+        readonly property bool seq: m.structure === "seq"
+        readonly property bool trans: m.mode === "transition"
+        readonly property bool three: (m.count || 2) > 2
         readonly property var kinds: ["live", "extended", "short"]
         readonly property var livePresets: vl.presets.filter(p => p.kind === "live")
         // tarjetas compactas (solo icono y nombre) si no caben bien con la descripción
         readonly property bool slim: win.compact || (width - 40) / Math.max(livePresets.length, 1) < 165
+        // ventana estrecha: la fila de arriba (tipo, variantes, «Personalizado», «Aplicar a
+        // todas») se aprieta para que quepa
+        readonly property bool narrow: width < 900
         height: mash ? mashHead.height + 12 + mashOpts.height
               : ext ? styleHead.height : styleHead.height + 12 + (slim ? 46 : 76)
         Behavior on height { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
@@ -606,29 +648,54 @@ ApplicationWindow {
             Segmented {
                 anchors.verticalCenter: parent.verticalCenter
                 model: ["Live Mashup", "Extended", "Corta"]
-                itemHeight: 30; fontSize: 13
+                itemHeight: 30; fontSize: styles.narrow ? 12 : 13
                 currentIndex: Math.max(0, styles.kinds.indexOf(win.cur.kind || "live"))
                 onActivated: (i) => vl.setKind(styles.kinds[i])
+            }
+            // variantes del estilo (sin tarjeta propia): Clásico corto / normal / largo y
+            // Hype Intro normal / con intro de 4 / con final a capela (tecla D)
+            Segmented {
+                objectName: "variant"
+                readonly property var vs: vl.variants[win.cur.base || ""] || []
+                visible: win.cur.kind === "live" && vs.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                // estrecha: «Intro 4», «A capela»
+                model: vs.map(v => styles.narrow ? v.label.replace("Intro de ", "Intro ").replace("Final a capela", "A capela") : v.label)
+                itemHeight: 26; fontSize: 12
+                currentIndex: win.cur.variant !== undefined ? win.cur.variant : -1
+                onActivated: (i) => vl.pickVariant(i)
+            }
+            // la Corta: seguida (como las DJ pools, de serie) o con salto al último estribillo
+            Segmented {
+                objectName: "shortStyle"
+                visible: win.cur.kind === "short"
+                anchors.verticalCenter: parent.verticalCenter
+                model: ["Seguida", "Con salto"]
+                itemHeight: 26; fontSize: 12
+                currentIndex: win.cur.preset === "Short Edit con salto" ? 1 : 0
+                onActivated: (i) => vl.setPreset(i === 1 ? "Short Edit con salto" : "Short Edit")
             }
             Text {
                 visible: styles.ext
                 anchors.verticalCenter: parent.verticalCenter
-                text: win.cur.kind === "short" ? "Lo esencial del tema: sin 2.ª estrofa ni puente"
-                                               : "Intro y final instrumentales para mezclar"
+                text: win.cur.kind === "short"
+                      ? (win.cur.preset === "Short Edit con salto" ? "Estrofa, estribillo y salto al último"
+                                                                    : "Un bloque seguido, con intro y final de batería y bajo")
+                      : "Intro con ritmo y el tema entero hasta su final"
                 color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
             }
             Rectangle {
                 visible: !!win.cur.custom
                 anchors.verticalCenter: parent.verticalCenter
-                height: 22; width: customRow.implicitWidth + 16; radius: 11
+                height: 22; width: (styles.narrow ? 22 : customRow.implicitWidth + 16); radius: 11
                 color: Qt.rgba(1, 1, 1, customMa.containsMouse ? 0.18 : 0.10)
                 Row {
                     id: customRow; anchors.centerIn: parent; spacing: 5
-                    Text { text: "Personalizado"; color: Qt.rgba(1, 1, 1, 0.85); font.pixelSize: 11; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                    Text { visible: !styles.narrow; text: "Personalizado"; color: Qt.rgba(1, 1, 1, 0.85); font.pixelSize: 11; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
                     Icon { name: "reset"; size: 11; anchors.verticalCenter: parent.verticalCenter }
                 }
                 MouseArea { id: customMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: vl.setPreset(win.cur.preset) }
-                ToolTipLite { text: "Volver al estilo sin cambios"; show: customMa.containsMouse }
+                ToolTipLite { text: styles.narrow ? "Personalizado: volver al estilo sin cambios" : "Volver al estilo sin cambios"; show: customMa.containsMouse }
             }
             Rectangle {
                 visible: vl.count > 1 && vl.params.intro_bars !== undefined
@@ -646,33 +713,59 @@ ApplicationWindow {
             id: mashHead
             visible: styles.mash
             spacing: 8
-            SongPill { label: "Voz"; name: styles.m.voice || ""; cover: styles.m.coverA || "" }
+            // con nombres largos y la ventana estrecha, las dos se acortan a la vez
+            readonly property real pillMax: Math.max(styles.three ? 110 : 140, Math.min(300, (styles.width - 110 - mashInfoRow.implicitWidth) / (styles.three ? 3 : 2)))
+            SongPill { label: styles.seq || styles.trans ? "A" : "Voz"; name: styles.m.voice || ""; cover: styles.m.coverA || ""; maxWidth: mashHead.pillMax }
             GlassButton {
+                visible: !styles.three
                 icon: "swap"; size: 32; iconSize: 15
                 anchors.verticalCenter: parent.verticalCenter
-                tip: "Cambiar: la voz pasa a ser la base"
+                tip: styles.seq || styles.trans ? "Cambiar el orden: B primero" : "Cambiar: la voz pasa a ser la base"
                 enabled: !vl.busy
                 onClicked: vl.swapMashup()
             }
-            SongPill { label: "Base"; name: styles.m.base || ""; cover: styles.m.coverB || "" }
+            Text { visible: styles.three; text: "→"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+            SongPill { label: styles.seq || styles.trans ? "B" : "Base"; name: styles.m.base || ""; cover: styles.m.coverB || ""; maxWidth: mashHead.pillMax }
+            Text { visible: styles.three; text: "→"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+            SongPill { visible: styles.three; label: "C"; name: styles.m.third || ""; cover: styles.m.coverC || ""; maxWidth: mashHead.pillMax }
+            GlassButton {
+                objectName: "thirdButton"
+                visible: !styles.trans
+                icon: styles.three ? "close" : "plus"; size: 32; iconSize: 14
+                anchors.verticalCenter: parent.verticalCenter
+                tip: styles.three ? "Quitar la tercera canción" : "Añadir una tercera canción"
+                enabled: !vl.busy
+                onClicked: {
+                    if (styles.three) { vl.removeThirdSong(); return }
+                    mashMenu.voice = vl.currentIndex
+                    mashMenu.mode = "third"
+                    mashMenu.actions = vl.thirdCandidates(vl.currentIndex).map(c => ({key: String(c.row), label: c.title}))
+                    if (mashMenu.actions.length === 0) win.toast("Añade otra canción a la lista para hacer un mashup de tres")
+                    else mashMenu.showAt(this, 0, height + 6)
+                }
+            }
             Item { width: 4; height: 1 }
             Row {
+                id: mashInfoRow
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 6
                 Icon {
-                    visible: !!styles.m.tempoFar || !!styles.m.keyClash
+                    visible: (!!styles.m.tempoFar || !!styles.m.keyClash) && !styles.three && !styles.trans
                     name: "warn"; size: 13; color: "#ffb340"
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
                     id: mashInfo
-                    text: (styles.m.tempo || "") + "  ·  " + (styles.m.keyText || "")
+                    text: (styles.m.tempo || "") + (styles.m.keyText ? "  ·  " + styles.m.keyText : "")
                     color: (styles.m.tempoFar || styles.m.keyClash) ? "#ffd08a" : Qt.rgba(1, 1, 1, 0.62)
                     font.pixelSize: 12
                     anchors.verticalCenter: parent.verticalCenter
                     HoverHandler { id: mashInfoHover }
                     ToolTipLite {
-                        text: "Voz " + (styles.m.bpmA || "") + " BPM " + (styles.m.keyA || "") + "  →  base " + (styles.m.bpmB || "") + " BPM " + (styles.m.keyB || "")
+                        text: styles.three || styles.trans
+                              ? "A " + (styles.m.bpmA || "") + " BPM " + (styles.m.keyA || "") + "  →  B " + (styles.m.bpmB || "") + " BPM " + (styles.m.keyB || "")
+                                + (styles.three ? "  →  C " + (styles.m.bpmC || "") + " BPM " + (styles.m.keyC || "") : "")
+                              : "Voz " + (styles.m.bpmA || "") + " BPM " + (styles.m.keyA || "") + "  →  base " + (styles.m.bpmB || "") + " BPM " + (styles.m.keyB || "")
                         show: mashInfoHover.hovered
                     }
                 }
@@ -685,6 +778,47 @@ ApplicationWindow {
             width: parent.width
             spacing: 18
             Labeled {
+                visible: !styles.three
+                text: "Tipo"
+                Segmented {
+                    objectName: "mashKind"
+                    model: ["Mashup", "Transición"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: styles.trans ? 1 : 0
+                    accessibleName: "Mashup o transición"
+                    onActivated: (i) => vl.setMashKind(i === 1 ? "transition" : "mashup")
+                    HoverHandler { id: kindHover }
+                    ToolTipLite {
+                        text: "Mashup: las dos canciones mezcladas.\nTransición: una edición corta para cambiar de tempo en la sesión (A, el cambio y B)"
+                        show: kindHover.hovered
+                    }
+                }
+            }
+            Text {
+                visible: styles.trans
+                height: 30; verticalAlignment: Text.AlignVCenter
+                text: "A desde su estribillo, el cambio y B a su tempo · alarga A o B arrastrando sus bordes en Pistas"
+                color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
+            }
+            Labeled {
+                visible: !styles.three && !styles.trans
+                text: "Cómo"
+                Segmented {
+                    model: ["Voz de A sobre B", "Primero A, luego B"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: styles.seq ? 1 : 0
+                    accessibleName: "Estructura del mashup"
+                    onActivated: (i) => vl.setMashParam("structure", i === 1 ? "seq" : "over")
+                    HoverHandler { id: structHover }
+                    ToolTipLite {
+                        text: "Voz de A sobre B: la voz de A sobre la base de B y luego B.\nPrimero A, luego B: A tal cual, un puente y B desde su estribillo"
+                              + (styles.m.structureAuto ? "\n(Elegido solo: con tempos lejanos, primero A y luego B)" : "")
+                        show: structHover.hovered
+                    }
+                }
+            }
+            Labeled {
+                visible: !styles.seq && !styles.trans
                 text: "Después"
                 Segmented {
                     model: ["Entra la base con su voz", "Solo esta voz"]
@@ -694,6 +828,7 @@ ApplicationWindow {
                 }
             }
             Labeled {
+                visible: !styles.trans
                 text: "La voz desde"
                 Segmented {
                     model: ["Que empieza a cantar", "El estribillo"]
@@ -703,6 +838,35 @@ ApplicationWindow {
                 }
             }
             Labeled {
+                visible: styles.seq && !styles.trans && (styles.three ? (styles.m.seqModes || []).indexOf("same") >= 0 : styles.m.seqMode === "same")
+                text: "Puente"
+                Segmented {
+                    readonly property var bars: styles.three ? [0, 4, 6, 8] : [0, 4, 8, 16]
+                    model: styles.three ? ["Corte", "4", "6", "8"] : ["Corte", "4", "8", "16"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: Math.max(0, bars.indexOf(styles.m.bridgeBars))
+                    accessibleName: "Compases de la voz de A sobre la base de B"
+                    onActivated: (i) => { vl.setMashParam("bridge_bars", bars[i]); if (styles.three) vl.setMashParam("bridge2_bars", -1) }
+                    HoverHandler { id: bridgeHover }
+                    ToolTipLite { text: "Compases con la voz de A sobre la base de B antes de que entre B (Corte: cambio seco en la frase)"; show: bridgeHover.hovered }
+                }
+            }
+            Labeled {
+                visible: styles.m.ending !== "a" && !styles.trans
+                text: styles.three ? "Sin graves antes de entrar" : "Sin graves antes de B"
+                Segmented {
+                    readonly property var bars: [0, 1, 2, 4]
+                    model: ["No", "1", "2", "4"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: Math.max(0, bars.indexOf(styles.m.dropBars))
+                    accessibleName: "Compases sin bombo ni bajo antes de que entre B"
+                    onActivated: (i) => vl.setMashParam("drop_bars", bars[i])
+                    HoverHandler { id: dropHover }
+                    ToolTipLite { text: "Compases sin bombo ni bajo justo antes de que entre B, como en muchos mashups de DJ"; show: dropHover.hovered }
+                }
+            }
+            Labeled {
+                visible: (!styles.seq || styles.m.seqMode === "same") && !styles.three && !styles.trans
                 text: "Tempo"
                 Segmented {
                     model: ["El de la base", "El de la voz"]
@@ -711,6 +875,15 @@ ApplicationWindow {
                     onActivated: (i) => vl.setMashParam("tempo", i === 1 ? "a" : "b")
                     HoverHandler { id: tempoHover }
                     ToolTipLite { text: "El de la base: solo se ajusta la voz (suena mejor). El de la voz: se ajusta la base entera"; show: tempoHover.hovered }
+                }
+            }
+            Labeled {
+                visible: !styles.three && !styles.trans
+                text: "Tono de la voz"
+                Stepper {
+                    value: styles.m.shift || 0; from: -6; to: 6; suffix: "st"
+                    accessibleName: "Tono de la voz en semitonos"
+                    onMoved: (v) => vl.setMashParam("shift", v === 0 ? null : v)
                 }
             }
         }
@@ -728,7 +901,7 @@ ApplicationWindow {
                 Rectangle {
                     id: card
                     required property var modelData
-                    readonly property bool on: win.cur.preset === modelData.name
+                    readonly property bool on: (win.cur.base || win.cur.preset) === modelData.name
                     width: (cards.width - (styles.livePresets.length - 1) * cards.spacing) / Math.max(styles.livePresets.length, 1)
                     height: styles.slim ? 46 : 76
                     radius: styles.slim ? 14 : 18
@@ -755,7 +928,7 @@ ApplicationWindow {
                         y: styles.slim ? (parent.height - height) / 2 : 36
                         spacing: 1
                         Text { width: parent.width; text: card.modelData.label; color: "white"; font.pixelSize: 14; font.weight: Font.Bold; elide: Text.ElideRight }
-                        Text { id: descTxt; visible: !styles.slim; width: parent.width; text: card.modelData.desc; color: Qt.rgba(1, 1, 1, 0.62); font.pixelSize: 11; elide: Text.ElideRight }
+                        Text { id: descTxt; visible: !styles.slim; width: parent.width; text: card.modelData.desc; color: Qt.rgba(1, 1, 1, 0.7); font.pixelSize: 11; elide: Text.ElideRight }
                     }
                     MouseArea { id: cardMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: vl.setPreset(card.modelData.name) }
                     ToolTipLite { text: card.modelData.desc; show: cardMa.containsMouse && (styles.slim || descTxt.truncated) }
@@ -770,7 +943,8 @@ ApplicationWindow {
         backdrop: backdrop
         visible: win.hasSong
         anchors.left: mainArea.left; anchors.right: mainArea.right
-        anchors.top: styles.bottom; anchors.topMargin: win.compact ? 12 : 16
+        anchors.top: styles.visible ? styles.bottom : hero.bottom
+        anchors.topMargin: styles.visible ? (win.compact ? 12 : 16) : (win.compact ? 18 : 26)
         anchors.bottom: exportBar.top; anchors.bottomMargin: 16
         radius: 28
 
@@ -798,10 +972,14 @@ ApplicationWindow {
             onStartAt: (t) => vl.setTrimStart(t)
             onEndAt: (t) => vl.setTrimEnd(t)
             onClearTrim: vl.clearTrim()
+            // los bordes de las partes se arrastran (también en la vista de pistas)
+            edges: vl.partEdges
+            onDragPart: (id, d) => { if (!vl.dragPart(id, d)) clearDrag() }
             // con la vista de pistas, la onda sigue debajo (lleva el zoom, el cursor y el
             // imán del Inicio y el Fin)
             opacity: lanes.visible ? 0 : 1
             enabled: !lanes.visible
+            covered: lanes.visible
         }
 
         // la versión como pistas (estilo FL Studio): V cambia de vista
@@ -817,6 +995,8 @@ ApplicationWindow {
             compact: win.compact
             onSeek: (t) => vl.seek(t)
             onStemsToggled: (on) => vl.setLanesStems(on)
+            edges: vl.partEdges
+            onDragPart: (id, d) => { if (!vl.dragPart(id, d)) clearDrag() }
         }
 
         // preparando la canción / montando la versión
@@ -842,7 +1022,7 @@ ApplicationWindow {
                 visible: win.cur.status === "error" || win.cur.status === "analizando" || (win.ready && !!win.cur.renderError)
                 text: win.cur.status === "error" ? (win.cur.message || "")
                     : win.ready && win.cur.renderError ? win.cur.renderError + ". Prueba con otro estilo o con otros ajustes."
-                    : win.cur.downloading ? "Solo la primera vez: descargo los modelos de IA que separan las pistas y analizan la canción (unos 430 MB). Después funciona sin conexión."
+                    : win.cur.downloading ? "Solo la primera vez: descargo los modelos de IA que separan la voz y los instrumentos y analizan la canción (unos 430 MB). Después funciona sin conexión."
                     : "La primera vez tarda un poco: separo la voz, la batería, el bajo y la melodía."
                 wrapMode: Text.WordWrap
                 color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
@@ -876,6 +1056,7 @@ ApplicationWindow {
                 size: 52; iconSize: 22
                 icon: vl.playing ? "pause" : "play"
                 tip: "Espacio"
+                accessibleName: vl.playing ? "Pausa" : "Escuchar"
                 onClicked: vl.togglePlay()
             }
             Text {
@@ -883,23 +1064,29 @@ ApplicationWindow {
                 color: "white"; font.pixelSize: 14; font.weight: Font.DemiBold
                 font.features: { "tnum": 1 }
             }
-            Item { Layout.fillWidth: true }
+            Text {
+                id: hintTxt
+                objectName: "transportHint"
+                // ocupa el hueco y se pega a la derecha (con un espaciador al lado, el
+                // reparto del RowLayout lo cortaba aunque sobrase sitio); corto, y si aun
+                // así no cabe, no se ve: entero en «?»
+                text: vl.original ? "Estás escuchando la canción original"
+                    : wave.zoomed ? "Arrastra o desliza para moverte"
+                    : vl.trimmed ? "Arrastra el Inicio o el Fin para moverlos"
+                    : lanes.visible ? "Pulsa un clip para escucharlo · clic derecho: Inicio y Fin"
+                    : "Pulsa la onda para escuchar · clic derecho: Inicio y Fin"
+                color: vl.original ? "#ffd08a" : Qt.rgba(1, 1, 1, 0.62); font.pixelSize: 12
+                elide: Text.ElideRight
+                horizontalAlignment: Text.AlignRight
+                Layout.fillWidth: true
+                opacity: truncated && !vl.original ? 0 : 1
+            }
             GlassButton {
                 visible: vl.trimmed && !vl.original
                 size: 30; fontSize: 12; iconSize: 14
                 icon: "reset"; text: "Quitar recorte"
                 tip: "Vuelve a la versión entera (⌘Z también)"
                 onClicked: vl.clearTrim()
-            }
-            Text {
-                text: vl.original ? "Estás escuchando la canción original"
-                    : wave.zoomed ? "Arrastra o desliza para moverte"
-                    : vl.trimmed ? "Arrastra Inicio y Fin para cambiarlos"
-                    : lanes.visible ? "Pulsa un clip para escucharlo · clic derecho para el Inicio y el Fin"
-                    : "Pulsa la onda para escucharla · clic derecho para el Inicio y el Fin"
-                color: vl.original ? "#ffd08a" : Qt.rgba(1, 1, 1, 0.45); font.pixelSize: 12
-                elide: Text.ElideRight
-                Layout.fillWidth: true; Layout.maximumWidth: implicitWidth
             }
             Segmented {
                 model: ["Onda", "Pistas"]
@@ -962,6 +1149,7 @@ ApplicationWindow {
                         size: 46; iconSize: 19
                         icon: mixBar.m.playing ? "pause" : "play"
                         tip: "Espacio"
+                        accessibleName: mixBar.m.playing ? "Pausa la mezcla" : "Escuchar la mezcla"
                         onClicked: vl.toggleMix()
                     }
                 }
@@ -1103,7 +1291,7 @@ ApplicationWindow {
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - 27
-                        Text { text: "Guardar en"; color: Qt.rgba(1, 1, 1, 0.5); font.pixelSize: 10 }
+                        Text { text: "Guardar en"; color: Qt.rgba(1, 1, 1, 0.62); font.pixelSize: 10 }
                         Text { width: parent.width; text: vl.output.dirShort; color: "white"; font.pixelSize: 12; font.weight: Font.DemiBold; elide: Text.ElideMiddle }
                     }
                 }
@@ -1120,7 +1308,17 @@ ApplicationWindow {
                 visible: vl.busy
                 spacing: 8
                 Spinner { size: 16; anchors.verticalCenter: parent.verticalCenter }
-                Text { text: "Exportando…"; color: "white"; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
+                Text { text: vl.busyText || "Exportando…"; color: "white"; font.pixelSize: 13; font.features: { "tnum": 1 }; anchors.verticalCenter: parent.verticalCenter }
+                // parar la cola: la que se está guardando termina (no queda a medias)
+                GlassButton {
+                    objectName: "cancelExport"
+                    visible: !vl.busyText.startsWith("Cancelando")
+                    anchors.verticalCenter: parent.verticalCenter
+                    icon: "close"; size: 26; iconSize: 11
+                    tip: "Cancelar: termina la que se está guardando y no exporta las demás"
+                    accessibleName: "Cancelar la exportación"
+                    onClicked: vl.cancelExport()
+                }
             }
             GlassButton {
                 accent: true
@@ -1128,6 +1326,7 @@ ApplicationWindow {
                 size: 46; fontSize: 15; iconSize: 18
                 icon: "share"; text: "Exportar"
                 tip: "⌘E"
+                accessibleName: "Exportar"
                 onClicked: vl.exportCurrent()
             }
         }
@@ -1150,28 +1349,53 @@ ApplicationWindow {
         y: 10
         x: open ? parent.width - width - 10 : parent.width + 40
         Behavior on x { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
+        // cerrada, fuera de la ventana: sin pintarla (su cristal se repintaba en cada
+        // fotograma aunque no se viera)
+        visible: open || x < parent.width
     }
 
     // ------------------------------------------------------------------ aviso
+    // Arriba, en la franja de los botones de la ventana: abajo tapaba la barra de escuchar
+    // (zoom, Onda | Pistas…) mientras se leía. Sin llegar a la carátula ni a «?» y
+    // «Ajustes»; los largos (una ruta…), en dos renglones
     Glass {
         id: toastBox
+        objectName: "toast"
         property bool shown: false
         backdrop: backdrop
         z: 80
         anchors.horizontalCenter: mainArea.horizontalCenter
-        y: shown ? parent.height - 150 : parent.height + 20
+        y: shown ? 6 : -height - 24
         Behavior on y { NumberAnimation { duration: 380; easing.type: Easing.OutBack } }
-        width: toastText.implicitWidth + 44
-        height: 44
-        radius: 22
+        visible: shown || y > -height - 20          // escondida: sin pintar su cristal
+        width: Math.min(toastText.implicitWidth + 40, mainArea.width - 2 * (Math.max(win.coverSize, 160) + 12))
+        height: Math.max(34, toastText.height + 16)
+        radius: height / 2
         tint: 0.14
-        Text { id: toastText; anchors.centerIn: parent; color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold }
+        Text {
+            id: toastText
+            anchors.centerIn: parent
+            width: Math.min(implicitWidth, parent.width - 40)
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
+            color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold
+        }
         Timer { id: toastTimer; interval: 3800; onTriggered: toastBox.shown = false }
+    }
+
+    // ------------------------------------------------------------------ atajos («?»)
+    ShortcutsSheet {
+        id: help
+        objectName: "help"
+        backdrop: backdrop
+        anchors.fill: parent
+        z: 85
     }
 
     // ------------------------------------------------------------------ ¿reemplazar?
     Item {
         id: overwrite
+        objectName: "overwrite"
         property bool shown: false
         property int count: 0
         anchors.fill: parent
@@ -1192,7 +1416,8 @@ ApplicationWindow {
                 x: 26; y: 24; width: parent.width - 52
                 spacing: 8
                 Text { text: overwrite.count === 1 ? "Ya existe ese archivo" : "Ya existen " + overwrite.count + " archivos"; color: "white"; font.pixelSize: 18; font.weight: Font.Bold }
-                Text { width: parent.width; wrapMode: Text.WordWrap; text: "En la carpeta de salida ya hay una versión con el mismo nombre. ¿Qué hago?"; color: Qt.rgba(1, 1, 1, 0.7); font.pixelSize: 13 }
+                Text { width: parent.width; wrapMode: Text.WordWrap; text: (overwrite.count === 1 ? "En la carpeta de salida ya hay una versión con el mismo nombre."
+                                                                                 : "En la carpeta de salida ya hay versiones con esos nombres.") + " ¿Qué hago?"; color: Qt.rgba(1, 1, 1, 0.7); font.pixelSize: 13 }
             }
             Row {
                 anchors.right: parent.right; anchors.rightMargin: 22

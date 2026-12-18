@@ -6,7 +6,12 @@ Item {
     id: p
     property var options: []          // [{key, label}]
     property string current: ""
+    property string accessibleName: ""
     signal picked(string key)
+    Accessible.role: Accessible.ComboBox
+    Accessible.name: accessibleName
+    Accessible.description: labelFor(current)
+    Accessible.onPressAction: menu.open()
     implicitHeight: 30
     implicitWidth: Math.min(220, lbl.implicitWidth + 44)
 

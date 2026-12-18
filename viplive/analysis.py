@@ -26,6 +26,14 @@ ANALYSIS_VERSION = 3
 # del bombo, no donde sube su grave, y se corrige la rejilla en los charles (fixed_grid).
 GRID_REV = 1
 RB_REV = 1      # 1: el retardo del decodificador de MP3 de rekordbox, medido bien
+# Revisión del nivel de la voz por ventana (vocal_db): un análisis guardado sin él lo
+# calcula al cargarlo con las pistas (solo eso; la rejilla, también la puesta a mano, se
+# conserva). 1: dónde empieza a cantar cuenta solo la voz a su nivel (ver rebuild_bars).
+VOCAL_REV = 1
+# Un compás tiene voz si la voz suena en más del 15 % y su nivel no queda a más de
+# VOCAL_DB_DROP dB del percentil 90 de los compases (los extended de referencia: un
+# susurro o la sangría de otra pista a −20/−37 dB no es «empezar a cantar»).
+VOCAL_DB_DROP = 12.0
 BPM_MIN, BPM_MAX = 76.0, 152.0   # rango al que se pliega el tempo (88 y no 176; 150 y no 75)
 Progress = Callable[[str, float], None]
 
@@ -82,8 +90,13 @@ class Analysis:
     file_bpm: float | None = None
     file_bpm_source: str = ""
     bpm_fix: float = 1.0         # ×2 o ×0,5 aplicado a la rejilla según el archivo
+    # nivel de la voz (dB) por ventana de ENV_STEP s, como vocal_env (vacío: análisis de
+    # antes de VOCAL_REV; entonces la voz se cuenta solo por vocal_env, como antes)
+    vocal_db: list[float] = field(default_factory=list)
+    vocal_rev: int = VOCAL_REV
+    vocal_on: list[bool] = field(default_factory=list)   # compases con voz a su nivel
 
-    _DERIVED = ("bar_times", "vocal_frac")
+    _DERIVED = ("bar_times", "vocal_frac", "vocal_on")
     _TRANSIENT = ("key_source", "file_bpm", "file_bpm_source", "bpm_fix")
 
     # ---- serialización
@@ -104,6 +117,7 @@ class Analysis:
         d["segments"] = [tuple(x) for x in d["segments"]]
         d.setdefault("grid_rev", 0)              # guardado antes de que existiera
         d.setdefault("rb_rev", 0)
+        d.setdefault("vocal_rev", 0)
         if d.get("tempo_range"):
             d["tempo_range"] = tuple(d["tempo_range"])
         names = {f.name for f in fields(cls)}
@@ -169,6 +183,24 @@ class Analysis:
         has = [i for i, f in enumerate(frac) if f > 0.15]
         self.first_vocal_bar = has[0] if has else 0
         self.last_vocal_bar = has[-1] if has else len(frac) - 1
+        on = vocal_bars(frac, bar_levels(self.vocal_db, bars, self.duration)) \
+            if self.vocal_db else [f > 0.15 for f in frac]
+        self.vocal_on = on
+        if self.vocal_db:
+            # empieza a cantar en el primero de dos compases seguidos con voz a su nivel
+            # (como entra la voz en los extended de referencia); si no hay dos seguidos,
+            # en el primero. El final (last_vocal_bar) se queda como estaba.
+            two = [i for i in range(len(on) - 1) if on[i] and on[i + 1]]
+            one = [i for i, x in enumerate(on) if x]
+            self.first_vocal_bar = two[0] if two else (one[0] if one else self.first_vocal_bar)
+
+    @property
+    def last_vocal_strong(self) -> int:
+        """El último compás de dos seguidos con la voz a su nivel (sin colas sueltas ni
+        restos de la separación); last_vocal_bar si no hay."""
+        on = self.vocal_on
+        two = [i + 1 for i in range(len(on) - 1) if on[i] and on[i + 1]]
+        return two[-1] if two else self.last_vocal_bar
 
     @property
     def has_vocals(self) -> bool:
@@ -278,6 +310,40 @@ def comb_grid(stems: dict[str, np.ndarray]) -> tuple[float, float, float]:
     j = int(np.argmax(sc2))
     conf = float(np.clip(sc2[j] / (np.abs(env).mean() * 4 + 1e-9), 0, 1))
     return float(60 / fine[j]), float(ph2[j]), conf
+
+
+# Medio tempo de los temas a 152–162 BPM (dembow rápido, hard techno, «Duro de verdad»):
+# comb_grid pliega el tempo a [76, 152) y esos salían a 76–81. Si el plegado queda en
+# ≤ OCTAVE_UP_MAX y los pulsos de beat_this van al doble (±BEATS_OCTAVE_TOL), se dobla.
+# Medido en 298 pistas del USB del DJ con BPM fiable (el del nombre igual al de
+# rekordbox, 68–162 BPM): errores de octava del 8,1 % (24: 22 temas de 152–162 a la
+# mitad y 2 de 72–73 al doble) al 1,0 % (3: un 80 que beat_this oye a 160 y los 2 de
+# 72–73). Hacia abajo (140–152 → 70–76) no se toca: beat_this oye a medio tempo 9 de 41
+# temas legítimos de 140–152, y saldrían peor; para esos está el BPM del archivo.
+OCTAVE_UP_MAX = 81.0
+BEATS_OCTAVE_TOL = 0.06
+
+
+def beats_bpm(beats) -> float | None:
+    """Tempo de los pulsos de beat_this (mediana de tramos de 8 pulsos: sus pulsos van en
+    tramas de 20 ms y uno a uno saldría 150 o 157,9 en vez de 155)."""
+    if beats is None:
+        return None
+    b = np.sort(np.asarray(beats, float))
+    if len(b) < 24:
+        return None
+    d = float(np.median((b[8:] - b[:-8]) / 8))
+    return 60.0 / d if d > 0 else None
+
+
+def octave_check(period: float, beats) -> float:
+    """El periodo de pulso de comb_grid, a doble tempo si es uno de 152–162 BPM plegado
+    a la mitad (ver OCTAVE_UP_MAX)."""
+    bpm = 60.0 / period
+    bt = beats_bpm(beats)
+    if bpm <= OCTAVE_UP_MAX + 1e-9 and bt and abs(bt / (2 * bpm) - 1) <= BEATS_OCTAVE_TOL:
+        return period / 2
+    return period
 
 
 def snap_bpm(period: float) -> float:
@@ -536,7 +602,7 @@ def fixed_grid(stems: dict[str, np.ndarray], mix: np.ndarray, beats: np.ndarray 
     refine_to_kicks, kick_attacks y variable_grid); la línea que se usa es
     t0 − adelanto: donde empieza el golpe (attack_lead)."""
     period, t0, _ = comb_grid(stems)
-    period = snap_bpm(period)
+    period = snap_bpm(octave_check(snap_bpm(period), beats))
     t0 = fix_half_beat(stems, period, t0, beats)
     t0 = kick_phase(stems["drums"], mix, period, t0, beats)
     t0, hits = refine_to_kicks(stems["drums"], mix, period, t0, duration)
@@ -1038,6 +1104,41 @@ ENV_HOP, ENV_PER = 1024, 10
 ENV_STEP = ENV_HOP * ENV_PER / SR      # 0,232 s: duración real de cada ventana de vocal_env
 
 
+def vocal_levels(vocals: np.ndarray) -> list[float]:
+    """Nivel (dB RMS, suelo −90) de la voz en cada ventana de ENV_STEP s, alineado con
+    vocal_envelope."""
+    hop, per = ENV_HOP, ENV_PER
+    v = vocals.mean(0) if vocals.ndim == 2 else vocals
+    n = len(v) // (hop * per)
+    ms = (v[:n * hop * per].astype(np.float64).reshape(n, hop * per) ** 2).mean(1)
+    return [round(float(x), 1) for x in np.maximum(10 * np.log10(ms + 1e-12), -90.0)]
+
+
+def bar_levels(vocal_db: list[float], bars, duration: float) -> list[float]:
+    """Nivel de la voz (dB) en cada compás, sumando la potencia de sus ventanas."""
+    db = np.asarray(vocal_db, float)
+    pw = 10 ** (db / 10)
+    out = []
+    for i in range(len(bars) - 1):
+        a, b = max(bars[i], 0) / ENV_STEP, min(bars[i + 1], duration) / ENV_STEP
+        # solo las ventanas enteras dentro del compás: una a medias con la voz del compás
+        # de al lado lo subiría (un compás cantado «contagia» al siguiente)
+        i0, i1 = int(np.ceil(a)), int(np.floor(b))
+        seg = pw[i0:i1] if i1 > i0 else pw[int(a):max(int(b), int(a) + 1)]
+        out.append(float(10 * np.log10(seg.mean() + 1e-12)) if len(seg) else -90.0)
+    return out
+
+
+def vocal_bars(frac: list[float], levels: list[float], drop: float = VOCAL_DB_DROP
+               ) -> list[bool]:
+    """Compases con voz: suena en más del 15 % del compás y a menos de `drop` dB del
+    percentil 90 del nivel de la voz por compás."""
+    if not levels:
+        return [f > 0.15 for f in frac]
+    ref = float(np.percentile(levels, 90))
+    return [bool(f > 0.15 and lv > ref - drop) for f, lv in zip(frac, levels)]
+
+
 def vocal_envelope(vocals: np.ndarray) -> list[float]:
     """Fracción de tiempo con voz en cada ventana de ENV_STEP s (unos 0,23 s)."""
     hop = ENV_HOP
@@ -1099,7 +1200,8 @@ def analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], model: s
                  key_from_tags=from_tags, tempo_variable=variable, tempo_range=trange,
                  segments=segments, hooks=[], vocal_env=vocal_envelope(stems["vocals"]),
                  refine_hits=hits, var_beats=var_beats, var_checked=beats is not None,
-                 grid_rev=GRID_REV, kick_lead=lead, rb_rev=RB_REV)
+                 grid_rev=GRID_REV, kick_lead=lead, rb_rev=RB_REV,
+                 vocal_db=vocal_levels(stems["vocals"]), vocal_rev=VOCAL_REV)
     a.rebuild_bars()
     a.hooks = find_hooks(stems, np.array(a.bar_times), a.vocal_frac, segments)
     progress("Análisis terminado", 1.0)
@@ -1111,13 +1213,20 @@ def analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], model: s
 OCTAVE_TOL = 0.03      # el BPM del archivo tiene que cuadrar (×1, ×2 o ×½) con un 3 %
 
 
-def octave_factor(measured: float, ref: float, tol: float = OCTAVE_TOL) -> float | None:
+def octave_factor(measured: float, ref: float, tol: float = OCTAVE_TOL,
+                  fold: bool = True) -> float | None:
     """Por cuánto multiplicar el BPM medido para que coincida con el del archivo: 1, 2
-    o 0,5. None si no cuadra con ninguno (el nombre puede hablar de otra versión)."""
+    o 0,5. None si no cuadra con ninguno (el nombre puede hablar de otra versión).
+    Con fold, doblar o partir solo vale si el tempo que sale queda en [BPM_MIN, BPM_MAX]:
+    muchas etiquetas (y rekordbox) cuentan el reguetón a doble tempo («176» en una de 88,
+    «190» en una de 95; 2 de 12 originales del USB salían así a doble tempo) y un tema de
+    trap a 140 etiquetado «70» sigue a 140."""
     if not measured or not ref:
         return None
     for f in (1.0, 2.0, 0.5):
         if abs(measured * f / ref - 1) <= tol:
+            if fold and f != 1.0 and not BPM_MIN - 0.5 <= measured * f <= BPM_MAX + 0.5:
+                return None
             return f
     return None
 
@@ -1189,12 +1298,30 @@ def load_or_analyze(path: str, audio: np.ndarray, stems: dict[str, np.ndarray], 
         except Exception:
             _debug_exc()
             a = Analysis.from_json(before)       # como estaba, no a medias
+    if a.vocal_rev < VOCAL_REV and stems is not None and refresh_vocal_levels(a, stems):
+        try:
+            _write_json(cfile, a)
+        except OSError:
+            pass
     if a.rb_rev < RB_REV and refresh_rb_grid(a, path):
         try:
             _write_json(cfile, a)
         except OSError:
             pass
     return apply_file_hints(a, hints)
+
+
+def refresh_vocal_levels(a: "Analysis", stems: dict[str, np.ndarray]) -> bool:
+    """Añade el nivel de la voz por ventana (vocal_db) a un análisis guardado antes de
+    VOCAL_REV, con la voz ya separada. No toca nada más (la rejilla elegida, también
+    la puesta a mano, se queda). Devuelve si ha cambiado algo."""
+    v = stems.get("vocals") if stems else None
+    if v is None:
+        return False
+    a.vocal_db = vocal_levels(v)
+    a.vocal_rev = VOCAL_REV
+    a.rebuild_bars()
+    return True
 
 
 def refresh_rb_grid(a: "Analysis", path: str) -> bool:

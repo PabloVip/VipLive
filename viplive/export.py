@@ -3,7 +3,6 @@ XML de rekordbox con rejilla y hot cues."""
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,13 +13,53 @@ from .audio import (SR, ExportError, encode, ensure_dir, fit_name, lufs, measure
                     normalize_lufs, os_error_message, true_peak, true_peak_gain,
                     true_peak_limit, unique_path)
 
+# Sufijos según el USB del DJ (5.629 nombres; ver el README):
+# - «Live Mashup» para todo live con intro y final a capela: es el término de 160 de sus
+#   307 lives (los Complet cortos también lo llevan) y lo que busca en su lista LIVE. El
+#   Hype con efectos también es un live mashup (no una «Hype Intro», que es la canción
+#   entera tras un ritmo): «(Live Mashup)». El Clásico corto y el largo, igual: solo
+#   cambia cuánto tema queda, no las partes.
+# - «Short Edit» es como llaman las DJ pools a la versión corta (18 en el USB; «Quick
+#   Hit» 7, «Cut Mix» 1; «Intro Edit», 25, es otra cosa: solo le ponen intro).
+# - «Hype Intro» la de intro de ritmo (201 de 216 en el USB del DJ lo llevan en el
+#   nombre); si acaba a capela, «Hype Intro + Acapella Out» (los 6 del USB que acaban
+#   así lo dicen en el nombre: «Hype Intro Acapella Out», «Acap Out (Hype Intro…)»).
+# - «Extended» (833 nombres).
 SUFFIX = " (Live Mashup)"
-# «Short Edit» es como llaman las DJ pools a la versión corta (otras: «Cut Mix», «Quick Hit»)
-SUFFIXES = {"live": SUFFIX, "extended": " (Extended)", "short": " (Short Edit)"}
+SUFFIXES = {"live": SUFFIX, "extended": " (Extended)", "short": " (Short Edit)",
+            "hype": " (Hype Intro)", "hype_acap": " (Hype Intro + Acapella Out)"}
+
+
+def version_type(p) -> str:
+    """El tipo de versión para el nombre y la lista: el kind, o «hype» (Hype Intro)."""
+    kind = getattr(p, "kind", "live")
+    return "hype" if kind == "live" and getattr(p, "hype_intro", False) else kind
 
 
 def suffix_for(p: LiveParams | None) -> str:
-    return SUFFIXES.get(getattr(p, "kind", "live"), SUFFIX)
+    vt = version_type(p)
+    if vt == "hype" and getattr(p, "outro_bars", 0) > 0:
+        return SUFFIXES["hype_acap"]          # la Hype Intro que acaba a capela
+    return SUFFIXES.get(vt, SUFFIX)
+
+
+def preset_suffix(name: str | None) -> str:
+    """El sufijo de un estilo (arrange.PRESETS) sin montar nada."""
+    from .arrange import PRESETS
+    pr = PRESETS.get(name or "", {})
+    return suffix_for(LiveParams(**{k: v for k, v in pr.items()
+                                    if k in ("kind", "hype_intro", "outro_bars")}))
+
+
+# lista del XML de rekordbox para cada tipo (ver rekordbox.LISTS); «HYPE INTRO», como su
+# lista GENEROS/HypeIntro
+LISTS = {"live": "LIVE", "extended": "EXTENDED", "short": "CORTA", "hype": "HYPE INTRO"}
+
+
+def list_for(p: LiveParams | None) -> str:
+    return LISTS.get(version_type(p), "LIVE")
+
+
 XML_NAME = "VipLive_rekordbox.xml"
 
 
@@ -29,7 +68,11 @@ class ExportOptions:
     out_dir: str
     ext: str = ".mp3"
     bpm_in_name: bool = True
-    key_in_name: bool = False
+    key_in_name: bool = False     # la tonalidad en el nombre de todo lo que se exporta
+    # aunque key_in_name esté apagado, los live mashup la llevan si la tonalidad viene del
+    # archivo original (etiqueta o nombre, p. ej. de Mixed In Key) y no de la detección:
+    # el 61 % de los Live de la biblioteca del DJ llevan la Camelot en el nombre
+    key_if_reliable: bool = True
     write_xml: bool = True
     overwrite: bool = False
     extras: bool = False          # también el a capela y el instrumental de la canción
@@ -38,12 +81,12 @@ class ExportOptions:
 
 
 def clean_stem(stem: str) -> str:
-    """Quita del final las etiquetas de BPM y tonalidad del archivo original
-    («[81] [10B]», «(100 Bpm)», «(12B)»…), que ya no valen para la versión nueva."""
-    tag = r"[\[\(]\s*(\d{2,3}(\.\d+)?\s*(bpm)?|\d{1,2}[ab])\s*[\]\)]"
-    stem = re.sub(rf"^(\s*{tag})+\s*", "", stem, flags=re.I)
-    stem = re.sub(rf"(\s*{tag})+\s*$", "", stem, flags=re.I)
-    return stem.strip() or "cancion"
+    """El nombre de la canción sin las etiquetas de BPM y tonalidad del original
+    («[81] [10B]», «(100 Bpm)», «(12B)»…), que ya no valen para la versión nueva, ni lo
+    que añaden las pools («[None]», «[Reggaeton]», «(Boxremixes)», «4A - »…): ver
+    filehints.clean_name."""
+    from .filehints import clean_name
+    return clean_name(stem)
 
 
 EXTRAS = {"acapella": " (Acapella)", "instrumental": " (Instrumental)"}
@@ -59,9 +102,23 @@ def out_name(t: Track, o: ExportOptions, suffix: str = SUFFIX,
         bpm = version_bpm(a, p)
         tail += f" [{round(bpm) if abs(bpm - round(bpm)) < 0.05 else round(bpm, 1)}]"
     cam = version_key(a, p)[1]
-    if o.key_in_name and cam:
+    if cam and (o.key_in_name or _reliable_live_key(t, o, suffix, p)):
         tail += f" [{cam}]"
     return fit_name(clean_stem(Path(t.path).stem), tail, o.ext)
+
+
+def _reliable_live_key(t: Track, o: ExportOptions, suffix: str, p: LiveParams | None) -> bool:
+    """¿El live mashup lleva la tonalidad en el nombre aunque key_in_name esté apagado?
+    Sí si la del original es fiable (de su etiqueta o su nombre). No en el a capela, el
+    instrumental ni las pistas separadas."""
+    return bool(o.key_if_reliable and getattr(p, "kind", "live") == "live"
+                and suffix == suffix_for(p) and getattr(t.analysis, "key_from_tags", False))
+
+
+def song_title(t: Track) -> str:
+    """El título de la canción para las etiquetas y el XML, sin lo que añaden las pools ni
+    las etiquetas de BPM y tonalidad del original («Azote [None] [100]» → «Azote»)."""
+    return clean_stem(t.title or Path(t.path).stem)
 
 
 def _xml(o: ExportOptions, track: Path, **kw) -> None:
@@ -85,8 +142,8 @@ def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = No
         out = unique_path(out)
     a = t.analysis
     bpm, key = version_bpm(a, p), version_key(a, p)[0]
-    encode(r.audio, out, source=t.path, title=(t.title or Path(t.path).stem) + sfx,
-           bpm=bpm, key=key)
+    title = song_title(t) + sfx
+    encode(r.audio, out, source=t.path, title=title, bpm=bpm, key=key)
     if o.write_xml:
         lag = measure_lag(r.audio, str(out))
         # tempo variable: una marca de tempo por compás (o por cambio) para que la
@@ -94,9 +151,10 @@ def export(t: Track, p: LiveParams, o: ExportOptions, result: Result | None = No
         tempos = rekordbox.tempo_marks(r.bar_times, lag) if r.variable and r.bar_times else None
         _xml(
             o, out,
-            title=(t.title or Path(t.path).stem) + sfx, artist=t.artist, bpm=bpm,
-            first_downbeat=(r.bar_times[0] if r.bar_times else 0.0) + lag, cues=[(k, n, s + lag) for k, n, s in r.cues],
-            total_time=r.audio.shape[1] / SR, key=key, tempos=tempos)
+            title=title, artist=t.artist, bpm=bpm,
+            first_downbeat=(r.bar_times[0] if r.bar_times else 0.0) + lag,
+            cues=[(k, n, s + lag) for k, n, s in r.cues],
+            total_time=r.audio.shape[1] / SR, key=key, tempos=tempos, playlist=list_for(p))
     if o.extras:
         export_extras(t, p, o)
     if o.stems:
@@ -145,15 +203,17 @@ def _whole_song_grid(t: Track, p: LiveParams):
     return bars, first, bpm, key
 
 
-def _write_whole(t: Track, o: ExportOptions, x, out: Path, title: str, grid) -> None:
-    """Escribe una pista de la canción entera (sin cues) y su entrada en el XML."""
+def _write_whole(t: Track, o: ExportOptions, x, out: Path, title: str, grid,
+                 playlist: str) -> None:
+    """Escribe una pista de la canción entera (sin cues) y su entrada en el XML (en la
+    lista playlist)."""
     bars, first, bpm, key = grid
     encode(x, out, source=t.path, title=title, bpm=bpm, key=key)
     if o.write_xml:
         lag = measure_lag(x, str(out))
         tempos = rekordbox.tempo_marks(bars, lag) if t.analysis.variable else None
         _xml(o, out, title=title, artist=t.artist, bpm=bpm, first_downbeat=first + lag,
-             cues=[], total_time=x.shape[1] / SR, key=key, tempos=tempos)
+             cues=[], total_time=x.shape[1] / SR, key=key, tempos=tempos, playlist=playlist)
 
 
 def export_extras(t: Track, p: LiveParams, o: ExportOptions) -> list[Path]:
@@ -164,7 +224,7 @@ def export_extras(t: Track, p: LiveParams, o: ExportOptions) -> list[Path]:
         out = Path(o.out_dir) / out_name(t, o, EXTRAS[kind], p)
         if not o.overwrite:
             out = unique_path(out)
-        _write_whole(t, o, x, out, (t.title or Path(t.path).stem) + EXTRAS[kind], grid)
+        _write_whole(t, o, x, out, song_title(t) + EXTRAS[kind], grid, kind.upper())
         done.append(out)
     return done
 
@@ -201,23 +261,41 @@ def _free_set(paths: list[Path]) -> list[Path]:
     return [unique_path(q) for q in paths]
 
 
-def stems_audio(t: Track, p: LiveParams | None, ceiling_db: float = -1.0
+def stems_audio(t: Track, p: LiveParams | None, ceiling_db: float | None = None
                 ) -> tuple[dict[str, "np.ndarray"], float]:
     """Las cuatro pistas de la canción entera con el tempo y el tono de p, y la ganancia
-    común aplicada. No se igualan una a una: llevan todas la misma ganancia (la que
-    lleva la mezcla al volumen de p.lufs) y el mismo limitador (el de la mezcla), así
-    siguen sumando la canción y el DJ puede ponerlas a la vez en varios platos. Si aun
-    así alguna pasa de ceiling_db de pico real, se bajan las cuatro por igual."""
+    común aplicada. No se igualan una a una: llevan todas la misma ganancia y el mismo
+    limitador (el de la mezcla), así siguen sumando la canción y el DJ puede ponerlas a
+    la vez en varios platos. Si aun así alguna pasa de ceiling_db de pico real, se bajan
+    las cuatro por igual.
+
+    El volumen sigue al de la versión elegida (arrange.keeps_level): en un live (o sin
+    versión) la ganancia lleva la mezcla a p.lufs y el techo es −1 dBTP; en un extended
+    o una corta, que se quedan al volumen del original, las pistas también
+    (sin ganancia) y el techo es el pico real del original (como su tema, que no se
+    toca), o entre −1 y 0 dBTP si cambian el tempo o el tono (el estirado mueve los
+    picos, como en arrange.master_audio). Así, juntas suenan como esa versión."""
     import numpy as np
+    from .arrange import keeps_level, source_peak_db
     xs = {k: t.stems[k] for k in STEMS}
     rate, semis = tempo_rate(t.analysis, p), key_shift(p)
     if rate != 1.0 or semis:
         from . import stretch as ST
         if ST.available():
             xs = {k: ST.stretch(x, rate, semis) for k, x in xs.items()}
+        else:
+            rate, semis = 1.0, 0
+    keep = p is not None and keeps_level(p)
+    if ceiling_db is None:
+        ceiling_db = -1.0
+        if keep:
+            peak = source_peak_db(t)
+            ceiling_db = float(np.clip(peak, -1.0, 0.0))
+            if rate == 1.0 and not semis:
+                ceiling_db = max(peak, ceiling_db)
     mix = xs["vocals"] + xs["drums"] + xs["bass"] + xs["other"]
     g = 1.0
-    target = getattr(p, "lufs", None)
+    target = None if keep else getattr(p, "lufs", None)
     if target is not None:
         cur = lufs(mix)
         if np.isfinite(cur):
@@ -250,9 +328,9 @@ def export_stems(t: Track, p: LiveParams | None, o: ExportOptions) -> list[Path]
     if not o.overwrite:
         outs = _free_set(outs)
     xs, _ = stems_audio(t, p)
-    base = t.title or Path(t.path).stem
+    base = song_title(t)
     for (kind, x), out in zip(xs.items(), outs):
-        _write_whole(t, o, x, out, base + STEMS[kind], grid)
+        _write_whole(t, o, x, out, base + STEMS[kind], grid, "STEMS")
     return outs
 
 
@@ -284,9 +362,17 @@ def mashup_artist(ta: Track, tb: Track) -> str:
     return ", ".join(seen)
 
 
+def mashup_suffix(bpm_from: float | None = None, bpm_to: float | None = None) -> str:
+    """« (Mashup)», o « (Mashup 97-126)» si cambia de tempo al pasar de A a B (como las
+    pools: 202 mashups del USB del DJ llevan los dos BPM)."""
+    if bpm_from and bpm_to and round(bpm_from) != round(bpm_to):
+        return f" (Mashup {round(bpm_from)}-{round(bpm_to)})"
+    return MASHUP_SUFFIX
+
+
 def mashup_out_name(ta: Track, tb: Track, o: ExportOptions, bpm: float,
-                    camelot: str | None = None) -> str:
-    tail = MASHUP_SUFFIX.strip()
+                    camelot: str | None = None, bpm_from: float | None = None) -> str:
+    tail = mashup_suffix(bpm_from, bpm).strip()
     if o.bpm_in_name:
         tail += f" [{round(bpm) if abs(bpm - round(bpm)) < 0.05 else round(bpm, 1)}]"
     if o.key_in_name and camelot:
@@ -296,17 +382,19 @@ def mashup_out_name(ta: Track, tb: Track, o: ExportOptions, bpm: float,
 
 def export_mashup(ta: Track, tb: Track, p, o: ExportOptions, result=None) -> Path:
     """Exporta el mashup de ta (voz) y tb (base): audio con la carátula y etiquetas de
-    la canción de la voz, título «A x B (Mashup)», el tempo y la tonalidad de la base y
-    su entrada en el XML de rekordbox (rejilla y hot cues)."""
+    la canción de la voz, título «A x B (Mashup)» («A x B (Mashup 97-126)» si cambia de
+    tempo), el tempo y la tonalidad de la base y su entrada en el XML de rekordbox
+    (rejilla, con una marca de tempo por compás si cambia, y hot cues)."""
     from . import mashup as MX
     r = result or MX.render(ta, tb, p, names=(song_name(ta.title, ta.path),
                                               song_name(tb.title, tb.path)))
     camelot = tb.analysis.camelot
     ensure_dir(o.out_dir)
-    out = Path(o.out_dir) / mashup_out_name(ta, tb, o, r.bpm, camelot)
+    bpm_from = getattr(r, "bpm_from", 0.0) or None
+    out = Path(o.out_dir) / mashup_out_name(ta, tb, o, r.bpm, camelot, bpm_from)
     if not o.overwrite:
         out = unique_path(out)
-    title = mashup_title(ta, tb) + MASHUP_SUFFIX
+    title = mashup_title(ta, tb) + mashup_suffix(bpm_from, r.bpm)
     artist = mashup_artist(ta, tb)
     # con la carátula y el álbum de la canción de la voz, pero no su código ISRC ni de
     # barras ni su artista del álbum: el mashup no es esa grabación
@@ -319,5 +407,82 @@ def export_mashup(ta: Track, tb: Track, p, o: ExportOptions, result=None) -> Pat
         _xml(
             o, out, title=title, artist=artist,
             bpm=r.bpm, first_downbeat=first + lag, cues=[(k, n, s + lag) for k, n, s in r.cues],
-            total_time=r.audio.shape[1] / SR, key=r.key, tempos=tempos)
+            total_time=r.audio.shape[1] / SR, key=r.key, tempos=tempos, playlist="MASHUP")
     return out
+
+
+# --------------------------------------------------------------------------- tres canciones / transición
+
+def chain_title(tracks: list[Track]) -> str:
+    """«A x B x C» (o «A x B» en una transición)."""
+    return " x ".join(song_name(t.title, t.path) for t in tracks)
+
+
+def chain_artist(tracks: list[Track]) -> str:
+    seen = []
+    for t in tracks:
+        if t.artist and t.artist not in seen:
+            seen.append(t.artist)
+    return ", ".join(seen)
+
+
+def chain_out_name(tracks: list[Track], o: ExportOptions, bpm: float, camelot: str | None,
+                   suffix: str) -> str:
+    tail = suffix.strip()
+    if o.bpm_in_name:
+        tail += f" [{round(bpm) if abs(bpm - round(bpm)) < 0.05 else round(bpm, 1)}]"
+    if o.key_in_name and camelot:
+        tail += f" [{camelot}]"
+    return fit_name(chain_title(tracks), tail, o.ext)
+
+
+def export_chain(tracks: list[Track], p, o: ExportOptions, result=None) -> Path:
+    """Exporta un mashup de tres canciones («A x B x C (Mashup)») o una transición
+    («A x B (Transition 97-126)»): la carátula y etiquetas de la primera, el tempo y la
+    tonalidad de la última y su entrada en el XML de rekordbox (lista MASHUP o
+    TRANSITION, rejilla con una marca de tempo por compás si cambia y hot cues)."""
+    from . import mashup3 as M3
+    names = [song_name(t.title, t.path) for t in tracks]
+    r = result or M3.render(tracks, p, names=names)
+    last = tracks[-1]
+    camelot = last.analysis.camelot
+    sfx = M3.name_suffix([t.analysis.grid.bpm for t in tracks], p)
+    ensure_dir(o.out_dir)
+    out = Path(o.out_dir) / chain_out_name(tracks, o, r.bpm, camelot, sfx)
+    if not o.overwrite:
+        out = unique_path(out)
+    title = chain_title(tracks) + sfx
+    artist = chain_artist(tracks)
+    encode(r.audio, out, source=tracks[0].path, title=title, bpm=r.bpm, key=r.key,
+           artist=artist, drop=MASHUP_DROP)
+    if o.write_xml:
+        lag = measure_lag(r.audio, str(out))
+        tempos = rekordbox.tempo_marks(r.bar_times, lag) if r.variable and r.bar_times else None
+        first = next((t for t in r.bar_times if t >= -1e-6), 0.0)
+        _xml(o, out, title=title, artist=artist, bpm=r.bpm, first_downbeat=first + lag,
+             cues=[(k, n, s + lag) for k, n, s in r.cues], total_time=r.audio.shape[1] / SR,
+             key=r.key, tempos=tempos,
+             playlist="TRANSITION" if getattr(p, "kind", "") == "transition" else "MASHUP")
+    return out
+
+
+def export_mash(tracks: list[Track], p, o: ExportOptions) -> Path:
+    """Un mashup de la lista: de dos canciones (export_mashup), de tres o una transición."""
+    if len(tracks) == 2 and getattr(p, "kind", "mashup") != "transition":
+        return export_mashup(tracks[0], tracks[1], p, o)
+    return export_chain(tracks, p, o)
+
+
+def mash_out_name(tracks: list[Track], p, o: ExportOptions) -> str:
+    """El nombre del archivo de un mashup de la lista (antes de montarlo)."""
+    from . import mashup as MX
+    from . import mashup3 as M3
+    a = [t.analysis for t in tracks]
+    if len(tracks) == 2 and getattr(p, "kind", "mashup") != "transition":
+        bpm = MX.mash_bpm(a[0], a[1], p)
+        tc = MX.tempo_change(a[0].grid.bpm, a[1].grid.bpm, p)
+        return mashup_out_name(tracks[0], tracks[1], o, bpm, a[1].camelot,
+                               tc[0] if tc else None)
+    bpms = [x.grid.bpm for x in a]
+    return chain_out_name(tracks, o, M3.chain_bpm(bpms, p), a[-1].camelot,
+                          M3.name_suffix(bpms, p))

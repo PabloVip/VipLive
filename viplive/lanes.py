@@ -14,6 +14,9 @@ from . import arrange as R
 from .audio import SR
 
 MASH, MASH_B = "mashup", "mashup_b"          # (los de mashup.py, sin importarlo)
+MASH_A, MASH_X = "mashup_a", "mashup_x"      # «Primero A, luego B»: A tal cual / cambio
+MASH_M, MASH_X2 = "mashup_m", "mashup_x2"    # tres canciones: B tal cual / cambio a C
+MASH2, MASH_C = "mashup2", "mashup_c"        # …puente de B a C / entra C (mashup3.py)
 
 # (clave, nombre, tipos de parte que van en esa fila)
 LIVE_LANES = [
@@ -23,31 +26,43 @@ LIVE_LANES = [
     ("final", "Final", (R.OUTRO, R.BEAT_OUTRO, R.TAIL)),
 ]
 MASH_LANES = [
+    ("a", "Tema A", (MASH_A, MASH_X)),          # solo en «Primero A, luego B»
     ("intro", "Intro", (R.BEAT_INTRO, R.INTRO)),
     ("voz", "Voz de A", (MASH, R.ACAPELLA)),
     ("tema", "Entra B", (MASH_B, R.FULL, R.LAST_HOOK)),
     ("final", "Final", (R.BEAT_OUTRO, R.OUTRO, R.TAIL)),
 ]
+CHAIN_LANES = [                                 # tres canciones en fila
+    ("a", "Tema A", (MASH_A, MASH_X)),
+    ("voz", "Puentes", (MASH, MASH2)),
+    ("b", "Tema B", (MASH_M, MASH_X2)),
+    ("c", "Tema C", (MASH_C,)),
+    ("final", "Final", (R.BEAT_OUTRO, R.OUTRO, R.TAIL)),
+]
 # filas que salen aunque no tengan nada (así se ve que esa versión no lleva intro, p. ej.)
 ALWAYS = {"intro", "tema", "final"}
-LANE_COLORS = {"intro": "#4aa8ff", "voz": "#c084fc", "tema": "#e5e7eb", "final": "#ff6fae"}
+LANE_COLORS = {"a": "#5fd3c6", "intro": "#4aa8ff", "voz": "#c084fc", "tema": "#e5e7eb",
+               "final": "#ff6fae", "b": "#7dd87d", "c": "#e5e7eb"}
 
 STEM_LANES = [("vocals", "Voz", "#c084fc"), ("drums", "Batería", "#ff8a5c"),
               ("bass", "Bajo", "#4aa8ff"), ("other", "Melodía", "#5fd38d")]
 ALL_STEMS = tuple(k for k, _, _ in STEM_LANES)
 
-_SHORT = {R.BEAT_INTRO: "Intro", R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema",
+_SHORT = {R.BEAT_INTRO: "Intro", R.INTRO: "Intro", R.ACAPELLA: "Voz",
+          R.FULL: "Tema",
           R.OUTRO: "Final", R.BEAT_OUTRO: "Final", R.TAIL: "Cola", R.LAST_HOOK: "Estribillo"}
 EPS = 1e-3
 
 
-def _stems_of(kind: str, stems: tuple[str, ...]) -> tuple[str, ...]:
+def _stems_of(kind: str, stems: tuple[str, ...], note: str = "") -> tuple[str, ...]:
     """Los stems que suenan en una parte: («mix»,) son los cuatro; en el cuerpo de un
-    mashup, la base de B y encima la voz de A."""
+    mashup (y en sus puentes), la base de B y encima la voz de A; en la transición casi
+    al mismo tempo, la base de A y encima la voz de B."""
     if tuple(stems) == ("mix",):
         return ALL_STEMS
     out = tuple(s for s in ALL_STEMS if s in stems)
-    if kind == MASH and "vocals" not in out:
+    over = kind in (MASH, MASH2) or (kind == MASH_X and note == "voz de B")
+    if over and "vocals" not in out:
         out = ("vocals",) + out
     return out
 
@@ -102,8 +117,26 @@ def _effects(secs: list, bt: list[float], p, duration: float) -> list[tuple[str,
             return bt[k] if k < len(bt) else bt[-1]
         if bt and at(nbars) > at(first):
             out.append(("drums", at(first), at(nbars), "Batería de la intro"))
+            if getattr(p, "intro_bass", False):
+                out.append(("bass", at(first), at(nbars), "Bajo de la intro"))
         if bt and n_out and at(nbars + n_out) > at(nbars):
             out.append(("drums", at(nbars), at(nbars + n_out), "La batería se apaga"))
+    # Hype Intro: la batería de la intro sigue debajo del principio de la canción
+    under = next((s for s in secs if s.kind == R.FULL and getattr(s, "under", 0)), None)
+    if under is not None and bt and any(s.kind == R.BEAT_INTRO for s in secs):
+        k = _bar_at(bt, under.out_start)
+        e = min(k + under.under, len(bt) - 1)
+        if bt[e] > bt[k]:
+            out.append(("drums", bt[k], bt[e], "La batería de la intro sigue debajo"))
+    # stop en el «1»: el instrumental da su golpe y deja una cola de eco
+    if getattr(p, "beat_stop", False) and bt:
+        for s, nxt in zip(secs, secs[1:]):
+            if s.kind == R.FULL and nxt.kind == R.OUTRO:
+                k = _bar_at(bt, nxt.out_start)
+                e = min(k + 1, len(bt) - 1)
+                if bt[e] > bt[k]:
+                    for st in R.INSTRUMENTAL:
+                        out.append((st, bt[k], bt[e], "El ritmo para en el «1» y deja eco"))
     if getattr(p, "build", "none") == "roll" and full is not None and full.out_start > 0 and bt:
         d = _bar_at(bt, full.out_start)
         k = max(d - max(int(p.build_bars), 1), 0)
@@ -139,7 +172,8 @@ def lanes_for(result, params=None, colors: dict | None = None) -> dict:
         duration = max(duration, spans[-1][0] + spans[-1][1])
     bt = _bar_times(result, spans)
 
-    lane_def = MASH_LANES if mashup else LIVE_LANES
+    chain = any(s.kind in (MASH_M, MASH_C) for s in secs)
+    lane_def = CHAIN_LANES if chain else MASH_LANES if mashup else LIVE_LANES
     lane_of = {k: key for key, _, kinds in lane_def for k in kinds}
     lanes = [{"key": key, "name": name, "color": LANE_COLORS[key], "clips": []}
              for key, name, _ in lane_def]
@@ -150,7 +184,7 @@ def lanes_for(result, params=None, colors: dict | None = None) -> dict:
                 abs(last["start"] + last["length"] - start) < 0.05:
             last["length"] = start + length - last["start"]
             last["bars"] += s.b1 - s.b0
-            last["stems"] = sorted(set(last["stems"]) | set(_stems_of(s.kind, s.stems)),
+            last["stems"] = sorted(set(last["stems"]) | set(_stems_of(s.kind, s.stems, s.note)),
                                    key=ALL_STEMS.index)
             continue
         if s.kind in labels:
@@ -162,9 +196,28 @@ def lanes_for(result, params=None, colors: dict | None = None) -> dict:
         last = {"kind": s.kind, "label": label, "short": short, "start": start,
                 "length": length, "bars": s.b1 - s.b0,
                 "color": colors.get(s.kind, "#e5e7eb"),
-                "stems": list(_stems_of(s.kind, s.stems))}
+                "stems": list(_stems_of(s.kind, s.stems, s.note))}
         by_key[lane_of.get(s.kind, "tema")]["clips"].append(last)
-    lanes = [ln for ln in lanes if ln["clips"] or ln["key"] in ALWAYS]
+    # en el live con intro y tema, también la fila de la voz sin voz (arrastrada a 0
+    # compases): ahí está su borde para sacarla otra vez (partdrag)
+    always = ALWAYS | ({"voz"} if not mashup and isinstance(params, R.LiveParams)
+                       and getattr(params, "kind", "live") == "live"
+                       and any(s.kind == R.INTRO for s in secs)
+                       and any(s.kind == R.FULL for s in secs) else set())
+    # «Primero A, luego B» no tiene intro de la base: A empieza con la suya
+    if any(s.kind == MASH_A for s in secs):
+        always = always - {"intro"}
+        # sin puente (bridge_bars = 0): su fila, con el borde para sacarlo (partdrag)
+        plan = getattr(result, "plan", None)
+        if getattr(plan, "mode", "") == "same" and params is not None \
+                and getattr(params, "bridge_bars", None) == 0:
+            always = always | {"voz"}
+        # tres canciones con un puente a 0 compases: igual (mashup3.Change)
+        if any(getattr(ch, "mode", "") == "same" and not getattr(ch, "want", 1)
+               and getattr(ch, "bridge_max", 0) > 0
+               for ch in getattr(plan, "changes", None) or []):
+            always = always | {"voz"}
+    lanes = [ln for ln in lanes if ln["clips"] or ln["key"] in always]
     for ln in lanes:
         if ln["clips"]:
             ln["color"] = ln["clips"][0]["color"] if colors else ln["color"]
@@ -172,13 +225,14 @@ def lanes_for(result, params=None, colors: dict | None = None) -> dict:
     # stems: lo que suena en cada parte, la cola tras la última y las capas de efectos
     blocks: dict[str, list[dict]] = {k: [] for k in ALL_STEMS}
     for start, length, s in spans:
-        for st in _stems_of(s.kind, s.stems):
-            blocks[st].append({"start": start, "length": length, "fx": False, "note": ""})
+        for st in _stems_of(s.kind, s.stems, s.note):
+            blocks[st].append({"start": start, "length": length, "fx": False,
+                               "note": ""})
     if spans:
         start, length, s = spans[-1]
         end = start + length
         if duration - end > 0.05:
-            for st in _stems_of(s.kind, s.stems):
+            for st in _stems_of(s.kind, s.stems, s.note):
                 blocks[st].append({"start": end, "length": duration - end, "fx": True,
                                    "note": "Cola del final"})
     live_p = params if isinstance(params, R.LiveParams) and not mashup else None

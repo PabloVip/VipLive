@@ -217,6 +217,13 @@ def test_mashup_tempo_label_when_base_follows_voice(ctl, tmp_path, monkeypatch):
     ctl.makeMashup(0, 1)
     ctl.idx = 1
     monkeypatch.setattr(ctl.render_timer, "start", lambda *a: None)
+    # a más de un 8 %, primero A y luego B (cada una a su tempo; a más de un 30 %, con parón)
+    assert ctl.cur["mash"]["structure"] == "seq" and ctl.cur["mash"]["structureAuto"]
+    assert ctl.cur["mash"]["tempo"] == "88 → 128 BPM · parón"
+    assert ctl.cur["bpm"] == "128"
+    assert ctl.item_name(ctl.items[1]).endswith("(Mashup 88-128)")
+    ctl.setMashParam("structure", "over")
+    assert ctl.item_name(ctl.items[1]).endswith("(Mashup)")
     assert ctl.cur["mash"]["tempo"].startswith("Voz −27,3 %")
     ctl.setMashParam("tempo", "a")
     assert ctl.cur["mash"]["tempo"].startswith("Base +37,5 %")
@@ -231,7 +238,7 @@ def test_lufs_setting_reaches_mashups(ctl, tmp_path, monkeypatch):
     ready_songs(ctl, tmp_path, "a.mp3", "b.mp3")
     ctl.makeMashup(0, 1)
     mash = ctl.items[1]
-    assert mash.mash["params"].lufs is None
+    assert mash.mash["params"].lufs == C.DEFAULT_LUFS == -8.0    # instalación nueva
     ctl.setOutput("lufs", 1)
     assert mash.mash["params"].lufs == C.LUFS[1][0]
     ctl.save_session()
@@ -368,3 +375,194 @@ def test_models_notice_once_for_the_queue(ctl, tmp_path):
     w.notice.emit("Primera vez: descargando…")
     w.end()
     assert FakeAnalyzer.made[1].warned is True and toasts == ["Primera vez: descargando…"]
+
+
+def test_kinds_and_short_styles(ctl):
+    """El selector tiene tres tipos (la X pasa por ellos); la Corta recuerda si era la
+    seguida (de serie) o la de salto."""
+    from viplive import controller as C
+    assert C.KINDS == ["live", "extended", "short"]
+    assert "Open Show" not in C.R.PRESETS
+    ctl.setKind("short")
+    assert ctl.default_preset == "Short Edit"
+    ctl.setPreset("Short Edit con salto")
+    ctl.setKind("live")
+    ctl.setKind("short")
+    assert ctl.default_preset == "Short Edit con salto"
+    seen = []
+    for _ in range(3):
+        ctl.toggleKind()
+        seen.append(C.R.PRESETS[ctl.default_preset].get("kind", "live"))
+    assert seen == ["live", "extended", "short"]
+    names = {p["name"]: p["kind"] for p in ctl.presets}
+    assert "Open Show" not in names and names["Short Edit con salto"] == "short"
+
+
+def role(c, i, name):
+    m = c.model
+    return m.data(m.index(i), Qt.UserRole + m.ROLES.index(name))
+
+
+def test_mix_skips_mashup_rows(ctl, tmp_path, monkeypatch):
+    """Un mashup sale justo debajo de la canción de su voz: la «Mezcla» de esa canción
+    sigue siendo con la siguiente canción (se salta el mashup), no se corta."""
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    monkeypatch.setattr(C_MixWorker(), "start", lambda self: None)
+    a, b, c = ready_songs(ctl, tmp_path, "a.mp3", "b.mp3", "c.mp3")
+    ctl.makeMashup(0, 1)
+    assert [bool(it.mash) for it in ctl.items] == [False, True, False, False]
+    assert role(ctl, 0, "mix") == 2 and role(ctl, 0, "mixTo") == "b"
+    assert role(ctl, 1, "mix") == 0                       # el mashup no mezcla
+    assert role(ctl, 2, "mix") == 2 and role(ctl, 2, "mixTo") == ""   # la de justo debajo
+    assert role(ctl, 3, "mix") == 0                       # la última
+    toasts = []
+    ctl.toast.connect(toasts.append)
+    ctl.mixWithNext(0)
+    assert ctl.mix["state"] == "loading" and ctl.mix["row"] == 0 and not toasts
+    assert ctl._mix["pathA"] == a and ctl._mix["pathB"] == b
+    ctl.stopMix()
+    ctl.mixWithNext(1)                                    # desde el mashup: no
+    assert ctl.mix["state"] == "idle" and "mashup" in toasts[-1]
+    # si b deja de estar lista, el botón de a (dos filas más arriba) se entera
+    changed = []
+    ctl.model.dataChanged.connect(lambda tl, br, *r: changed.append((tl.row(), br.row())))
+    ctl.items[2].status = "analizando"
+    ctl.model.changed(2)
+    assert changed[-1][0] == 0 and role(ctl, 0, "mix") == 1
+
+
+class FakeExporter:
+    def __init__(self, jobs):
+        self.jobs, self.skipped, self.asked = jobs, 0, False
+        self.n_stems = 0
+
+    def isRunning(self):
+        return True
+
+    def isInterruptionRequested(self):
+        return self.asked
+
+    def requestInterruption(self):
+        self.asked = True
+
+    def wait(self, *a):
+        return True
+
+
+def test_export_row_spinner_and_cancel(ctl, tmp_path, monkeypatch):
+    """La canción que se exporta lleva su ruedita y «Exportando…» en la lista; cancelar
+    vacía la cola (también lo que esperaba turno), lo dice abajo y al terminar avisa de
+    cuántas se guardaron."""
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    a, b, c = ready_songs(ctl, tmp_path, "a.mp3", "b.mp3", "c.mp3")
+    ex = FakeExporter([(it, None) for it in ctl.items])
+    ctl.exporter = ex
+    ctl.export_wait.append(([(ctl.items[2], None)], False))
+    ctl._export_progress(b, "Exportando…")
+    assert role(ctl, 1, "exporting") and not role(ctl, 0, "exporting")
+    assert subtitle(ctl, 1) == "Exportando…"
+    assert ctl.busy and ctl.busyText == "Exportando 1 de 3…"
+    ctl.cancelExport()
+    assert ex.asked and ctl.export_wait == []
+    assert ctl.busyText.startswith("Cancelando")
+    toasts = []
+    ctl.toast.connect(toasts.append)
+    ex.skipped = 2
+    monkeypatch.setattr(ex, "isRunning", lambda: False)
+    ctl._export_finished(1)
+    assert toasts == ["Exportación cancelada: 1 guardada y 2 sin exportar"]
+    assert not role(ctl, 1, "exporting") and ctl.export_path == ""
+
+
+def test_export_worker_stops_between_songs(tmp_path, monkeypatch):
+    """Al cancelar, la que se está guardando termina y las siguientes no empiezan."""
+    from viplive import arrange as R
+    QApplication.instance() or QApplication([])
+    made = []
+
+    def fake_export(t, p, o, result=None):
+        out = Path(o.out_dir) / f"{len(made)}.mp3"
+        out.write_bytes(b"x")
+        made.append(out)
+        w.requestInterruption()             # se cancela mientras se guarda la primera
+        return out
+
+    class Cache:
+        def get(self, it, model):
+            return object()
+
+    monkeypatch.setattr(W.X, "export", fake_export)
+    monkeypatch.setattr(W, "last_result", lambda *a: None)
+    items = [W.Item(str(tmp_path / f"{k}.mp3")) for k in range(3)]
+    w = W.ExportWorker([(it, R.LiveParams()) for it in items], Cache(), "m",
+                       W.X.ExportOptions(out_dir=str(tmp_path)), "x", None)
+    done, finished = [], []
+    w.item_done.connect(lambda *a: done.append(a), Qt.DirectConnection)
+    w.finished_all.connect(finished.append, Qt.DirectConnection)
+    w.start()
+    assert w.wait(10000)
+    assert len(made) == 1 and len(done) == 1 and finished == [1] and w.skipped == 2
+
+
+def test_old_session_keeps_old_short_and_mashup(ctl, tmp_path, monkeypatch):
+    """Una sesión de antes de mejoras-7 se abre como sonaba: su corta personalizada era la
+    del salto (sin short_style, ahora sería la seguida) y su mashup era la voz de A sobre
+    B, sin compases sin graves y con B entera (sin structure, ahora podría pasar a
+    «Primero A, luego B»)."""
+    from viplive import controller as C
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    a, b = ready_songs(ctl, tmp_path, "a.mp3", "b.mp3")
+    import json
+    from dataclasses import asdict
+    from viplive import arrange as R
+    old_p = {k: v for k, v in asdict(R.LiveParams(**R.PRESETS["Short Edit"])).items()
+             if k not in ("short_style", "body_cut", "beat_stop", "pool_levels", "intro_bass",
+                     "hype_intro")}
+    old_m = {"intro_bars": 8, "vocal_start": "voice", "a_bars": 0, "ending": "b",
+             "tempo": "b", "outro_bars": 8, "shift": None, "vocal_db": 0.0,
+             "clean_vocals": True, "lufs": None, "trim_start": None, "trim_end": None}
+    C.SESSION.write_text(json.dumps({"version": 1, "selected": 0, "items": [
+        {"path": a, "preset": "Short Edit", "custom": True, "params": old_p},
+        {"path": b, "preset": "Hype (con efectos)", "custom": False},
+        {"path": f"{C.MASH_PREFIX}{a}|{b}", "mash": {"a": a, "b": b, "params": old_m}}]}))
+    c2 = C.Controller()
+    c2.restore_session()
+    song = next(it for it in c2.items if it.path == a)
+    assert W.params_from(song.saved).short_style == "jump"
+    m = next(it for it in c2.items if it.mash)
+    mp = m.mash["params"]
+    assert (mp.structure, mp.drop_bars, mp.max_len) == ("over", 0, 0)
+    c2.level_timer.stop()
+    # lo de ahora (con short_style y structure) se queda como está
+    assert W.params_from({**old_p, "short_style": "pool"}).short_style == "pool"
+
+
+def test_apply_to_all_other_style_redoes_song_specific(ctl, tmp_path, monkeypatch):
+    """«Aplicar a todas» un Clásico tocado a una canción que estaba en Extended: no se
+    queda con lo de cada canción del Extended (0 compases a capela): se rehace con el
+    estilo nuevo al abrirla y encima van los ajustes copiados. Con el mismo estilo, sus
+    ajustes se cambian directamente, como antes."""
+    from viplive import arrange as R
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    ready_songs(ctl, tmp_path, "a.mp3", "b.mp3", "c.mp3")
+    clasico = "Live Mashup (como tus ejemplos)"
+    a, b, c = ctl.items
+    a.preset, a.custom = clasico, True
+    a.params = R.LiveParams(**{**R.PRESETS[clasico], "intro_bars": 12, "acapella_bars": 4})
+    b.preset = "Extended"
+    b.params = R.LiveParams(**R.PRESETS["Extended"], trim_start=2)
+    c.preset = clasico
+    c.params = R.LiveParams(**{**R.PRESETS[clasico], "acapella_bars": 6})
+    ctl.idx = 0
+    ctl.applyToAll()
+    assert b.params is None and b.preset == clasico
+    assert b.overrides["intro_bars"] == 12 and b.overrides["kind"] == "live"
+    assert "acapella_bars" not in b.overrides and b.overrides["trim_start"] == 2
+    assert c.params.intro_bars == 12 and c.params.acapella_bars == 6
+
+
+def test_old_open_show_session_falls_back():
+    """El Open Show se quitó: una canción guardada así se abre con su estilo de serie."""
+    from viplive import workers as W
+    assert W.params_from({"kind": "openshow", "intro_bars": 16}) is None
+    assert W.params_from({"kind": "extended"}).kind == "extended"

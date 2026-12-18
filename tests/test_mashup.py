@@ -97,7 +97,8 @@ def test_tempo_plan():
     tp = MX.tempo_plan(140, 70)
     assert tp.m == 0.5 and abs(tp.rate - 1) < 1e-9
     assert MX.tempo_plan(100, 80).far      # un 20 %: avisa
-    assert not MX.tempo_plan(100, 90).far  # un 10 %: vale
+    assert MX.tempo_plan(100, 90).far      # un 10 %: ya no se estira (antes, hasta un 12 %)
+    assert not MX.tempo_plan(100, 93).far  # un 7 %: vale (los DJ estiran hasta ~8 %)
 
 
 @pytest.mark.parametrize("ka, kb, st, level", [
@@ -109,15 +110,16 @@ def test_tempo_plan():
     ("8A", "2B", 0, "clash"),              # haría falta 6: no se mueve y avisa
 ])
 def test_key_plan(ka, kb, st, level):
-    kp = MX.key_plan(ka, kb)
+    """Con transporte automático (max_shift=3, lo que hacía antes por defecto)."""
+    kp = MX.key_plan(ka, kb, max_shift=3)
     assert kp.semitones == st and kp.level == level
-    assert abs(kp.semitones) <= MX.MAX_SHIFT
+    assert abs(kp.semitones) <= 3
     if level != "clash":
         assert MX.shift_camelot(ka, kp.semitones) == kp.target
 
 
 def test_key_plan_nearest_neighbour():
-    kp = MX.key_plan("8A", "2A")           # ±1 semitono llega a 1A o 3A (vecinas de 2A)
+    kp = MX.key_plan("8A", "2A", max_shift=3)   # ±1 semitono llega a 1A o 3A (vecinas de 2A)
     assert abs(kp.semitones) == 1 and kp.level == "good"
     assert MX.key_plan(None, "8A").semitones == 0
 
@@ -163,15 +165,15 @@ def test_render_length_levels_and_no_nan(pair):
     assert np.isfinite(r.audio).all()
     assert np.abs(r.audio).max() <= 10 ** (-1 / 20) * 1.12   # limitador a −1 dB (pico real)
     assert r.bpm == pytest.approx(94)
-    assert r.plan.key.semitones == 2
+    assert r.plan.key.semitones == 0          # sin transportar (8A sobre 10A: chocan)
     names = [c[1] for c in r.cues]
     assert names[0] == "Intro" and "Voz" in names and "Entra Base" in names
 
 
 def test_vocal_is_pitched_to_b(pair):
-    """A en 8A, B en 10A: la voz sube 2 semitonos (440 Hz → 494 Hz)."""
+    """A en 8A, B en 10A: moviendo la voz a mano 2 semitonos (440 Hz → 494 Hz)."""
     ta, tb = pair
-    r = MX.render(ta, tb, MX.MashParams(clean_vocals=False), master=False)
+    r = MX.render(ta, tb, MX.MashParams(clean_vocals=False, shift=2), master=False)
     ob = np.array(r.bar_times)
     a0, a1 = int(ob[r.plan.vocal_bar + 2] * SR), int(ob[r.plan.vocal_bar + 6] * SR)
     seg = r.audio[0, a0:a1]
@@ -290,7 +292,7 @@ def test_far_tempo_warning_names_what_changes():
     la base (tempo de la voz)."""
     ta = synth_track(100, 24, (4, 20), [8], "8A", title="Voz")
     tb = synth_track(80, 24, (4, 20), [8], "8A", seed=1, title="Base")
-    wb = MX.plan(ta, tb, MX.MashParams(tempo="b")).warnings
-    wa = MX.plan(ta, tb, MX.MashParams(tempo="a")).warnings
+    wb = MX.plan(ta, tb, MX.MashParams(tempo="b", structure="over")).warnings
+    wa = MX.plan(ta, tb, MX.MashParams(tempo="a", structure="over")).warnings
     assert any("la voz cambia" in w for w in wb)
     assert any("la base cambia" in w for w in wa) and not any("la voz cambia" in w for w in wa)

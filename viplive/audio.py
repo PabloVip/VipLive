@@ -76,7 +76,10 @@ def read_tags(path: str) -> Tags:
     except Exception:
         pass
     if not title:
-        # «Artista - Título» en el nombre del archivo
+        # «Artista - Título» en el nombre del archivo (sin el número de pista, la
+        # tonalidad de delante ni lo que añaden las pools: «085 - », «4A - », «[None]»)
+        from .filehints import clean_name
+        stem = clean_name(stem)
         parts = stem.split(" - ", 1)
         artist, title = (parts[0], parts[1]) if len(parts) == 2 else (artist or "", stem)
     return Tags(title=title.strip(), artist=(artist or "").strip(), key=key, bpm=bpm)
@@ -177,6 +180,53 @@ STALE_TAGS = ("TLEN", "LENGTH", "iTunSMPB", "iTunNORM", "iTunPGAP",
               "REPLAYGAIN_ALBUM_PEAK", "REPLAYGAIN_REFERENCE_LOUDNESS",
               "time_reference", "umid", "coding_history", "major_brand", "minor_version",
               "compatible_brands", "creation_time")
+# Lo que ponen las DJ pools y no es de la versión: el comentario (su URL en el 35 % de la
+# biblioteca del DJ, o la tonalidad y energía de Mixed In Key del original), el «Mix
+# Name» de rekordbox (TIT3: «www.boxremixes.com») y cualquier etiqueta cuyo valor sea una
+# URL (álbum, sello, «URL»…). rekordbox enseña el comentario: se deja vacío.
+POOL_TAGS = ("comment", "TIT3", "description", "subtitle", "synopsis", "purl", "url",
+             "www", "website")
+_URL = re.compile(r"(?:https?://|www\.|\b[\w-]+\.(?:com|net|org|biz|es|info|io|me)\b)", re.I)
+
+
+def _ffprobe() -> str | None:
+    import shutil
+    found = shutil.which("ffprobe")
+    if found:
+        return found
+    try:
+        cand = os.path.join(os.path.dirname(_ffmpeg()), "ffprobe")
+    except RuntimeError:
+        return None
+    return cand if os.path.exists(cand) else None
+
+
+def pool_tags(source: str) -> list[str]:
+    """Las etiquetas del original que no deben pasar a la versión (ver POOL_TAGS): las
+    de esa lista, las que llevan «comment» en el nombre («ID3v1 Comment») y las que
+    son una URL, salvo el título y el artista (se escriben aparte)."""
+    import json
+    keys = list(POOL_TAGS)
+    probe = _ffprobe()
+    if not probe:
+        return keys
+    try:
+        r = subprocess.run([probe, "-v", "error", "-show_entries", "format_tags:stream_tags",
+                            "-of", "json", str(source)], capture_output=True, timeout=20)
+        data = json.loads(r.stdout or b"{}")
+    except Exception:
+        return keys
+    tags: dict[str, str] = dict(data.get("format", {}).get("tags", {}))
+    for st in data.get("streams", []):
+        tags.update(st.get("tags", {}))
+    low = {k.lower() for k in keys}
+    for k, v in tags.items():
+        if k.lower() in low or k.lower() in ("title", "artist"):
+            continue
+        if "=" not in k and ("comment" in k.lower() or _URL.search(str(v))):
+            keys.append(k)
+            low.add(k.lower())
+    return keys
 
 
 def encode(audio: np.ndarray, out_path: str | os.PathLike, source: str | None = None,
@@ -234,7 +284,7 @@ def _encode_to(audio, out_path: str, ext: str, source, title, bpm, key, artist,
         cmd += ["-i", str(source), "-map", "0:a", "-map_metadata", "1"]
         if ext in (".mp3", ".flac", ".aiff"):
             cmd += ["-map", "1:v?", "-c:v", "copy", "-disposition:v", "attached_pic"]
-        for k in STALE_TAGS + tuple(drop):
+        for k in STALE_TAGS + tuple(pool_tags(source)) + tuple(drop):
             cmd += ["-metadata", f"{k}="]          # vacío = se quita
     else:
         cmd += ["-map", "0:a"]
@@ -363,6 +413,37 @@ def true_peak_limit(audio: np.ndarray, ceiling_db: float = -1.0) -> np.ndarray:
     MP3 no sature al decodificarse. Ataque ~1,5 ms, recuperación 80 ms."""
     gain = true_peak_gain(audio, ceiling_db)
     return audio if gain is None else audio * gain
+
+
+# Desde este volumen (el −8 de los packs) se compensa lo que baja el limitador. Los de
+# antes (−9, −11, −14) siguen como siempre: normalizar y limitar.
+LOUD_FROM = -8.5
+
+
+def master(audio: np.ndarray, target: float | None = None, ceiling_db: float = -1.0,
+           makeup: bool | None = None) -> np.ndarray:
+    """Normaliza a target LUFS (si hay) y limita el pico real a ceiling_db. El limitador
+    baja el volumen de lo que tiene picos (una versión llevada a −8 LUFS se quedaba en
+    −9,4 tras el limitador): con target ≥ LOUD_FROM, si queda más de 0,2 dB por debajo,
+    se sube lo que falta y se vuelve a limitar (como mucho tres veces y +4 dB en total).
+    Los packs de las pools llegan a −8 a costa de picos por encima de 0 dB; aquí el techo
+    sigue en −1 dBTP. makeup: compensar lo que baja el limitador también por debajo de
+    LOUD_FROM (True) o nunca (False); None: según LOUD_FROM."""
+    if target is None:
+        return true_peak_limit(audio, ceiling_db)
+    x = normalize_lufs(audio, target)
+    out = true_peak_limit(x, ceiling_db)
+    if not (target >= LOUD_FROM if makeup is None else makeup):
+        return out
+    extra = 0.0
+    for _ in range(3):
+        cur = lufs(out)
+        short = target - cur
+        if not np.isfinite(cur) or short <= 0.2 or extra >= 4.0:
+            break
+        extra = min(extra + short * 1.4, 4.0)
+        out = true_peak_limit(x * np.float32(10 ** (extra / 20)), ceiling_db)
+    return out
 
 
 def true_peak_gain(audio: np.ndarray, ceiling_db: float = -1.0) -> np.ndarray | None:

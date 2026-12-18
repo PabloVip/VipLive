@@ -16,7 +16,7 @@ from . import audio as AU
 from . import export as X
 from . import models as M
 from . import filehints as FH
-from . import mashup as MX
+from . import mashup3 as M3
 from . import mixpreview as MP
 from . import separation as S
 
@@ -46,17 +46,25 @@ class Item:
     overrides: dict | None = None        # ajustes aplicados desde otra canción
     undo: list = field(default_factory=list)     # estados anteriores (⌘Z)
     redo: list = field(default_factory=list)
-    # mashup de dos canciones de la lista: {"a": Item (voz), "b": Item (base),
-    # "params": mashup.MashParams}; None en una canción normal
+    # mashup de canciones de la lista: {"a": Item (voz), "b": Item (base),
+    # "params": mashup.MashParams} y, con tres canciones, "c"; None en una canción normal
     mash: dict | None = None
 
-    def mash_tracks(self, cache: "TrackCache", model: str) -> tuple[R.Track, R.Track]:
-        ia, ib = self.mash["a"], self.mash["b"]
-        return cache.get(ia, model), cache.get(ib, model)
+    def mash_items(self) -> list["Item"]:
+        """Las canciones del mashup en orden (A, B y, si la hay, C)."""
+        return [self.mash[k] for k in ("a", "b", "c") if self.mash.get(k) is not None]
+
+    def mash_tracks(self, cache: "TrackCache", model: str) -> list[R.Track]:
+        return [cache.get(x, model) for x in self.mash_items()]
 
 
 def params_from(d: dict) -> R.LiveParams | None:
     known = {f.name for f in fields(R.LiveParams)}
+    d = dict(d)
+    if d.get("kind") == "openshow":
+        return None                     # el Open Show se quitó: vuelve a su estilo de serie
+    if d.get("kind") == "short" and "short_style" not in d:
+        d["short_style"] = "jump"       # una corta de una sesión de antes: era la del salto
     try:
         return R.LiveParams(**{k: v for k, v in d.items() if k in known})
     except TypeError:
@@ -159,6 +167,15 @@ def cached_analysis(path: str, model: str, hints) -> A.Analysis | None:
         return None
     if not a.var_checked or a.grid_rev < A.GRID_REV:
         return None
+    if a.vocal_rev < A.VOCAL_REV:
+        # el nivel de la voz (dónde empieza a cantar): basta con leer la voz, una vez
+        try:
+            import soundfile as sf
+            v, _ = sf.read(cdir / "vocals.flac", dtype="float32", always_2d=True)
+            A.refresh_vocal_levels(a, {"vocals": v.T})
+            A._write_json(f, a)
+        except Exception:
+            return None
     try:
         (cdir / "last_used").touch()          # como al leer las pistas: «usada ahora»
     except OSError:
@@ -380,9 +397,9 @@ class MashWorker(QThread):
 
     def run(self):
         try:
-            ta, tb = self.item.mash_tracks(self.cache, self.model)
-            r = MX.render(ta, tb, self.params,
-                          names=(X.song_name(ta.title, ta.path), X.song_name(tb.title, tb.path)))
+            ts = self.item.mash_tracks(self.cache, self.model)
+            r = M3.render_any(ts, self.params,
+                              names=[X.song_name(t.title, t.path) for t in ts])
             self.done.emit(self.gen, r, listen(r.audio, self.wav))
         except Exception as e:
             traceback.print_exc()
@@ -403,12 +420,19 @@ class ExportWorker(QThread):
         super().__init__()
         self.jobs, self.cache, self.model, self.opts = jobs, cache, model, opts
         self.preset, self.lufs = preset, lufs
-        self.n_stems = 0                      # de ellas, solo pistas separadas
+        self.n_stems = 0                      # de ellas, solo stems
         self.stems_dir = ""
+        self.skipped = 0                      # las que no se exportaron por cancelar
 
     def run(self):
         ok = 0
-        for it, params, *mode in self.jobs:
+        for k, (it, params, *mode) in enumerate(self.jobs):
+            # cancelar (requestInterruption) para la cola entre una y otra: la que se
+            # está guardando termina (cada archivo se escribe aparte y se mueve a su
+            # sitio al acabar: nunca queda uno a medias) y las demás no empiezan
+            if self.isInterruptionRequested():
+                self.skipped = len(self.jobs) - k
+                break
             try:
                 self.progress.emit(it.path, "Exportando…")
                 if mode == ["stems"]:
@@ -420,8 +444,8 @@ class ExportWorker(QThread):
                     self.n_stems += 1
                     continue
                 if it.mash:
-                    ta, tb = it.mash_tracks(self.cache, self.model)
-                    out = X.export_mashup(ta, tb, params or it.mash["params"], self.opts)
+                    out = X.export_mash(it.mash_tracks(self.cache, self.model),
+                                        params or it.mash["params"], self.opts)
                     self.item_done.emit(it.path, str(out))
                     ok += 1
                     continue

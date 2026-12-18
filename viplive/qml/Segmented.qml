@@ -8,7 +8,10 @@ Item {
     property real itemHeight: 30
     property real fontSize: 12
     property bool equal: false
+    property string accessibleName: ""
     signal activated(int index)
+    Accessible.role: Accessible.Grouping
+    Accessible.name: accessibleName
 
     implicitHeight: itemHeight
     implicitWidth: row.implicitWidth + 6
@@ -43,6 +46,11 @@ Item {
                 required property int index
                 required property var modelData
                 height: s.itemHeight - 6
+                Accessible.role: Accessible.RadioButton
+                Accessible.name: String(modelData)
+                Accessible.checkable: true
+                Accessible.checked: index === s.currentIndex
+                Accessible.onPressAction: s.activated(index)
                 width: s.equal ? (s.width - 6) / Math.max(1, rep.count) : lbl.implicitWidth + 24
                 Text {
                     id: lbl

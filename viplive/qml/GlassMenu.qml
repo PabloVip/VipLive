@@ -31,7 +31,7 @@ Popup {
                 visible: m.title !== ""
                 width: parent.width
                 leftPadding: 12; rightPadding: 12; topPadding: 6; bottomPadding: 4
-                text: m.title; color: Qt.rgba(1, 1, 1, 0.5)
+                text: m.title; color: Qt.rgba(1, 1, 1, 0.62)
                 font.pixelSize: 11; font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }

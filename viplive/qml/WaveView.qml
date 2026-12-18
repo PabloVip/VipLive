@@ -6,9 +6,12 @@
 // Inicio y Fin: dos marcas que se arrastran (con imán a las líneas de compás; con ⇧, de
 // 4 en 4 compases), o clic derecho «Empezar aquí» / «Acabar aquí», o ⌥ + clic (Inicio)
 // y ⌥⇧ + clic (Fin). Lo que queda fuera se ve apagado y no sale en la versión.
+// Los bordes de las partes (en la cinta de arriba) se arrastran para alargarlas o
+// acortarlas, como en la vista de pistas (PartDrag.js).
 import QtQuick
 import QtQuick.Effects
 import VipLive
+import "PartDrag.js" as PD
 
 Item {
     id: w
@@ -21,6 +24,9 @@ Item {
     property real barLen: 2              // segundos por compás (límite del zoom: 4 compases)
     property string songKey: ""          // al cambiar de canción se ve entera otra vez
     property bool original: false
+    // tapada por la vista de pistas: sigue llevando la vista, el zoom y el cursor, pero
+    // no pinta sus ondas (al hacer zoom en las pistas se repintaban sin verse)
+    property bool covered: false
     signal seek(real t)
 
     // ---- Inicio y Fin (segundos de la versión entera); trimBars: líneas de compás
@@ -32,6 +38,18 @@ Item {
     signal startAt(real t)
     signal endAt(real t)
     signal clearTrim()
+
+    // ---- bordes de las partes que se arrastran (vl.partEdges; en la cinta, uno por borde)
+    property var edges: []
+    signal dragPart(string id, int delta)
+    property var dragEdge: null
+    property int dragD: 0
+    property bool dragPending: false
+    readonly property var dragHandle: dragEdge ? dragEdge.handles[0] : null
+    readonly property real dragT: dragEdge ? PD.barT(trimBars, dragEdge.bar + dragD) : 0
+    readonly property var waveEdges: (edges || []).filter(e => e.wave)
+    function clearDrag() { dragEdge = null; dragD = 0; dragPending = false }
+    onSectionsChanged: clearDrag()           // ya está la versión nueva
 
     // la línea de compás más cercana a t para el Inicio (antes del Fin) o para el Fin
     // (después del Inicio, o el final de todo si hay cola). Con phrase, de 4 en 4.
@@ -218,8 +236,13 @@ Item {
                 color: modelData.color
                 opacity: 0.06
             }
+            // mientras se arrastra un borde, la que se mueve se ve apagada (y su contorno nuevo encima)
+            readonly property var dg: w.dragEdge ? PD.span(modelData.start, modelData.start + modelData.length, w.dragEdge, w.dragT) : null
+            readonly property bool dragMoved: !!dg && (Math.abs(dg[0] - modelData.start) > 1e-3
+                                                       || Math.abs(dg[1] - modelData.start - modelData.length) > 1e-3)
             Rectangle {
                 id: tag
+                opacity: parent.dragMoved ? 0.4 : 1
                 x: 1; width: parent.width - 2; height: 26; radius: 9
                 color: Qt.rgba(1, 1, 1, tagMa.containsMouse ? 0.16 : 0.08)
                 border.color: Qt.rgba(1, 1, 1, 0.10)
@@ -255,6 +278,127 @@ Item {
         }
     }
 
+    // mientras se arrastra un borde: cómo quedan las partes en la cinta
+    Repeater {
+        model: w.dragEdge ? w.sections : []
+        Rectangle {
+            required property var modelData
+            readonly property var g: PD.span(modelData.start, modelData.start + modelData.length, w.dragEdge, w.dragT)
+            readonly property bool shifted: Math.abs(g[0] - modelData.start) > 1e-3
+                                            || Math.abs(g[1] - modelData.start - modelData.length) > 1e-3
+            // (recortada a la vista: la onda no recorta lo que se sale)
+            readonly property real x0: Math.max(w.xOf(g[0]), 0)
+            readonly property real x1: Math.min(w.xOf(g[1]), w.width)
+            visible: shifted && g[1] > g[0] + 1e-3 && x1 - x0 > 3
+            x: x0 + 1; width: Math.max(x1 - x0 - 2, 2)
+            height: 26; radius: 9
+            color: Qt.rgba(1, 1, 1, 0.10)
+            border.color: modelData.color; border.width: 1.5
+        }
+    }
+    Repeater {
+        model: w.waveEdges
+        Item {
+            id: g
+            required property var modelData
+            readonly property real ex: w.xOf(modelData.t)
+            readonly property var h: modelData.handles[0]
+            readonly property bool atEnd: h.side === "end"
+            readonly property bool hot: gma.containsMouse || gma.pressed
+            // una parte a 0 compases (sin hueco en la cinta): el agarre se ve siempre y se
+            // arrastra a la derecha para sacarla otra vez
+            readonly property bool zero: !!modelData.zero
+            width: zero ? 11 : 9; height: 26
+            // (al final de la versión no cabe después: justo antes)
+            x: zero ? Math.min(ex + 1, w.width - width - 1) : ex - 6
+            z: zero ? 2 : 0                  // (encima de la etiqueta de la parte de al lado)
+            visible: !w.original && !w.dragPending && ex > -10 && ex < w.width + 10
+                     && (zero || Math.abs(w.xOf(atEnd ? h.t0 : h.t1) - ex) >= 18)
+            Rectangle {                      // a 0 compases: la parte plegada
+                visible: g.zero
+                anchors.fill: parent; radius: 5
+                color: Qt.rgba(0.1, 0.1, 0.16, g.hot ? 0.95 : 0.85)
+                border.color: Qt.rgba(1, 1, 1, g.hot ? 0.7 : 0.4)
+            }
+            Rectangle {
+                x: g.zero ? 4 : 5; y: g.zero ? 6 : 4; width: 3; height: parent.height - 2 * y; radius: 1.5
+                color: "white"; opacity: g.hot ? 0.95 : g.zero ? 0.6 : 0
+                Behavior on opacity { NumberAnimation { duration: 120 } }
+            }
+            MouseArea {
+                id: gma
+                anchors.fill: parent; anchors.leftMargin: -2; anchors.rightMargin: -2
+                hoverEnabled: true
+                cursorShape: Qt.SizeHorCursor
+                property real pressX: 0
+                property real grabDx: 0
+                property bool moved: false
+                onPressed: (m) => { pressX = mapToItem(w, m.x, m.y).x; grabDx = pressX - g.ex; moved = false; zoomAnim.stop() }
+                onPositionChanged: (m) => {
+                    if (!pressed) return
+                    var px = mapToItem(w, m.x, m.y).x
+                    if (!moved && Math.abs(px - pressX) < 3) return
+                    if (!moved) { moved = true; w.dragEdge = g.modelData; w.dragPending = false }
+                    w.dragD = PD.snap(g.modelData, w.trimBars, w.tAt(px - grabDx),
+                                      (m.modifiers & Qt.ShiftModifier) !== 0, g.h.value, g.atEnd ? 1 : -1)
+                }
+                onReleased: {
+                    if (!moved) { w.follow = true; w.seek(Math.max(0, w.tAt(Math.max(0, Math.min(pressX, w.width))))); return }
+                    if (w.dragD === 0) { w.clearDrag(); return }
+                    w.dragPending = true
+                    w.dragPart(g.modelData.id, w.dragD)
+                }
+                onCanceled: if (moved) w.clearDrag()
+            }
+            ToolTipLite {
+                anchors.horizontalCenter: undefined
+                x: Math.max(-g.x + 2, Math.min(g.width / 2 - width / 2, w.width - g.x - width - 2))
+                text: g.zero ? "Sin " + g.h.name.toLowerCase() + ": arrastra a la derecha para ponerla · ⇧: de 4 en 4"
+                             : "Arrastra para alargar o acortar · ⇧: de 4 en 4"
+                show: gma.containsMouse && !gma.pressed && !w.dragEdge
+            }
+        }
+    }
+    // una parte a 0 compases que se saca: dónde queda en la cinta
+    Rectangle {
+        readonly property real x0: Math.max(w.xOf(w.dragEdge ? w.dragEdge.t : 0), 0)
+        readonly property real x1: Math.min(w.xOf(w.dragT), w.width)
+        visible: !!w.dragEdge && !!w.dragEdge.zero && w.dragD > 0 && x1 - x0 > 3
+        x: x0 + 1; width: Math.max(x1 - x0 - 2, 2)
+        height: 26; radius: 9
+        color: Qt.rgba(1, 1, 1, 0.10)
+        border.color: Qt.rgba(1, 1, 1, 0.75); border.width: 1.5
+    }
+    // la línea del borde que se arrastra (hasta que está la versión nueva) y lo que dura
+    Item {
+        visible: !!w.dragEdge
+        z: 5                                 // encima de la onda
+        x: w.xOf(w.dragT)
+        height: area.y + area.height + 14
+        Rectangle { x: -1; width: 2; height: parent.height; radius: 1; color: "white"; opacity: 0.9 }
+        Rectangle {
+            id: wDragPill
+            readonly property bool toRight: parent.x + width + 8 < w.width
+            x: toRight ? 5 : -width - 5
+            y: 30
+            width: wDragRow.implicitWidth + 14; height: 20; radius: 7
+            color: Qt.rgba(0.08, 0.08, 0.12, 0.92)
+            border.color: Qt.rgba(1, 1, 1, 0.28)
+            Row {
+                id: wDragRow
+                anchors.centerIn: parent
+                spacing: 5
+                Text {
+                    text: w.dragHandle ? PD.label(w.dragHandle, w.dragD, w.dragT) : ""
+                    color: "white"; font.pixelSize: 11; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Spinner { visible: w.dragPending; size: 11; anchors.verticalCenter: parent.verticalCenter }
+            }
+        }
+    }
+    Timer { running: w.dragPending; interval: 45000; onTriggered: w.clearDrag() }   // por si falla
+
     Item {
         id: area
         anchors.fill: parent
@@ -265,6 +409,7 @@ Item {
         Item {
             id: clipBox
             anchors.fill: parent
+            visible: !w.covered
             clip: w.zoomed
             readonly property real tx: (w.tileStart - w.viewStart) / w.viewLen * width
             readonly property real tw: (w.tileEnd - w.tileStart) / w.viewLen * width
@@ -446,6 +591,9 @@ Item {
         readonly property bool isStart: which === "start"
         readonly property bool moved: isStart ? w.trimStart > 1e-3 : w.trimEnd < w.duration - 1e-3
         readonly property bool hot: dragging || grip.containsMouse || pillMa.containsMouse
+        // sin recortar y sin el ratón encima, la etiqueta se queda en una pestañita: si no,
+        // tapaba el «1» de la regla (y el principio de la onda); al pasar el ratón se ve entera
+        readonly property bool full: moved || hot
         visible: w.canTrim && x >= -8 && x <= w.width + 8
         x: Math.max(0, Math.min(w.xOf(t), w.width))
         y: 30
@@ -460,14 +608,19 @@ Item {
         // la etiqueta (Inicio hacia dentro, Fin hacia dentro)
         Rectangle {
             id: pill
+            objectName: "trimPill_" + mk.which
             y: area.y - 30 + 4
             x: mk.isStart ? 0 : -width
-            width: pillTxt.implicitWidth + 14; height: 20
+            width: mk.full ? pillTxt.implicitWidth + 14 : 5
+            Behavior on width { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            height: 20
             topLeftRadius: mk.isStart ? 0 : 7; bottomLeftRadius: mk.isStart ? 0 : 7
             topRightRadius: mk.isStart ? 7 : 0; bottomRightRadius: mk.isStart ? 7 : 0
             color: mk.hot ? "#ffd166" : Qt.rgba(1, 0.82, 0.4, 0.88)
             Text {
                 id: pillTxt; anchors.centerIn: parent
+                opacity: mk.full ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 120 } }
                 text: mk.dragging ? (mk.dragBar > 0 ? "Compás " + mk.dragBar : "Final")
                                   : (mk.isStart ? "Inicio" : "Fin")
                 color: "#1d1606"; font.pixelSize: 10; font.weight: Font.Bold
@@ -475,6 +628,7 @@ Item {
             MouseArea {
                 id: pillMa
                 anchors.fill: parent; anchors.margins: -2
+                anchors.leftMargin: mk.full ? -2 : -5; anchors.rightMargin: mk.full ? -2 : -5
                 hoverEnabled: true
                 cursorShape: Qt.SizeHorCursor
                 onPressed: (m) => mk.grab(mapToItem(w, m.x, m.y).x, m.modifiers)
@@ -580,6 +734,7 @@ Item {
             }
         }
         WaveImage {
+            visible: !w.covered
             anchors.fill: parent; anchors.topMargin: 3; anchors.bottomMargin: 1
             t0: 0; t1: w.duration
             version: w.version; opacity: 0.55
