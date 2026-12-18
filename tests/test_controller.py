@@ -536,3 +536,27 @@ def test_old_session_keeps_old_short_and_mashup(ctl, tmp_path, monkeypatch):
     c2.level_timer.stop()
     # lo de ahora (con short_style y structure) se queda como está
     assert W.params_from({**old_p, "short_style": "pool"}).short_style == "pool"
+
+
+def test_apply_to_all_other_style_redoes_song_specific(ctl, tmp_path, monkeypatch):
+    """«Aplicar a todas» un Clásico tocado a una canción que estaba en Extended: no se
+    queda con lo de cada canción del Extended (0 compases a capela): se rehace con el
+    estilo nuevo al abrirla y encima van los ajustes copiados. Con el mismo estilo, sus
+    ajustes se cambian directamente, como antes."""
+    from viplive import arrange as R
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    ready_songs(ctl, tmp_path, "a.mp3", "b.mp3", "c.mp3")
+    clasico = "Live Mashup (como tus ejemplos)"
+    a, b, c = ctl.items
+    a.preset, a.custom = clasico, True
+    a.params = R.LiveParams(**{**R.PRESETS[clasico], "intro_bars": 12, "acapella_bars": 4})
+    b.preset = "Extended"
+    b.params = R.LiveParams(**R.PRESETS["Extended"], trim_start=2)
+    c.preset = clasico
+    c.params = R.LiveParams(**{**R.PRESETS[clasico], "acapella_bars": 6})
+    ctl.idx = 0
+    ctl.applyToAll()
+    assert b.params is None and b.preset == clasico
+    assert b.overrides["intro_bars"] == 12 and b.overrides["kind"] == "live"
+    assert "acapella_bars" not in b.overrides and b.overrides["trim_start"] == 2
+    assert c.params.intro_bars == 12 and c.params.acapella_bars == 6

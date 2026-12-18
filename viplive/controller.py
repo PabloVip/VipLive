@@ -1725,8 +1725,11 @@ class Controller(QObject):
                 continue
             semis = tk_of(it)[1]
             trims = trim_of(it)               # su Inicio y Fin se quedan
+            # (con otro estilo, lo de cada canción, como sus compases a capela, no vale:
+            # se rehace con el estilo nuevo al abrirla y encima van los ajustes)
+            same = (it.preset or self.default_preset) == (cur.preset or self.default_preset)
             it.preset, it.custom, it.saved = cur.preset, cur.custom, None
-            if cur.custom and it.params is not None:
+            if cur.custom and it.params is not None and same:
                 it.params = replace(it.params, **extra)
             else:
                 it.params = None
