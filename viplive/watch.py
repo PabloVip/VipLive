@@ -12,7 +12,7 @@ import re
 import time
 from pathlib import Path
 
-from .export import EXTRAS, SUFFIXES, XML_NAME
+from .export import EXTRAS, MASHUP_SUFFIX, STEMS, SUFFIXES, XML_NAME
 
 WATCH_EXT = {".mp3", ".wav", ".aiff", ".aif", ".flac", ".m4a"}
 SETTLE = 2.0           # segundos con el mismo tamaño para dar el archivo por terminado
@@ -20,8 +20,9 @@ DEPTH = 1              # la carpeta y sus subcarpetas directas (packs descomprim
 MAX_DIRS = 200         # tope de carpetas a vigilar con avisos del sistema
 
 # Los nombres que pone VipLive al exportar: «Tema (Live Mashup) [128] [8A] (1).mp3»
-_TAGS = sorted({*SUFFIXES.values(), *EXTRAS.values()})
-EXPORT_RE = re.compile("(" + "|".join(re.escape(s) for s in _TAGS) + r")"
+# (también los mashups, «(Mashup)» o «(Mashup 97-126)», y las pistas separadas)
+_TAGS = sorted({*SUFFIXES.values(), *EXTRAS.values(), MASHUP_SUFFIX, *STEMS.values()})
+EXPORT_RE = re.compile("(" + "|".join(re.escape(s) for s in _TAGS) + r"| \(Mashup \d+-\d+\))"
                        r"( \[[^\[\]]*\])*( \(\d+\))?$")
 
 
