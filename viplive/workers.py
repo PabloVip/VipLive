@@ -417,7 +417,7 @@ class MashWorker(QThread):
         try:
             ts = self.item.mash_tracks(self.cache, self.model)
             r = M3.render_any(ts, self.params,
-                              names=[X.song_name(t.title, t.path) for t in ts])
+                              names=[X.track_name(t) for t in ts])
             self.done.emit(self.gen, r, listen(r.audio, self.wav))
         except Exception as e:
             traceback.print_exc()

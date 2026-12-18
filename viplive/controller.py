@@ -70,14 +70,17 @@ VARIANT_UI = {
     R.HYPE_INTRO: ("Hype Intro", "Normal"),
     R.HYPE_4: ("Hype Intro de 4 compases", "Intro de 4"),
     R.HYPE_ACAP: ("Hype Intro + final a capela", "Final a capela"),
+    R.HYPE_EXT: ("Hype Intro extendida", "Extendida"),
 }
 # tecla D: la variante siguiente del estilo (la Corta: seguida ↔ con salto)
 CYCLE = {v: fam for fam in [*R.VARIANTS.values(), ["Short Edit", "Short Edit con salto"]]
          for v in fam}
 SECTION_COLORS = {R.BEAT_INTRO: "#34d1bf", R.BEAT_OUTRO: "#f5a524", R.INTRO: "#4aa8ff", R.ACAPELLA: "#c084fc", R.FULL: "#e5e7eb",
-                  R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae", R.LAST_HOOK: "#facc15"}
+                  R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae", R.LAST_HOOK: "#facc15",
+                  R.REPEAT: "#facc15"}
 SECTION_SHORT = {R.BEAT_INTRO: "Intro", R.BEAT_OUTRO: "Final", R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema", R.OUTRO: "Final",
-                 R.TAIL: "Cola", R.LAST_HOOK: "Estribillo"}
+                 R.TAIL: "Cola", R.LAST_HOOK: "Estribillo",
+                 R.REPEAT: "Otra vez"}
 SECTION_COLORS.update({MX.MASH: "#c084fc", MX.MASH_B: "#e5e7eb", MX.MASH_A: "#5fd3c6",
                        MX.MASH_X: "#ffb340", M3.MASH_M: "#7dd87d", M3.MASH_X2: "#ffb340",
                        M3.MASH2: "#c084fc", M3.MASH_C: "#e5e7eb"})
@@ -607,12 +610,12 @@ class Controller(QObject):
                 sfx = " (Transition)" if p.kind == "transition" else X.MASHUP_SUFFIX
                 if all(x.analysis for x in xs):
                     sfx = M3.name_suffix([x.analysis.grid.bpm for x in xs], p)
-                return " x ".join(X.song_name(x.title, x.path) for x in xs) + sfx
+                return " x ".join(X.track_name(x) for x in xs) + sfx
             a, b = it.mash["a"], it.mash["b"]
             tc = None
             if a.analysis and b.analysis:
                 tc = MX.tempo_change(a.analysis.grid.bpm, b.analysis.grid.bpm, it.mash["params"])
-            return f"{X.song_name(a.title, a.path)} x {X.song_name(b.title, b.path)}" + \
+            return f"{X.track_name(a)} x {X.track_name(b)}" + \
                 X.mashup_suffix(*(tc or (None, None)))
         return X.clean_stem(it.title or Path(it.path).stem)
 
@@ -636,7 +639,7 @@ class Controller(QObject):
     def _chain_cur(self, it: Item, d: dict) -> dict:
         """Lo de arriba de un mashup de tres canciones o de una transición."""
         xs, p = it.mash_items(), it.mash["params"]
-        name = lambda x: X.song_name(x.title, x.path)
+        name = lambda x: X.track_name(x)
         tr = p.kind == "transition"
         an = [x.analysis for x in xs]
         bpms = [a.grid.bpm for a in an]
@@ -681,7 +684,7 @@ class Controller(QObject):
     def _mash_cur(self, it: Item) -> dict:
         ia, ib = it.mash["a"], it.mash["b"]
         p = it.mash["params"]
-        name = lambda x: X.song_name(x.title, x.path)
+        name = lambda x: X.track_name(x)
         artist = ", ".join(dict.fromkeys(x.artist for x in (ia, ib) if x.artist))
         d = {"status": it.status, "path": it.path, "title": self.item_name(it),
              "artist": artist, "cover": f"image://cover/{covers.cover_id(ia.path)}",
@@ -759,12 +762,28 @@ class Controller(QObject):
         if not it:
             return {"status": "none"}
         d = self._mash_cur(it) if it.mash else self._song_cur(it)
+        d["versionLabel"] = self.version_label(it)
         if self.render_error:
             d["renderError"] = self.render_error
             if self.result is not None:      # se queda la de antes: que se sepa
                 d["warnings"] = d["warnings"] + [
                     f"No se pudo montar con estos ajustes: {self.render_error}"]
         return d
+
+    def version_label(self, it: Item) -> str:
+        """El tipo de versión para el chip de la duración («Hype Intro: 3:32»): el de sus
+        ajustes (una Hype Intro es un live por dentro) o, sin abrir, el de su estilo."""
+        if it.mash:
+            p = it.mash["params"]
+            return "Transición" if getattr(p, "kind", "") == "transition" else "Mashup"
+        p = it.params
+        if p is None:
+            pr = R.PRESETS.get(it.preset or self.default_preset, {})
+            p = R.LiveParams(**{k: v for k, v in pr.items() if k in ("kind", "hype_intro")})
+        if p.kind == "live" and p.hype_intro:
+            return "Hype Intro"
+        return {"extended": "Extended", "short": "Corta"}.get(
+            p.kind, "Live")
 
     def _song_cur(self, it: Item) -> dict:
         d = {"status": it.status, "path": it.path, "title": X.clean_stem(it.title or Path(it.path).stem),
@@ -820,8 +839,9 @@ class Controller(QObject):
         if base == R.CLASICO:
             return list(R.BODY_LEN).index(p.body_len) if p.body_cut and p.body_len in R.BODY_LEN \
                 else -1
-        sig = lambda d: (d.get("intro_bars", 8), d.get("outro_bars", 8) > 0)
-        mine = (p.intro_bars, p.outro_bars > 0)
+        sig = lambda d: (d.get("intro_bars", 8), d.get("outro_bars", 8) > 0,
+                         bool(d.get("hype_extend", False)))
+        mine = (p.intro_bars, p.outro_bars > 0, bool(p.hype_extend))
         return next((i for i, v in enumerate(vs) if sig(R.PRESETS[v]) == mine), -1)
 
     @Property("QVariantList", constant=True)
@@ -906,6 +926,19 @@ class Controller(QObject):
                  LN.lanes_for(self.result, p, SECTION_COLORS))
             self._lanes_cache = c
         return c[2]
+
+    @Property(str, notify=resultChanged)
+    def repeatInfo(self):
+        """Hype extendida: qué compases de la canción suenan dos veces (para Ajustes)."""
+        it = self._cur_item()
+        if not self.result or self._orig_on or not it or it.mash or not self._result_params \
+                or self._result_params[0] != it.path:
+            return ""
+        rep = [s for s in self.result.sections if s.kind == R.REPEAT]
+        if not rep:
+            return ""
+        b0, b1 = rep[0].b0, rep[-1].b1
+        return f"Los compases {b0 + 1}–{b1} de la canción ({b1 - b0}) suenan dos veces"
 
     # ---- alargar y acortar las partes arrastrando sus bordes (partdrag)
     def _edges(self) -> list:
@@ -2056,7 +2089,7 @@ class Controller(QObject):
     # Lo que es de cada canción (dónde canta, dónde entra la batería, su tono) no se copia.
     # El tempo sí: «todas a 100» (las que estén lejos de 100 se quedan como están).
     SONG_SPECIFIC = ("start_bar", "end_bar", "acapella_bars", "body_end", "lufs", "semitones",
-                     *TRIM_KEYS)
+                     "repeat_bars", "repeat_at", *TRIM_KEYS)
 
     @Slot()
     def applyToAll(self):
@@ -2094,7 +2127,7 @@ class Controller(QObject):
         """Un ajuste como llega de la interfaz, al tipo de LiveParams."""
         if key == "start_bar":
             return int(value) - 1
-        if key == "body_end":
+        if key in ("body_end", "repeat_bars", "repeat_at"):
             return None if value is None or value == "" else int(value)
         if key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars", "build_bars",
                    "drums_out", "choruses", "voice_alone"):
@@ -2103,7 +2136,7 @@ class Controller(QObject):
             return float(value)
         if key in ("intro_filter", "bass_second_half", "outro_melody", "clean_vocals",
                    "impact", "gap", "balance", "intro_bass", "body_cut", "beat_stop",
-                   "pool_levels"):
+                   "pool_levels", "hype_extend"):
             return bool(value)
         return value
 
