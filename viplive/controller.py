@@ -609,7 +609,7 @@ class Controller(QObject):
         for i, mode in enumerate(tm.modes):
             a, b = f"{tm.play[i]:.0f}", f"{tm.play[i + 1]:.0f}"
             if mode == "same":
-                parts.append(f"{b} BPM" if not parts else "")
+                continue
             elif mode == "overlay":
                 parts.append(f"{a} → {b} BPM · voz de B encima 4 compases")
             elif mode == "ramp":
@@ -631,7 +631,7 @@ class Controller(QObject):
                      "bpmC": f"{bpms[2]:.0f}" if len(xs) > 2 else "",
                      "keyA": an[0].camelot or "", "keyB": an[1].camelot or "",
                      "keyC": (an[2].camelot or "") if len(xs) > 2 else "",
-                     "tempo": "  ·  ".join(x for x in parts if x) or f"{bpms[-1]:.0f} BPM",
+                     "tempo": "  ·  ".join(parts) or f"{tm.play[-1]:.0f} BPM",
                      "tempoFar": False, "keyText": "", "structure": "seq",
                      "structureAuto": False, "seqMode": tm.modes[0],
                      "seqModes": list(tm.modes),

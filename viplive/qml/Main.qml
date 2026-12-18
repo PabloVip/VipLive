@@ -781,7 +781,7 @@ ApplicationWindow {
             Text {
                 visible: styles.trans
                 height: 30; verticalAlignment: Text.AlignVCenter
-                text: "A tal cual desde su estribillo, el cambio y B a su tempo. Arrastra los bordes en la vista de pistas para alargar A o B"
+                text: "A desde su estribillo, el cambio y B a su tempo · alarga A o B arrastrando sus bordes en Pistas"
                 color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
             }
             Labeled {
