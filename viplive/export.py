@@ -15,19 +15,35 @@ from .audio import (SR, ExportError, encode, ensure_dir, fit_name, lufs, measure
 
 SUFFIX = " (Live Mashup)"
 # «Short Edit» es como llaman las DJ pools a la versión corta (otras: «Cut Mix», «Quick Hit»)
-SUFFIXES = {"live": SUFFIX, "extended": " (Extended)", "short": " (Short Edit)"}
+# y «Hype Intro» la de intro de ritmo (201 de 216 en el USB del DJ lo llevan en el nombre)
+SUFFIXES = {"live": SUFFIX, "extended": " (Extended)", "short": " (Short Edit)",
+            "hype": " (Hype Intro)"}
+
+
+def version_type(p) -> str:
+    """El tipo de versión para el nombre y la lista: el kind, o «hype» (Hype Intro)."""
+    kind = getattr(p, "kind", "live")
+    return "hype" if kind == "live" and getattr(p, "hype_intro", False) else kind
 
 
 def suffix_for(p: LiveParams | None) -> str:
-    return SUFFIXES.get(getattr(p, "kind", "live"), SUFFIX)
+    return SUFFIXES.get(version_type(p), SUFFIX)
 
 
-# lista del XML de rekordbox para cada tipo (ver rekordbox.LISTS)
-LISTS = {"live": "LIVE", "extended": "EXTENDED", "short": "CORTA"}
+def preset_suffix(name: str | None) -> str:
+    """El sufijo de un estilo (arrange.PRESETS) sin montar nada."""
+    from .arrange import PRESETS
+    return suffix_for(LiveParams(**{k: v for k, v in PRESETS.get(name or "", {}).items()
+                                    if k in ("kind", "hype_intro")}))
+
+
+# lista del XML de rekordbox para cada tipo (ver rekordbox.LISTS); «HYPE INTRO», como su
+# lista GENEROS/HypeIntro
+LISTS = {"live": "LIVE", "extended": "EXTENDED", "short": "CORTA", "hype": "HYPE INTRO"}
 
 
 def list_for(p: LiveParams | None) -> str:
-    return LISTS.get(getattr(p, "kind", "live"), "LIVE")
+    return LISTS.get(version_type(p), "LIVE")
 
 
 XML_NAME = "VipLive_rekordbox.xml"

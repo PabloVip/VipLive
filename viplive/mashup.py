@@ -64,7 +64,8 @@ from . import arrange as R
 from . import mixpreview as MP
 from . import stretch as ST
 from .analysis import level_db
-from .audio import SR, lufs, normalize_lufs, true_peak_limit
+from .audio import SR, lufs
+from .audio import master as AU_master
 
 MASH, MASH_B = "mashup", "mashup_b"           # voz de A sobre la base / canción B
 MASH_A, MASH_X = "mashup_a", "mashup_x"       # A tal cual / cambio de tempo (rampa, parón)
@@ -837,9 +838,7 @@ def render(ta: R.Track, tb: R.Track, p: MashParams, master: bool = True,
     out[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
     out = np.nan_to_num(out).astype(np.float32)
     if master:
-        if p.lufs is not None:
-            out = normalize_lufs(out, p.lufs)
-        out = true_peak_limit(out, -1.0)
+        out = AU_master(out, p.lufs)
 
     name_a, name_b = names or ((ta.title or "A"), (tb.title or "B"))
     cues = [(k, n, t * scale) for k, n, t in make_cues(ta, tb, pl, obars / scale, name_b)]

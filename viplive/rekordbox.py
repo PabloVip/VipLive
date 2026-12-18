@@ -306,9 +306,11 @@ def assign_pads(cues: list[tuple[str, str, float]], start: float, bpm: float
 # carpeta «VipLive», y una por día de exportación como su carpeta Fechas/DD-MM-AAAA.
 FOLDER = "VipLive"
 DATES_FOLDER = "Fechas"
-LISTS = ("LIVE", "EXTENDED", "CORTA", "MASHUP", "ACAPELLA", "INSTRUMENTAL", "STEMS")
+LISTS = ("LIVE", "HYPE INTRO", "EXTENDED", "CORTA", "MASHUP", "ACAPELLA", "INSTRUMENTAL",
+         "STEMS")
 # para pistas de XML antiguos (una sola lista plana): la lista sale del nombre
-_LIST_BY_SUFFIX = (("(Live Mashup)", "LIVE"), ("(Extended)", "EXTENDED"),
+_LIST_BY_SUFFIX = (("(Live Mashup)", "LIVE"), ("(Hype Intro)", "HYPE INTRO"),
+                   ("(Extended)", "EXTENDED"),
                    ("(Short Edit)", "CORTA"), ("(Mashup)", "MASHUP"),
                    ("(Acapella)", "ACAPELLA"), ("(Instrumental)", "INSTRUMENTAL"),
                    ("(Vocals)", "STEMS"), ("(Drums)", "STEMS"), ("(Bass)", "STEMS"),

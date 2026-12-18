@@ -45,7 +45,9 @@ MODEL = "htdemucs_ft"
 
 PRESET_UI = [
     ("Hype (con efectos)", "Hype", "Ritmo que se apaga y redoble", "bolt"),
-    ("Live Mashup (como tus ejemplos)", "Clásico", "Como tus live mashups", "wave"),
+    ("Live Mashup (como tus ejemplos)", "Clásico", "Intro, tema recortado y final a capela",
+     "wave"),
+    ("Hype Intro", "Hype Intro", "Ritmo del estribillo y la canción entera", "bolt"),
     ("Extended", "Extended", "Intro y final con ritmo para mezclar", "music"),
     ("Short Edit", "Corta", "Lo esencial del tema para pinchar más canciones", "music"),
     ("Live Mashup desde el estribillo", "Estribillo", "Entra y acaba en el estribillo",
@@ -65,7 +67,35 @@ CUE_COLORS = {"beat_intro": "#28e214", "beat_outro": "#ff8c00", "intro": "#28e21
 KINDS = ["live", "extended", "short"]      # orden del selector (y de la tecla X)
 KIND_PRESET = {"extended": "Extended", "short": "Short Edit"}
 FORMATS = [(".mp3", "MP3"), (".wav", "WAV"), (".aiff", "AIFF"), (".flac", "FLAC")]
-LUFS = [(None, "Original"), (-9.0, "−9 LUFS"), (-11.0, "−11"), (-14.0, "−14")]
+# Volumen al exportar. Los packs de las pools suenan a −8,3 LUFS (lives) y −8,0 (Hype
+# Intro): −8 es lo de serie en una instalación nueva (el limitador sigue a −1 dBTP). Se
+# guarda el valor («lufs_value»), no la posición: la lista de antes no tenía −8.
+LUFS = [(None, "Original"), (-8.0, "−8 LUFS"), (-9.0, "−9"), (-11.0, "−11"), (-14.0, "−14")]
+DEFAULT_LUFS = -8.0
+_OLD_LUFS = (None, -9.0, -11.0, -14.0)     # «lufs_i» de versiones anteriores
+
+
+def lufs_index(st) -> int:
+    """La posición en LUFS del volumen guardado: el valor (versión nueva), la posición
+    en la lista antigua (se respeta lo que eligió el usuario) o, en una instalación
+    nueva, DEFAULT_LUFS."""
+    vals = [v for v, _ in LUFS]
+    if st.contains("lufs_value"):
+        raw = str(st.value("lufs_value"))
+        try:
+            v = None if raw in ("", "orig", "None") else float(raw)
+        except ValueError:
+            v = DEFAULT_LUFS
+        if v in vals:
+            return vals.index(v)
+    elif st.contains("lufs_i"):
+        try:
+            old = int(st.value("lufs_i"))
+        except (TypeError, ValueError):
+            old = 0
+        if 0 <= old < len(_OLD_LUFS):
+            return vals.index(_OLD_LUFS[old])
+    return vals.index(DEFAULT_LUFS)
 TRIM_KEYS = ("trim_start", "trim_end")     # Inicio y Fin (arrange.LiveParams)
 SESSION = Path(os.environ.get("VIPLIVE_SESSION") or
                Path.home() / "Library" / "Application Support" / "VipLive" / "sesion.json")
@@ -312,7 +342,7 @@ class Controller(QObject):
         if self.out_dir.startswith(("/private/tmp", "/tmp", "/var/folders")) or not self.out_dir:
             self.out_dir = str(Path.home() / "Music" / "VipLive")   # nunca una carpeta temporal
         self.fmt_i = int(st.value("fmt", 0))
-        self.lufs_i = int(st.value("lufs_i", 0))
+        self.lufs_i = lufs_index(st)
         self.bpm_name = st.value("bpm_name", "true") == "true"
         self.key_name = st.value("key_name", "false") == "true"
         self.xml = st.value("xml", "true") == "true"
@@ -467,7 +497,8 @@ class Controller(QObject):
         st.setValue("live_preset", self.last_live)
         st.setValue("out_dir", self.out_dir)
         st.setValue("fmt", self.fmt_i)
-        st.setValue("lufs_i", self.lufs_i)
+        v = LUFS[self.lufs_i][0]
+        st.setValue("lufs_value", "orig" if v is None else f"{v:g}")
         st.setValue("bpm_name", "true" if self.bpm_name else "false")
         st.setValue("key_name", "true" if self.key_name else "false")
         st.setValue("xml", "true" if self.xml else "false")
@@ -1041,7 +1072,12 @@ class Controller(QObject):
             elif a.bpm_fix == 0.5:
                 info += f" Tempo a la mitad: {src} dice {fb} BPM."
             elif A.octave_factor(a.auto_grid.bpm, a.file_bpm) is None:
-                info += f" Ojo: {src} dice {fb} BPM y aquí se miden {a.auto_grid.bpm:.0f}."
+                if A.octave_factor(a.auto_grid.bpm, a.file_bpm, fold=False):
+                    info += (f" {src[0].upper()}{src[1:]} dice {fb} BPM (contado a "
+                             f"{'doble' if a.file_bpm > a.auto_grid.bpm else 'medio'} "
+                             f"tempo): se deja en {a.auto_grid.bpm:.0f}.")
+                else:
+                    info += f" Ojo: {src} dice {fb} BPM y aquí se miden {a.auto_grid.bpm:.0f}."
         return {"bpm": round(a.grid.bpm, 2), "source": a.grid.source, "options": opts,
                 "info": info}
 
@@ -1356,7 +1392,7 @@ class Controller(QObject):
 
     @Slot(int)
     def presetAt(self, i: int):
-        """Teclas 1–5: estilos de live mashup en el orden de las tarjetas."""
+        """Teclas 1–6: estilos de live mashup en el orden de las tarjetas."""
         live = [n for n, *_ in PRESET_UI if R.PRESETS[n].get("kind", "live") == "live"]
         if self._cur_item() and self._cur_item().mash:
             return
@@ -2404,15 +2440,14 @@ class Controller(QObject):
         o = self._opts()
         stub = lambda it: R.Track(it.path, np.zeros((2, 1), np.float32), {}, it.analysis,
                                   it.title, it.artist)
-        kind = lambda it, p: p.kind if p else \
-            R.PRESETS.get(it.preset or self.default_preset, {}).get("kind", "live")
 
         def name(it, p):
             if it.mash:
                 ia, ib = it.mash["a"], it.mash["b"]
                 bpm = MX.mash_bpm(ia.analysis, ib.analysis, it.mash["params"])
                 return X.mashup_out_name(stub(ia), stub(ib), o, bpm, ib.analysis.camelot)
-            return X.out_name(stub(it), o, X.SUFFIXES.get(kind(it, p), X.SUFFIX), p or tk_params(it))
+            sfx = X.suffix_for(p) if p else X.preset_suffix(it.preset or self.default_preset)
+            return X.out_name(stub(it), o, sfx, p or tk_params(it))
         def exists(it, p, *mode):
             if mode == ("stems",):
                 return any(q.exists() for q in X.stems_names(stub(it), o, p))
