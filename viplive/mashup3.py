@@ -166,6 +166,10 @@ class Change:
     bars: int = 0          # compases de rampa, parón o voz de la siguiente encima
     drop: int = 0          # compases sin graves antes de entrar
     vbars: int = 0         # compases de la canción de la voz (puente o voz encima)
+    want: int = 0          # compases de puente pedidos (puede quedar en 0: sin voz, sin base)
+    req: int = 0           # …y los que caben en la base de la siguiente
+    bridge_lo: int = 0     # el puente se puede arrastrar entre bridge_lo y bridge_max sin
+    bridge_max: int = 0    # que desaparezca (la voz de la que sale y la base de la siguiente)
     t0: float = 0.0        # dónde empieza el paso (s de la versión)
     t1: float = 0.0        # dónde entra la siguiente
 
@@ -180,9 +184,12 @@ class ChainPlan:
     obars: np.ndarray
     s_a: int = 0           # compás de A donde empieza su voz (o la transición)
     a_bars: int = 0        # compases de A tal cual desde s_a
-    a_max: int = 0
-    b_bars: int = 0        # compases de B tal cual (la del medio o la B de la transición)
-    b_max: int = 0
+    a_max: int = 0         # hasta dónde se puede arrastrar el final de A (y de B) sin que
+    b_bars: int = 0        # cambie nada más (el paso a la siguiente sigue igual)
+    b_max: int = 0         # compases de B tal cual (la del medio o la B de la transición)
+    a_min: int = 4
+    b_min: int = 4
+    t_take: float = 0.0    # dónde entra la última tal cual (s de la versión)
     trimmed: bool = False
     end_t: float = 0.0
     warnings: list[str] = field(default_factory=list)
@@ -225,6 +232,17 @@ def tr_start(t: R.Track) -> int:
         if first <= h < nb - 8 and all(ok[k] for k in range(h, min(h + 2, nb))):
             return int(h)
     return int(first)
+
+
+BRIDGE_MAX = 16            # el puente se arrastra hasta 16 compases (como en partdrag)
+
+
+def _bridge_ok(a, k1: int, nv: int, nb: int) -> bool:
+    """Si cabe un puente de nv compases de la canción con la voz desde k1: la voz de la
+    que sale suena ahí (y la canción no se acaba antes)."""
+    if nv <= 0:
+        return True
+    return bool(a.has_vocals) and k1 + nv <= nb and _vocal_mean(a, k1, k1 + nv) >= 0.25
 
 
 def _no_bass(st):
@@ -287,15 +305,29 @@ def plan(tracks: list[R.Track], p: MX.MashParams) -> ChainPlan:
         bridge = 0
         if mode == "same":
             want = int(p.bridge_bars) if i == 0 or p.bridge2_bars < 0 else int(p.bridge2_bars)
-            bridge = max(want, 0)
-        take = entry_bar(tn, bridge)
+            bridge = ch.want = max(want, 0)
+        # la siguiente entra con el puente de serie, no con el elegido: al arrastrar el
+        # borde del puente entra en el mismo sitio y lo de después solo se desplaza
+        take = entry_bar(tn, BRIDGE3_BARS if mode == "same" else 0)
         first_n = _first_beat(tn)
-        if bridge:
-            bridge = min(bridge, max(take - first_n, 0))
-            nv = in_song(i, bridge)
-            if not an[i].has_vocals or cur.k1 + nv > nbs[i] or \
-                    _vocal_mean(an[i], cur.k1, cur.k1 + nv) < 0.25:
-                bridge = 0
+        if mode == "same":
+            room = max(take - first_n, 0)          # base de la siguiente antes de entrar
+            ok = [_bridge_ok(an[i], cur.k1, in_song(i, b), nbs[i])
+                  for b in range(max(BRIDGE_MAX, bridge) + 1)]
+            if bridge:
+                bridge = ch.req = min(bridge, room)
+                if not ok[bridge]:
+                    bridge = 0
+            # hasta dónde se arrastra sin que desaparezca (todos los de en medio valen)
+            ref = bridge or 0
+            hi_ = ref
+            while hi_ < min(max(BRIDGE_MAX, ref), room) and ok[hi_ + 1]:
+                hi_ += 1
+            lo_b = ref
+            while lo_b > 1 and ok[lo_b - 1]:
+                lo_b -= 1
+            ch.bridge_lo = 0 if lo_b <= 1 else lo_b
+            ch.bridge_max = hi_
             ch.vbars = in_song(i, bridge)
         ch.bridge = bridge
         # lo que suena de la que sale después de k1
@@ -440,7 +472,13 @@ def plan(tracks: list[R.Track], p: MX.MashParams) -> ChainPlan:
         e = min(lg.take + nbb, nbs[-1])
         trimmed = e < nbs[-1]
     else:
-        e = MX._tail_end(t_last, lg.take, t_take, 1.0, p)
+        # dónde acaba C (max_len) con A, B y los puentes de serie (mashup.DRAGGED)
+        t_b = t_take
+        q = MX._budget_params(p, "chain", {"a_bars": 0, "b_bars": 0,
+                                           "bridge_bars": BRIDGE3_BARS, "bridge2_bars": -1})
+        if q is not None:
+            t_b = plan(tracks, q).t_take
+        e = MX._tail_end(t_last, lg.take, t_b, 1.0, p)
         trimmed = e is not None
         e = e if e is not None else nbs[-1]
     tail = [R.Section(last_kind, lg.take, e, ("mix",))]
@@ -468,9 +506,38 @@ def plan(tracks: list[R.Track], p: MX.MashParams) -> ChainPlan:
         if ch.mode == "same" and tm.M[i] != tm.M[i + 1]:
             warn.append("Una va a doble tempo que la otra: se cuadran contando el doble")
             break
+    # hasta dónde se arrastra el final de A (y el de B) sin que cambie el paso a la
+    # siguiente: compases para la rampa, el parón o la voz de B encima, y que el puente
+    # siga (o siga sin estar)
+    def can_end(i: int, k1: int) -> bool:
+        if k1 > nbs[i]:
+            return False
+        if i == n - 1:                        # la B de la transición: con su final
+            return not (trimmed and p.outro_bars) or k1 < nbs[i]
+        leg, ch = legs[i], changes[i]
+        if leg.x and k1 + leg.x > nbs[i]:
+            return False
+        if ch.mode == "same" and ch.req:
+            return _bridge_ok(an[i], k1, in_song(i, ch.req), nbs[i]) == bool(ch.bridge)
+        return True
+
+    def span(i: int, start: int, now: int, top: int) -> tuple[int, int]:
+        lo_, hi_ = now, now
+        while hi_ < top and can_end(i, start + hi_ + 1):
+            hi_ += 1
+        while lo_ > 4 and can_end(i, start + lo_ - 1):
+            lo_ -= 1
+        return lo_, hi_
+    n_now = legs[0].k1 - s_a
+    a_min, a_max = span(0, s_a, n_now, max(a_max, n_now))
+    b_min = 4
+    if b_bars:
+        k = 1 if not tr else n - 1
+        b_min, b_max = span(k, legs[k].take, b_bars, max(b_max, b_bars))
     pl = ChainPlan("transition" if tr else "chain", legs, changes, tm, secs, obars,
-                   s_a=s_a, a_bars=legs[0].k1 - s_a, a_max=a_max, b_bars=b_bars,
-                   b_max=b_max, trimmed=trimmed, end_t=end_t, warnings=warn)
+                   s_a=s_a, a_bars=n_now, a_max=a_max, b_bars=b_bars,
+                   b_max=b_max, a_min=a_min, b_min=b_min, t_take=t_take, trimmed=trimmed,
+                   end_t=end_t, warnings=warn)
     return pl
 
 

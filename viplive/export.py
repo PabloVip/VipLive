@@ -263,23 +263,41 @@ def _free_set(paths: list[Path]) -> list[Path]:
     return [unique_path(q) for q in paths]
 
 
-def stems_audio(t: Track, p: LiveParams | None, ceiling_db: float = -1.0
+def stems_audio(t: Track, p: LiveParams | None, ceiling_db: float | None = None
                 ) -> tuple[dict[str, "np.ndarray"], float]:
     """Las cuatro pistas de la canción entera con el tempo y el tono de p, y la ganancia
-    común aplicada. No se igualan una a una: llevan todas la misma ganancia (la que
-    lleva la mezcla al volumen de p.lufs) y el mismo limitador (el de la mezcla), así
-    siguen sumando la canción y el DJ puede ponerlas a la vez en varios platos. Si aun
-    así alguna pasa de ceiling_db de pico real, se bajan las cuatro por igual."""
+    común aplicada. No se igualan una a una: llevan todas la misma ganancia y el mismo
+    limitador (el de la mezcla), así siguen sumando la canción y el DJ puede ponerlas a
+    la vez en varios platos. Si aun así alguna pasa de ceiling_db de pico real, se bajan
+    las cuatro por igual.
+
+    El volumen sigue al de la versión elegida (arrange.keeps_level): en un live (o sin
+    versión) la ganancia lleva la mezcla a p.lufs y el techo es −1 dBTP; en un extended,
+    una corta o un open show, que se quedan al volumen del original, las pistas también
+    (sin ganancia) y el techo es el pico real del original (como su tema, que no se
+    toca), o entre −1 y 0 dBTP si cambian el tempo o el tono (el estirado mueve los
+    picos, como en arrange.master_audio). Así, juntas suenan como esa versión."""
     import numpy as np
+    from .arrange import keeps_level, source_peak_db
     xs = {k: t.stems[k] for k in STEMS}
     rate, semis = tempo_rate(t.analysis, p), key_shift(p)
     if rate != 1.0 or semis:
         from . import stretch as ST
         if ST.available():
             xs = {k: ST.stretch(x, rate, semis) for k, x in xs.items()}
+        else:
+            rate, semis = 1.0, 0
+    keep = p is not None and keeps_level(p)
+    if ceiling_db is None:
+        ceiling_db = -1.0
+        if keep:
+            peak = source_peak_db(t)
+            ceiling_db = float(np.clip(peak, -1.0, 0.0))
+            if rate == 1.0 and not semis:
+                ceiling_db = max(peak, ceiling_db)
     mix = xs["vocals"] + xs["drums"] + xs["bass"] + xs["other"]
     g = 1.0
-    target = getattr(p, "lufs", None)
+    target = None if keep else getattr(p, "lufs", None)
     if target is not None:
         cur = lufs(mix)
         if np.isfinite(cur):

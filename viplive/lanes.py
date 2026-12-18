@@ -213,6 +213,11 @@ def lanes_for(result, params=None, colors: dict | None = None) -> dict:
         if getattr(plan, "mode", "") == "same" and params is not None \
                 and getattr(params, "bridge_bars", None) == 0:
             always = always | {"voz"}
+        # tres canciones con un puente a 0 compases: igual (mashup3.Change)
+        if any(getattr(ch, "mode", "") == "same" and not getattr(ch, "want", 1)
+               and getattr(ch, "bridge_max", 0) > 0
+               for ch in getattr(plan, "changes", None) or []):
+            always = always | {"voz"}
     lanes = [ln for ln in lanes if ln["clips"] or ln["key"] in always]
     for ln in lanes:
         if ln["clips"]:

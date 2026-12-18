@@ -72,11 +72,22 @@ Qué cambia cada borde (d > 0: hacia la derecha):
                  B de la transición antes de su final instrumental)
     bridge2      borde derecho del puente de B a C (ripple): bridge2_bars + d
     final_end    (ripple)  outro_bars + d (hasta 0)
+    Un puente o el final arrastrados a 0 dejan su borde (en su fila: donde acaba la que
+    sale, o al final) para sacarlos otra vez. Los límites de A, B y los puentes son los
+    que no cambian el paso a la siguiente (la rampa o el parón necesitan sus compases; el
+    puente, voz de la que sale), así cada arrastre es un «ripple» exacto: la siguiente
+    entra donde estaba (se elige con el puente de serie) y dónde acaba C por max_len se
+    decide con las partes de serie (lo arrastrado no cuenta).
 
 Una parte que se ha arrastrado hasta 0 compases (la intro del live si hay voz detrás, la
 de la corta y la del mashup; la voz del live detrás de la intro) no tiene clip, pero
 sigue teniendo su borde (`zero`): al principio de la versión para la intro y donde entra
 el tema para la voz, para sacarla otra vez arrastrando (intro_bars = d, acapella_bars = d).
+
+En los mashups cada arrastre es un «ripple» exacto: dónde entra B (o la siguiente) se
+elige con la voz de A y el puente de serie, no con los arrastrados, y dónde acaba B si
+la versión pasa de max_len, con las partes de serie (mashup.DRAGGED); así, alargar A o el
+puente 4 compases alarga la versión 4 compases y nada más (puede pasar de max_len).
 
 No se arrastran (no hay un ajuste limpio): el salto de la versión corta, dónde entra B en
 el mashup, el principio de la primera parte y el final de una versión que acaba con la
@@ -551,38 +562,59 @@ def _seq_edges(clips, p, plan, va, add, handle):
 def _chain_edges(clips, p, plan, add, handle):
     """Tres canciones en fila y la transición (mashup3): el final de A tal cual, el de
     cada puente, el de B tal cual y el del final instrumental (todos «ripple»: lo de
-    después se desplaza)."""
+    después se desplaza). Los límites salen del plan (a_min/a_max, b_min/b_max y los de
+    cada puente): hasta donde el paso a la siguiente no cambia. Un puente o el final a 0
+    compases dejan su borde (en su fila) para sacarlos otra vez."""
     M = list(plan.tempos.M)
+    changes = list(getattr(plan, "changes", []) or [])
     a_part = _find(clips, MASH_A)
     if a_part and len(clips) > len(a_part):
         c = a_part[-1]
-        n_a, a_max, m = int(plan.a_bars), max(int(plan.a_max), int(plan.a_bars)), M[0]
-        lo, hi = int(round((4 - n_a) * m)), int(round((a_max - n_a) * m))
+        n_a, m = int(plan.a_bars), M[0]
+        a_lo = min(int(getattr(plan, "a_min", 4)), n_a)
+        a_hi = max(int(plan.a_max), n_a)
+        lo, hi = int(round((a_lo - n_a) * m)), int(round((a_hi - n_a) * m))
 
-        def a_fn(d, n_a=n_a, m=m, a_max=a_max):
-            return {"a_bars": int(np.clip(n_a + round(d / m), 4, a_max))}
+        def a_fn(d, n_a=n_a, m=m, a_lo=a_lo, a_hi=a_hi):
+            return {"a_bars": int(np.clip(n_a + round(d / m), a_lo, a_hi))}
         add("a_bars", c.t1, "ripple", c, 1, lo, hi, a_fn, [handle(c, "end")],
             unit=max(1, int(round(m))))
-    for kind, key, eid in ((MASH, "bridge_bars", "bridge"), (MASH2, "bridge2_bars", "bridge2")):
+    mid = _find(clips, MASH_M) if plan.structure == "chain" else _find(clips, MASH_B)
+    for i, (kind, key, eid) in enumerate(((MASH, "bridge_bars", "bridge"),
+                                          (MASH2, "bridge2_bars", "bridge2"))):
+        ch = changes[i] if i < len(changes) else None
         br = _find(clips, kind)
+        # el primer puente no arrastra al segundo (que con −1 va «como el primero»)
+        keep = {"bridge2_bars": int(p.bridge_bars)} \
+            if key == "bridge_bars" and getattr(p, "bridge2_bars", 0) < 0 else {}
         if br:
             c = br[-1]
             n = sum(x.bars for x in br)
-            # el primer puente no arrastra al segundo (que con −1 va «como el primero»)
-            keep = {"bridge2_bars": int(p.bridge_bars)} \
-                if key == "bridge_bars" and getattr(p, "bridge2_bars", 0) < 0 else {}
-            add(eid, c.t1, "ripple", c, 1, -n, max(BRIDGE_MAX, n) - n,
+            b_lo = int(getattr(ch, "bridge_lo", 0)) if ch is not None else 0
+            b_hi = max(int(getattr(ch, "bridge_max", BRIDGE_MAX)), n) if ch is not None \
+                else max(BRIDGE_MAX, n)
+            add(eid, c.t1, "ripple", c, 1, min(b_lo, n) - n, b_hi - n,
                 lambda d, n=n, key=key, keep=keep: {key: n + d, **keep}, [handle(c, "end")])
-    mid = _find(clips, MASH_M) if plan.structure == "chain" else _find(clips, MASH_B)
+        elif ch is not None and ch.mode == "same" and not ch.want and ch.bridge_max > 0:
+            # sin puente (arrastrado a 0: corte seco): su borde se queda donde acaba la
+            # que sale, en la fila de los puentes, para sacarlo otra vez
+            prev = a_part if i == 0 else _find(clips, MASH_M)
+            if prev:
+                z = _none(kind, prev[-1], end=True)
+                add(eid, z.t0, "ripple", z, 1, 0, int(ch.bridge_max),
+                    lambda d, key=key, keep=keep: {key: d, **keep}, [handle(z, "end")],
+                    wave=False)
     if mid and plan.b_bars and (plan.structure == "chain" or len(clips) > len(mid)
                                 or _find(clips, R.BEAT_OUTRO)):
         c = mid[-1]
         k = 1 if plan.structure == "chain" else len(M) - 1
-        n_b, b_max, m = int(plan.b_bars), max(int(plan.b_max), int(plan.b_bars)), M[k]
-        lo, hi = int(round((4 - n_b) * m)), int(round((b_max - n_b) * m))
+        n_b, m = int(plan.b_bars), M[k]
+        b_lo = min(int(getattr(plan, "b_min", 4)), n_b)
+        b_hi = max(int(plan.b_max), n_b)
+        lo, hi = int(round((b_lo - n_b) * m)), int(round((b_hi - n_b) * m))
 
-        def b_fn(d, n_b=n_b, m=m, b_max=b_max):
-            return {"b_bars": int(np.clip(n_b + round(d / m), 4, b_max))}
+        def b_fn(d, n_b=n_b, m=m, b_lo=b_lo, b_hi=b_hi):
+            return {"b_bars": int(np.clip(n_b + round(d / m), b_lo, b_hi))}
         add("b_bars", c.t1, "ripple", c, 1, lo, hi, b_fn, [handle(c, "end")],
             unit=max(1, int(round(m))))
     outro = _find(clips, R.BEAT_OUTRO)
@@ -590,6 +622,11 @@ def _chain_edges(clips, p, plan, add, handle):
         O = sum(c.bars for c in outro)
         add("final_end", outro[-1].t1, "ripple", outro[-1], 1, -O, _cap(O) - O,
             lambda d: {"outro_bars": O + d}, [handle(outro[-1], "end")])
+    elif getattr(plan, "trimmed", False) and not getattr(p, "outro_bars", 0):
+        # sin final (arrastrado a 0): su borde se queda al final, para sacarlo otra vez
+        z = _none(R.BEAT_OUTRO, clips[-1], end=True)
+        add("final_end", z.t1, "ripple", z, 1, 0, _cap(0),
+            lambda d: {"outro_bars": d}, [handle(z, "end")])
 
 
 def find(edge_list: list[Edge], id_: str) -> Edge | None:
