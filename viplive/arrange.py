@@ -2197,6 +2197,12 @@ def master_audio(t: Track | None, p, out: np.ndarray, secs: list[Section]) -> np
     lim = true_peak_limit(out, ceil)
     if lim is out:
         return out
+    if tempo_rate(t.analysis, p) != 1.0 or key_shift(p):
+        # con otro tempo o tono el tema ya no es el original: el estiramiento mueve los
+        # picos (+2–7 dB) y sin limitar se recortaba al exportar (distorsión). Se limita
+        # entero y se sube lo que baja el limitador, para que siga igual de fuerte.
+        cur = lufs(out)
+        return _master(out, cur, ceil, makeup=True) if np.isfinite(cur) else lim
     n = out.shape[1]
     keep = np.zeros(n, np.float32)              # 1 = como el original (sin limitar)
     for s in secs:
@@ -2210,7 +2216,11 @@ def master_audio(t: Track | None, p, out: np.ndarray, secs: list[Section]) -> np
         return lim
     from scipy.ndimage import uniform_filter1d
     keep = np.clip(uniform_filter1d(keep, LEVEL_XF), 0, 1).astype(np.float32)
-    return (lim * (1 - keep) + out * keep).astype(np.float32)
+    res = (lim * (1 - keep) + out * keep).astype(np.float32)
+    # lo que se añade encima del tema (la continuación de la parte anterior en el hueco
+    # con que empieza, p. ej. el drop del open show en un compás que empieza antes del
+    # archivo) no puede pasar del pico del original: el original queda intacto
+    return true_peak_limit(res, max(source_peak_db(t), ceil))
 
 
 def make_cues(t: Track, secs: list[Section]) -> list[tuple[str, str, float]]:

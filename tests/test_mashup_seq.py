@@ -537,3 +537,91 @@ def test_mashup_options_in_the_window(voice, ramp, tmp_path, monkeypatch):
     assert not warns, warns
     win.close()
     assert app is not None
+
+
+def test_seq_b_entering_at_bar_zero(voice, monkeypatch):
+    """«Primero A, luego B» sin puente con B entrando en su compás 0 (estribillo al
+    principio; ese compás empieza antes del archivo): antes, el volumen de B se medía en
+    un trozo vacío (índice negativo) y el montaje fallaba."""
+    tb = base(94)
+    a = tb.analysis
+    assert a.bar_times[0] < 0
+    a.hooks = [a.bar_times[0] + 0.01] + list(a.hooks)
+    span = MX.beat_span(tb)
+    monkeypatch.setattr(MX, "beat_span", lambda t: (0, span[1]))   # (con ritmo desde el 0)
+    p = MX.MashParams(structure="seq", bridge_bars=0, clean_vocals=False)
+    assert MX.plan(voice, tb, p).take == 0
+    r = MX.render(voice, tb, p, master=False)
+    assert np.isfinite(r.audio).all() and np.abs(r.audio).max() > 0.01
+
+
+def test_seq_bridge_dragged_to_zero_comes_back(voice):
+    """El puente arrastrado a 0 compases (corte seco) deja su borde donde acaba A, en la
+    fila del puente (que sigue saliendo en la vista de pistas): se saca otra vez."""
+    tb = base(94)
+    p0 = MX.MashParams(structure="seq", clean_vocals=False)
+    e0 = PD.find(PD.edges(seq_version(voice, tb, p0), p0, tb.analysis, voice.analysis),
+                 "bridge")
+    p = replace(p0, **e0.apply(e0.lo))
+    assert p.bridge_bars == 0
+    r = seq_version(voice, tb, p)
+    e = PD.find(PD.edges(r, p, tb.analysis, voice.analysis), "bridge")
+    assert e is not None and e.zero and e.lo == 0 and e.hi == PD.BRIDGE_MAX
+    a_end = [c for c in PD.clips_of(r) if c.kind == MX.MASH_A][-1].t1
+    assert e.t == pytest.approx(a_end) and e.handles[0]["lane"] == "voz"
+    keys = [ln["key"] for ln in LN.lanes_for(r, p)["lanes"]]
+    assert "voz" in keys
+    back = replace(p, **e.apply(8))
+    assert back.bridge_bars == 8
+    assert [(s.kind, s.b0, s.b1) for s in seq_version(voice, tb, back).sections] == \
+        [(s.kind, s.b0, s.b1) for s in seq_version(voice, tb, p0).sections]
+
+
+def test_seq_a_bars_edge_limit_with_ramp(voice):
+    """Con rampa, A necesita sus compases de después para la rampa: el borde de A no deja
+    arrastrar más allá de donde se puede montar (antes se quedaba unos compases antes de
+    donde se soltaba)."""
+    tb = base(120)
+    p = MX.MashParams(structure="seq", clean_vocals=False)
+    r = seq_version(voice, tb, p)
+    assert r.plan.mode == "ramp"
+    e = PD.find(PD.edges(r, p, tb.analysis, voice.analysis), "a_bars")
+    for d in (e.hi, e.hi - 1):
+        q = replace(p, **e.apply(d))
+        e2 = PD.find(PD.edges(seq_version(voice, tb, q), q, tb.analysis, voice.analysis),
+                     "a_bars")
+        assert e2.bar == e.bar + d
+
+
+def test_seq_master_like_over(voice, monkeypatch):
+    """«Primero A, luego B» acaba con el mismo volumen final que «over» (audio.master: a
+    −8 LUFS se sube lo que le quita el limitador); antes se quedaba en normalizar y
+    limitar, más bajo que las demás versiones."""
+    calls = []
+    real = MX.AU_master
+    monkeypatch.setattr(MX, "AU_master", lambda x, t: (calls.append(t), real(x, t))[1])
+    tb = base(94)
+    MX.render(voice, tb, MX.MashParams(structure="seq", clean_vocals=False, lufs=-8.0))
+    assert calls == [-8.0]
+
+
+def test_trimmed_b_final_edge_lands(voice):
+    """Con B acortada (pasaba de max_len), arrastrar el final instrumental no cambia
+    dónde acaba B: el borde queda donde se suelta (antes, con un final más corto cabía
+    otro estribillo de B y el borde saltaba hacia el otro lado)."""
+    tb = base(94, bars=160)
+    for structure in ("seq", "over"):
+        p = MX.MashParams(structure=structure, clean_vocals=False)
+        r = seq_version(voice, tb, p) if structure == "seq" else None
+        if r is None:
+            pl = MX.plan(voice, tb, p)
+            r = SimpleNamespace(sections=pl.sections, plan=pl, scale=1.0, labels={},
+                                bar_times=[float(x) for x in R.output_bars(
+                                    tb.analysis.bar_times, pl.sections, end=True)])
+        assert r.plan.trimmed
+        e = PD.find(PD.edges(r, p, tb.analysis, voice.analysis), "final_end")
+        b_end = next(s for s in r.sections if s.kind == MX.MASH_B).b1
+        for d in (-4, -7, 8):
+            q = replace(p, **e.apply(d))
+            pl2 = MX.plan(voice, tb, q)
+            assert next(s for s in pl2.sections if s.kind == MX.MASH_B).b1 == b_end, (structure, d)

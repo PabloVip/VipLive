@@ -60,6 +60,9 @@ class Item:
 
 def params_from(d: dict) -> R.LiveParams | None:
     known = {f.name for f in fields(R.LiveParams)}
+    d = dict(d)
+    if d.get("kind") == "short" and "short_style" not in d:
+        d["short_style"] = "jump"       # una corta de una sesión de antes: era la del salto
     try:
         return R.LiveParams(**{k: v for k, v in d.items() if k in known})
     except TypeError:

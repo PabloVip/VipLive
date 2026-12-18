@@ -30,7 +30,10 @@ def write(p: Path, n: int = 100):
     "Tema (Live Mashup).mp3", "Tema (Live Mashup) [128].mp3",
     "Tema (Extended) [128] [8A].wav", "Tema (Short Edit) [96.5].aiff",
     "Tema (Live Mashup) [128] (2).mp3", "Tema (Acapella) [100].flac",
-    "Tema (Instrumental).mp3",
+    "Tema (Instrumental).mp3", "Tema (Hype Intro + Acapella Out) [100].mp3",
+    # mashups y pistas separadas (antes se volvían a procesar como canciones nuevas)
+    "A x B (Mashup) [94].mp3", "A x B (Mashup 97-126) [126].mp3", "Tema (Vocals) [100].wav",
+    "Tema (Melody).mp3", "Tema (Open Show) [128].mp3",
 ])
 def test_export_names_are_skipped(name):
     assert W.is_export_name(name)
@@ -40,6 +43,7 @@ def test_export_names_are_skipped(name):
 @pytest.mark.parametrize("name", [
     "Tema (Extended Mix).mp3", "Tema (Live Mashup Remix).mp3", "Tema (Clean).m4a",
     "Tema [128] [8A].wav", "Extended (Live Mashup) Intro.mp3", "Tema (Intro Edit).flac",
+    "Mini Mini X Vibora (Mashup By Rh).wav",
 ])
 def test_pool_names_are_kept(name):
     assert not W.is_export_name(name)

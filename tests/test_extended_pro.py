@@ -283,6 +283,41 @@ def test_extended_keeps_original_level(structured):
     assert np.abs(live.audio).max() <= 10 ** (-1 / 20) + 1e-3
 
 
+def test_keep_level_with_tempo_or_key_is_limited(structured):
+    """Extended, corta y open show con otro tempo o tono: el tema ya no es el original
+    (el estiramiento sube los picos) y se limita entero al pico del original; antes
+    quedaba sin limitar, por encima de 0 dBFS, y se recortaba al exportar."""
+    pytest.importorskip("python_stretch")
+    t, bt = structured
+    hot = replace(t, mix=t.mix * np.float32(1.4), stems={k: v * np.float32(1.4) for k, v in
+                                                          t.stems.items()}, _loud={})
+    for name in ("Extended", "Short Edit", "Open Show"):
+        p = R.default_params(hot, name)
+        for tk in ({"semitones": 2}, {"target_bpm": round(hot.analysis.grid.bpm * 1.05)}):
+            r = R.render(hot, replace(p, **tk))
+            assert 20 * np.log10(AU.true_peak(r.audio)) <= 0.3, (name, tk)
+
+
+def test_keep_level_added_sound_over_the_body_is_limited(structured):
+    """Lo que se suma encima del tema (la continuación de la parte anterior en el hueco
+    con que empieza: el drop del open show en un compás que empieza antes del archivo
+    sonaba a +2,9 dBTP) no pasa del pico del original; el resto del tema, intacto."""
+    t, bt = structured
+    p = R.default_params(t, "Extended")
+    r = R.render(t, p, master=False)
+    full = max((s for s in r.sections if s.kind == R.FULL), key=lambda s: s.length)
+    out = r.audio.copy()
+    o = int(round((full.out_start + 4.0) * SR))
+    n = int(0.3 * SR)
+    out[:, o:o + n] += np.float32(1.5) * np.sin(np.linspace(0, 400 * np.pi, n, dtype=np.float32))
+    res = R.master_audio(t, p, out, r.sections)
+    src = R.source_peak_db(t)
+    assert 20 * np.log10(AU.true_peak(res)) <= max(src, -1.0) + 0.1
+    far = o + n + 2 * SR
+    m = int(4 * SR)
+    assert np.array_equal(res[:, far:far + m], out[:, far:far + m])
+
+
 def test_cached_analysis_adds_vocal_levels_from_the_voice(tmp_path, monkeypatch):
     """Al abrir la sesión, una canción ya preparada con un análisis de antes se completa
     leyendo solo la voz separada (no todo el audio), y se guarda."""

@@ -491,8 +491,13 @@ class Controller(QObject):
                 order = [x["path"] for x in data["items"]]
                 before = [x for x in order[:order.index(e["path"])] if self._row(x) >= 0]
                 at = self._row(before[-1]) + 1 if before else 0
-                params = MX.MashParams(**{k: v for k, v in (e["mash"].get("params") or {}).items()
+                saved = e["mash"].get("params") or {}
+                params = MX.MashParams(**{k: v for k, v in saved.items()
                                           if k in MX.MashParams.__dataclass_fields__})
+                if saved and "structure" not in saved:
+                    # de una sesión de antes de «Primero A, luego B»: como sonaba entonces
+                    # (voz de A sobre B, sin compases sin graves y B hasta el final)
+                    params = replace(params, structure="over", drop_bars=0, max_len=0)
                 params.lufs = LUFS[self.lufs_i][0]   # el volumen es el de los ajustes de ahora
                 ic = self.items[self._row(e["mash"]["c"])] if e["mash"].get("c") else None
                 it = self._insert_mash(self.items[self._row(e["mash"]["a"])],
@@ -2038,8 +2043,11 @@ class Controller(QObject):
                 continue
             semis = tk_of(it)[1]
             trims = trim_of(it)               # su Inicio y Fin se quedan
+            # (con otro estilo, lo de cada canción, como sus compases a capela, no vale:
+            # se rehace con el estilo nuevo al abrirla y encima van los ajustes)
+            same = (it.preset or self.default_preset) == (cur.preset or self.default_preset)
             it.preset, it.custom, it.saved = cur.preset, cur.custom, None
-            if cur.custom and it.params is not None:
+            if cur.custom and it.params is not None and same:
                 it.params = replace(it.params, **extra)
             else:
                 it.params = None

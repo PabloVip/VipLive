@@ -47,7 +47,8 @@ Qué cambia cada borde (d > 0: hacia la derecha):
     final_end    (ripple)  outro_bars + d                 (y los demás bordes fijan el
                                                            corte en body_end)
   Hype Intro
-    intro_end    (ripple)  intro_bars + d (la canción sigue entera desde su principio)
+    intro_end    (ripple)  intro_bars + d (la canción sigue entera desde su principio;
+                           a 0 compases, su borde se queda al principio)
   Corta
     intro_end    (ripple)  intro_bars + d                 final_end (ripple) outro_bars + d
     body_end     borde derecho del último estribillo (ripple): body_end + d
@@ -60,7 +61,8 @@ Qué cambia cada borde (d > 0: hacia la derecha):
   Mashup «Primero A, luego B»
     a_bars       borde derecho de A tal cual (ripple): a_bars (compases de A, como arriba);
                  el puente o la rampa y B se desplazan
-    bridge       borde derecho del puente (ripple): bridge_bars + d (0–16; a 0, corte seco)
+    bridge       borde derecho del puente (ripple): bridge_bars + d (0–16; a 0, corte seco,
+                 y su borde se queda donde acaba A para sacarlo otra vez)
     final_end    (ripple, B acortada)  outro_bars + d
 
   Tres canciones (A, B y C en fila) y Transición
@@ -354,10 +356,14 @@ def _cut_final_edges(clips, p, nb, full, outro, cut, add, handle):
         add("final_start", c.t0, "roll", c, -1, lo, O - 1,
             lambda d: {"body_end": cut + d, "outro_bars": O - d,
                        **({} if nxt else {"outro_source": "last", "end_bar": o1})}, hs)
+    # (con el primer estribillo, que puede ir antes de que entre el tema, se queda en
+    # el estribillo: pasar a «los últimos compases cantados» con end_bar ahí recortaría
+    # también la voz del principio, que no puede acabar después de end_bar)
+    keep = nxt or p.outro_source == "hook"
     add("final_end", outro[-1].t1, "ripple", outro[-1], 1, 1 - O,
         min(_cap(O) - O, nb - o1),
         lambda d: {"outro_bars": O + d, "body_end": cut,
-                   **({} if nxt else {"outro_source": "last", "end_bar": o1 + d})},
+                   **({} if keep else {"outro_source": "last", "end_bar": o1 + d})},
         [handle(outro[-1], "end")])
 
 
@@ -372,6 +378,10 @@ def _hype_edges(clips, p, a, add, handle):
         c = intro[-1]
         add("intro_end", c.t1, "ripple", c, 1, -m, _cap(m) - m,
             lambda d: {"intro_bars": m + d}, [handle(c, "end")])
+    elif not intro:                         # sin intro: se saca desde el principio
+        c = _none(R.BEAT_INTRO, clips[0])
+        add("intro_end", c.t0, "ripple", c, 1, 0, _cap(0),
+            lambda d: {"intro_bars": d}, [handle(c, "end")])
     if outro:
         c = outro[0]
         O = sum(x.bars for x in outro)
@@ -510,6 +520,10 @@ def _seq_edges(clips, p, plan, va, add, handle):
         n_a, a_max = int(plan.a_bars), _a_max(plan, va)
         if plan.bridge:                       # que le quede voz a A para el puente
             a_max = max(n_a, a_max - int(np.ceil(plan.bridge / m)))
+        x = plan.ramp or plan.brk
+        if x and va is not None:              # y compases de A para la rampa o el parón
+            nba = len(va.bar_times) - 1
+            a_max = max(min(n_a, a_max), min(a_max, nba - int(np.ceil(x / m)) - plan.s_a))
         lo, hi = int(round((4 - n_a) * m)), int(round((a_max - n_a) * m))
 
         def a_fn(d, n_a=n_a, m=m, a_max=a_max):
@@ -521,6 +535,13 @@ def _seq_edges(clips, p, plan, va, add, handle):
         n = sum(x.bars for x in bridge)
         add("bridge", c.t1, "ripple", c, 1, -n, max(BRIDGE_MAX, n) - n,
             lambda d: {"bridge_bars": n + d}, [handle(c, "end")])
+    elif a_part and plan.mode == "same" and not getattr(p, "bridge_bars", 0) \
+            and len(clips) > len(a_part):
+        # sin puente (arrastrado a 0: corte seco): su borde se queda donde acaba A, en su
+        # fila, para sacarlo otra vez
+        c = _none(MASH, a_part[-1], end=True)
+        add("bridge", c.t0, "ripple", c, 1, 0, BRIDGE_MAX,
+            lambda d: {"bridge_bars": d}, [handle(c, "end")], wave=False)
     if outro:
         O = sum(c.bars for c in outro)
         add("final_end", outro[-1].t1, "ripple", outro[-1], 1, 1 - O, _cap(O) - O,
