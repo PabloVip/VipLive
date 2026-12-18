@@ -575,3 +575,19 @@ def test_seq_bridge_dragged_to_zero_comes_back(voice):
     assert back.bridge_bars == 8
     assert [(s.kind, s.b0, s.b1) for s in seq_version(voice, tb, back).sections] == \
         [(s.kind, s.b0, s.b1) for s in seq_version(voice, tb, p0).sections]
+
+
+def test_seq_a_bars_edge_limit_with_ramp(voice):
+    """Con rampa, A necesita sus compases de después para la rampa: el borde de A no deja
+    arrastrar más allá de donde se puede montar (antes se quedaba unos compases antes de
+    donde se soltaba)."""
+    tb = base(120)
+    p = MX.MashParams(structure="seq", clean_vocals=False)
+    r = seq_version(voice, tb, p)
+    assert r.plan.mode == "ramp"
+    e = PD.find(PD.edges(r, p, tb.analysis, voice.analysis), "a_bars")
+    for d in (e.hi, e.hi - 1):
+        q = replace(p, **e.apply(d))
+        e2 = PD.find(PD.edges(seq_version(voice, tb, q), q, tb.analysis, voice.analysis),
+                     "a_bars")
+        assert e2.bar == e.bar + d

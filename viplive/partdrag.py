@@ -508,6 +508,10 @@ def _seq_edges(clips, p, plan, va, add, handle):
         n_a, a_max = int(plan.a_bars), _a_max(plan, va)
         if plan.bridge:                       # que le quede voz a A para el puente
             a_max = max(n_a, a_max - int(np.ceil(plan.bridge / m)))
+        x = plan.ramp or plan.brk
+        if x and va is not None:              # y compases de A para la rampa o el parón
+            nba = len(va.bar_times) - 1
+            a_max = max(min(n_a, a_max), min(a_max, nba - int(np.ceil(x / m)) - plan.s_a))
         lo, hi = int(round((4 - n_a) * m)), int(round((a_max - n_a) * m))
 
         def a_fn(d, n_a=n_a, m=m, a_max=a_max):
