@@ -503,3 +503,36 @@ def test_export_worker_stops_between_songs(tmp_path, monkeypatch):
     w.start()
     assert w.wait(10000)
     assert len(made) == 1 and len(done) == 1 and finished == [1] and w.skipped == 2
+
+
+def test_old_session_keeps_old_short_and_mashup(ctl, tmp_path, monkeypatch):
+    """Una sesión de antes de mejoras-7 se abre como sonaba: su corta personalizada era la
+    del salto (sin short_style, ahora sería la seguida) y su mashup era la voz de A sobre
+    B, sin compases sin graves y con B entera (sin structure, ahora podría pasar a
+    «Primero A, luego B»)."""
+    from viplive import controller as C
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    a, b = ready_songs(ctl, tmp_path, "a.mp3", "b.mp3")
+    import json
+    from dataclasses import asdict
+    from viplive import arrange as R
+    old_p = {k: v for k, v in asdict(R.LiveParams(**R.PRESETS["Short Edit"])).items()
+             if k not in ("short_style", "body_cut", "beat_stop", "pool_levels", "intro_bass",
+                     "hype_intro")}
+    old_m = {"intro_bars": 8, "vocal_start": "voice", "a_bars": 0, "ending": "b",
+             "tempo": "b", "outro_bars": 8, "shift": None, "vocal_db": 0.0,
+             "clean_vocals": True, "lufs": None, "trim_start": None, "trim_end": None}
+    C.SESSION.write_text(json.dumps({"version": 1, "selected": 0, "items": [
+        {"path": a, "preset": "Short Edit", "custom": True, "params": old_p},
+        {"path": b, "preset": "Hype (con efectos)", "custom": False},
+        {"path": f"{C.MASH_PREFIX}{a}|{b}", "mash": {"a": a, "b": b, "params": old_m}}]}))
+    c2 = C.Controller()
+    c2.restore_session()
+    song = next(it for it in c2.items if it.path == a)
+    assert W.params_from(song.saved).short_style == "jump"
+    m = next(it for it in c2.items if it.mash)
+    mp = m.mash["params"]
+    assert (mp.structure, mp.drop_bars, mp.max_len) == ("over", 0, 0)
+    c2.level_timer.stop()
+    # lo de ahora (con short_style y structure) se queda como está
+    assert W.params_from({**old_p, "short_style": "pool"}).short_style == "pool"
