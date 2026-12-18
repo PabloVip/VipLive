@@ -310,6 +310,7 @@ LISTS = ("LIVE", "HYPE INTRO", "EXTENDED", "CORTA", "OPEN SHOW", "MASHUP", "TRAN
          "ACAPELLA", "INSTRUMENTAL", "STEMS")
 # para pistas de XML antiguos (una sola lista plana): la lista sale del nombre
 _LIST_BY_SUFFIX = (("(Live Mashup)", "LIVE"), ("(Hype Intro)", "HYPE INTRO"),
+                   ("(Hype Intro + Acapella Out)", "HYPE INTRO"),
                    ("(Extended)", "EXTENDED"),
                    ("(Short Edit)", "CORTA"), ("(Open Show)", "OPEN SHOW"),
                    ("(Mashup)", "MASHUP"), ("(Transition)", "TRANSITION"),

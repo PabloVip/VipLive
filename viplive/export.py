@@ -13,11 +13,21 @@ from .audio import (SR, ExportError, encode, ensure_dir, fit_name, lufs, measure
                     normalize_lufs, os_error_message, true_peak, true_peak_gain,
                     true_peak_limit, unique_path)
 
+# Sufijos según el USB del DJ (5.629 nombres; ver el README):
+# - «Live Mashup» para todo live con intro y final a capela: es el término de 160 de sus
+#   307 lives (los Complet cortos también lo llevan) y lo que busca en su lista LIVE. El
+#   Hype con efectos también es un live mashup (no una «Hype Intro», que es la canción
+#   entera tras un ritmo): «(Live Mashup)». El Clásico corto y el largo, igual: solo
+#   cambia cuánto tema queda, no las partes.
+# - «Short Edit» es como llaman las DJ pools a la versión corta (18 en el USB; «Quick
+#   Hit» 7, «Cut Mix» 1; «Intro Edit», 25, es otra cosa: solo le ponen intro).
+# - «Hype Intro» la de intro de ritmo (201 de 216 en el USB del DJ lo llevan en el
+#   nombre); si acaba a capela, «Hype Intro + Acapella Out» (los 6 del USB que acaban
+#   así lo dicen en el nombre: «Hype Intro Acapella Out», «Acap Out (Hype Intro…)»).
+# - «Extended» (833 nombres) y «Open Show» (73; «OpenShow» 13).
 SUFFIX = " (Live Mashup)"
-# «Short Edit» es como llaman las DJ pools a la versión corta (otras: «Cut Mix», «Quick Hit»)
-# y «Hype Intro» la de intro de ritmo (201 de 216 en el USB del DJ lo llevan en el nombre)
 SUFFIXES = {"live": SUFFIX, "extended": " (Extended)", "short": " (Short Edit)",
-            "hype": " (Hype Intro)",
+            "hype": " (Hype Intro)", "hype_acap": " (Hype Intro + Acapella Out)",
             "openshow": " (Open Show)"}      # como lo escriben las pools: «… (Open Show)»
 
 
@@ -28,14 +38,18 @@ def version_type(p) -> str:
 
 
 def suffix_for(p: LiveParams | None) -> str:
-    return SUFFIXES.get(version_type(p), SUFFIX)
+    vt = version_type(p)
+    if vt == "hype" and getattr(p, "outro_bars", 0) > 0:
+        return SUFFIXES["hype_acap"]          # la Hype Intro que acaba a capela
+    return SUFFIXES.get(vt, SUFFIX)
 
 
 def preset_suffix(name: str | None) -> str:
     """El sufijo de un estilo (arrange.PRESETS) sin montar nada."""
     from .arrange import PRESETS
-    return suffix_for(LiveParams(**{k: v for k, v in PRESETS.get(name or "", {}).items()
-                                    if k in ("kind", "hype_intro")}))
+    pr = PRESETS.get(name or "", {})
+    return suffix_for(LiveParams(**{k: v for k, v in pr.items()
+                                    if k in ("kind", "hype_intro", "outro_bars")}))
 
 
 # lista del XML de rekordbox para cada tipo (ver rekordbox.LISTS); «HYPE INTRO», como su

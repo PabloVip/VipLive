@@ -21,7 +21,9 @@ una cuenta de Apple, la primera vez hay que abrirla con clic derecho → Abrir.
 1. **Suelta canciones** (o carpetas) en la ventana o sobre el icono del Dock. Se preparan
    en cola y aparecen en la lista de la izquierda.
 2. **Elige un estilo**: Hype (por defecto), Clásico (como los live de las pools), Hype
-   Intro, Estribillo, Solo final o Solo entrada.
+   Intro, Estribillo, Solo final o Solo entrada. El Clásico y la Hype Intro tienen
+   **variantes** junto al selector de tipo (o con la tecla **D**): Clásico **Corto ·
+   Normal · Largo** y Hype Intro **Normal · Intro de 4 · Final a capela**.
 3. **Escucha**: pulsa una parte o la onda para ir a ella.
 4. **Exporta**: elige carpeta y formato abajo y pulsa **Exportar** (o **Exportar todas**).
    La canción que se está guardando lleva una ruedita en la lista («Exportando…») y la
@@ -54,6 +56,20 @@ del USB del DJ y comparada con sus originales en 23):
   2,5 s). Sin el final instrumental del original. En Ajustes, el final a capela puede ser
   el primer estribillo o los últimos compases cantados.
 - El borde Tema | Final se arrastra: mueve el corte (y el final a capela empieza ahí).
+- **Corto · Normal · Largo** (junto al selector de tipo, tecla D o Ajustes → «Cortar el
+  tema»): cuánto tema queda, según los formatos que más hay en el USB del DJ (307 lives).
+  **Corto**, como los «Complet Live Mashup» (53 archivos, 126 s de mediana): el corte hacia
+  los 30 compases cantados (24–32; ~2 min). **Normal**, el de arriba (57 %). **Largo**, como
+  los «(Melodic) Intro + Acapella Out» (79 archivos, ~165 s): hacia los 48 (40–56). El
+  corto siempre corta antes que el normal y el largo después (una frase de 8 menos o más
+  si no hay otra), si la canción da para ello. Las tres se exportan « (Live Mashup)»:
+  tienen las mismas partes y el DJ las tiene todas en su lista LIVE («Live Mashup» es el
+  nombre de 160 de sus lives; los Complet cortos también se llaman así).
+- En Ajustes: «Cortar el tema» (No / Corto / Normal / Largo; si se ha arrastrado el corte
+  dice en qué compás está y elegir otra vez lo busca solo), «El final sale de» (la letra
+  que sigue al corte, el estribillo o los últimos compases cantados; sin corte, los
+  últimos compases o el último estribillo), «Bajo en la intro» (con la batería de la
+  intro) y «Parada del ritmo con eco» (también en los demás live con final a capela).
 
 **Hype Intro** (como las 201 «Hype Intro» del USB; 30 medidas): 8 compases de batería y
 bajo del primer estribillo (o de la frase con más ritmo), casi al nivel del tema (unos
@@ -63,7 +79,12 @@ sin redoble y sin eco. Si la canción empieza sin su batería (una intro cantada
 intro sigue debajo hasta que entra la suya: −8 dB en el primer compás, −14 en el segundo
 (deja sitio a la voz) y otra vez −8. Se exporta como « (Hype Intro)» (con la Camelot en el
 nombre como los live) y va a la lista `HYPE INTRO` del XML. La intro se alarga o se acorta
-arrastrando su borde.
+arrastrando su borde. Variantes (junto al selector de tipo o tecla D): **Intro de 4**
+(4 compases de ritmo; así 5 de las 27 medidas, 8 en 10) y **Final a capela** (los 8
+últimos compases cantados a capela, el ritmo para en el «1» con eco y la voz se apaga con
+eco; se exporta « (Hype Intro + Acapella Out)», como los 6 del USB que acaban así, y va a
+`HYPE INTRO`). En Ajustes solo salen las filas que valen para la Hype Intro: la intro de
+ritmo, «Ritmo de la intro debajo de la voz» y «Final: El de la canción / A capela».
 
 **Extended** (estilo aparte): como los extended de las pools (16 pares edit/original del
 USB del DJ, alineados compás a compás): 8 compases de intro nueva y **la canción entera
@@ -138,7 +159,9 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 
 - **Espacio**: escuchar / pausa. **G**: hace «1» del compás el golpe de bombo más cercano
   al cursor. **⌘O**: añadir canciones. **⌘E**: exportar. **⇧⌘E**: exportar todas.
-  **↑ / ↓**: canción anterior / siguiente. **1–6**: estilos de live. **X**: Live Mashup →
+  **↑ / ↓**: canción anterior / siguiente. **1–6**: estilos de live. **D**: variante del
+  estilo (Clásico corto → normal → largo, Hype Intro → intro de 4 → final a capela, Corta
+  seguida ↔ con salto). **X**: Live Mashup →
   Extended → Corta → Open Show. **O**: versión ↔ original. **V**: onda ↔ pistas. **M**: escuchar la mezcla con la siguiente. **⌘Z / ⇧⌘Z**: deshacer / rehacer. **?** (o el botón «?» junto a Ajustes): todos
   los atajos y gestos en una hoja.
 - **Escuchar la mezcla** (botón «Mezcla» entre dos canciones de la lista, clic derecho →
@@ -301,7 +324,10 @@ salen arriba, sin tapar los controles.
   DJ pools: el comentario (su URL o la tonalidad y energía de Mixed In Key del original),
   el «Mix Name» (TIT3) ni ninguna etiqueta cuyo valor sea una URL. El comentario queda
   vacío.
-- Nombre: `Original (Live Mashup) [BPM].mp3` (`(Hype Intro)` en ese estilo). Los live mashup
+- Nombre: `Original (Live Mashup) [BPM].mp3` (`(Hype Intro)` en ese estilo, `(Hype Intro +
+  Acapella Out)` si acaba a capela, `(Extended)`, `(Short Edit)`, `(Open Show)`). El Hype con
+  efectos es un live mashup (intro, a capela y final a capela): `(Live Mashup)`, no
+  `(Hype Intro)`, que en el USB del DJ es la canción entera tras un ritmo. Los live mashup
   y las Hype Intro llevan además la tonalidad
   Camelot (`[8A]`) si la del original es fiable (de su etiqueta o su nombre, p. ej. de
   Mixed In Key), como el 61 % de los Live de una biblioteca real; con «Tonalidad en el
