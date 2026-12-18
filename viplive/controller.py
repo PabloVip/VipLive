@@ -59,6 +59,19 @@ PRESET_UI = [
     ("Solo final a capela", "Solo final", "El tema y un final a capela", "end"),
     ("Solo entrada a capela", "Solo entrada", "Entrada a capela y el tema", "start"),
 ]
+# Variantes de un estilo (arrange.VARIANTS): nombre para el aviso de la carpeta vigilada y
+# texto corto del selector que sale junto al de tipo (y en Ajustes).
+VARIANT_UI = {
+    R.CLASICO_SHORT: ("Clásico corto", "Corto"),
+    R.CLASICO: ("Clásico", "Normal"),
+    R.CLASICO_LONG: ("Clásico largo", "Largo"),
+    R.HYPE_INTRO: ("Hype Intro", "Normal"),
+    R.HYPE_4: ("Hype Intro de 4 compases", "Intro de 4"),
+    R.HYPE_ACAP: ("Hype Intro + final a capela", "Final a capela"),
+}
+# tecla D: la variante siguiente del estilo (la Corta: seguida ↔ con salto)
+CYCLE = {v: fam for fam in [*R.VARIANTS.values(), ["Short Edit", "Short Edit con salto"]]
+         for v in fam}
 SECTION_COLORS = {R.BEAT_INTRO: "#34d1bf", R.BEAT_OUTRO: "#f5a524", R.INTRO: "#4aa8ff", R.ACAPELLA: "#c084fc", R.FULL: "#e5e7eb",
                   R.OUTRO: "#ff6fae", R.TAIL: "#ff6fae", R.LAST_HOOK: "#facc15",
                   R.OPEN_INTRO: "#a78bfa"}
@@ -686,7 +699,29 @@ class Controller(QObject):
         d["preset"] = it.preset or self.default_preset
         d["custom"] = it.custom
         d["kind"] = R.PRESETS.get(d["preset"], {}).get("kind", "live")
+        d["base"] = R.base_preset(d["preset"])        # la tarjeta de una variante
+        d["variant"] = self._variant_index(it, d["preset"])
         return d
+
+    @staticmethod
+    def _variant_index(it: Item, preset: str) -> int:
+        """La variante que se ve marcada en su selector, por lo que dicen los ajustes (los
+        de Ajustes, la tecla D y los bordes arrastrados van a la par). En el Clásico,
+        cuánto tema queda (−1 con el tema entero); en la Hype Intro, la que tiene esa
+        intro y ese final (−1 si no es ninguna: 4 compases y final a capela…)."""
+        base = R.base_preset(preset)
+        vs = R.VARIANTS.get(base)
+        if not vs:
+            return -1
+        p = it.params
+        if p is None:                       # aún sin abrir: la elegida
+            return vs.index(preset) if preset in vs else 0
+        if base == R.CLASICO:
+            return list(R.BODY_LEN).index(p.body_len) if p.body_cut and p.body_len in R.BODY_LEN \
+                else -1
+        sig = lambda d: (d.get("intro_bars", 8), d.get("outro_bars", 8) > 0)
+        mine = (p.intro_bars, p.outro_bars > 0)
+        return next((i for i, v in enumerate(vs) if sig(R.PRESETS[v]) == mine), -1)
 
     @Property("QVariantList", constant=True)
     def presets(self):
@@ -694,10 +729,20 @@ class Controller(QObject):
                  "kind": R.PRESETS[n].get("kind", "live")} for n, l, d, i in PRESET_UI]
 
     @Property("QVariantMap", constant=True)
+    def variants(self):
+        """Estilo → sus variantes ({name, label}) en el orden del selector."""
+        return {base: [{"name": v, "label": VARIANT_UI[v][1]} for v in vs]
+                for base, vs in R.VARIANTS.items()}
+
+    @Property("QVariantMap", constant=True)
     def choices(self):
         opt = lambda d: [{"key": k, "label": v} for k, v in d.items()]
         return {"build": opt(R.BUILDS), "ending": opt(R.ENDINGS),
-                "vocal_start": opt(R.VOCAL_START), "outro_source": opt(R.OUTRO_SOURCE)}
+                "vocal_start": opt(R.VOCAL_START),
+                # sin tema recortado no hay «lo que sigue tras el corte»
+                "outro_source": opt({k: v for k, v in R.OUTRO_SOURCE.items() if k != "next"}),
+                "outro_source_cut": opt(R.OUTRO_SOURCE_CUT),
+                "body_len": opt(R.BODY_LEN)}
 
     @Property("QVariantMap", notify=paramsChanged)
     def params(self):
@@ -1101,6 +1146,10 @@ class Controller(QObject):
                 "extras": self.extras, "alsoExt": self.also_ext, "stems": self.stems}
 
     def _preset_label(self, name: str) -> str:
+        if name in VARIANT_UI:
+            return VARIANT_UI[name][0]
+        if name == "Short Edit con salto":
+            return "Corta con salto"
         return next((l for n, l, *_ in PRESET_UI if n == name), name)
 
     @Property("QVariantMap", notify=watchChanged)
@@ -1409,6 +1458,97 @@ class Controller(QObject):
             return
         if 0 <= i < len(live):
             self.setPreset(live[i])
+
+    @Slot()
+    def cycleVariant(self):
+        """Tecla D: la variante siguiente del estilo (Clásico corto → normal → largo, Hype
+        Intro → de 4 compases → con final a capela, Corta seguida ↔ con salto)."""
+        it = self._cur_item()
+        if not it or it.mash:
+            return
+        name = it.preset or self.default_preset
+        vs = CYCLE.get(name)
+        if not vs:
+            self.toast.emit("Este estilo no tiene variantes")
+            return
+        nxt = vs[(vs.index(name) + 1) % len(vs)]
+        self.setVariant(nxt)
+        self.toast.emit(self._preset_label(nxt))
+
+    @Slot(str)
+    def setVariant(self, name: str):
+        """Otra variante del mismo estilo. Sin tocar nada, como elegir el estilo. Si los
+        ajustes están personalizados, se quedan: solo cambia lo que distingue a las
+        variantes entre sí (cuánto tema queda; la intro y el final de la Hype Intro)."""
+        it = self._cur_item()
+        if name not in R.PRESETS or not it or it.mash:
+            return
+        if not it.custom or it.params is None or not self.track:
+            self.setPreset(name)
+            return
+        fam = CYCLE.get(name, [name])
+        full = lambda n: {**asdict(R.LiveParams()), **R.PRESETS[n]}
+        mine = full(name)
+        keys = {k for o in fam for k, v in full(o).items() if v != mine[k]}
+        ch = {k: mine[k] for k in keys if getattr(it.params, k) != mine[k]}
+        if "body_len" in ch:
+            ch.update(body_cut=True, body_end=None)     # el corte arrastrado ya no vale
+        if "short_style" in ch:
+            ch["body_end"] = None
+        self._snapshot(it)
+        self.default_preset = name
+        if R.PRESETS[name].get("kind", "live") == "live":
+            self.last_live = name
+        else:
+            self.last_kind_preset[R.PRESETS[name]["kind"]] = name
+        self.watchChanged.emit()
+        it.preset = name
+        if ch:
+            it.params = replace(it.params, **ch)
+        self._touch()
+        self.curChanged.emit()
+        self.paramsChanged.emit()
+        if ch:
+            self.render_timer.start()
+
+    @Slot(int)
+    def pickVariant(self, i: int):
+        """El selector de variantes junto al de tipo (Clásico: corto, normal o largo; Hype
+        Intro: normal, intro de 4 o final a capela)."""
+        it = self._cur_item()
+        if not it or it.mash:
+            return
+        base = R.base_preset(it.preset or self.default_preset)
+        vs = R.VARIANTS.get(base, [])
+        if not 0 <= i < len(vs):
+            return
+        if base == R.CLASICO:
+            self.setBodyLen(list(R.BODY_LEN)[i])
+        else:
+            self.setVariant(vs[i])
+
+    @Slot(str)
+    def setBodyLen(self, key: str):
+        """«Cortar el tema»: "" (no, el tema entero) o cuánto tema queda (BODY_LEN). En el
+        Clásico es elegir su variante; en los demás live, un ajuste más."""
+        it = self._cur_item()
+        if not it or not it.params or it.mash:
+            return
+        if not key:
+            self.setParams({"body_cut": False, "body_end": None})
+            return
+        if key not in R.BODY_LEN:
+            return
+        name = it.preset or self.default_preset
+        if R.base_preset(name) == R.CLASICO:
+            v = {"short": R.CLASICO_SHORT, "long": R.CLASICO_LONG}.get(key, R.CLASICO)
+            if v != name:
+                self.setVariant(v)               # (vuelve a cortar si estaba apagado)
+            elif not it.params.body_cut or it.params.body_end is not None:
+                # la misma variante, con el corte apagado o arrastrado: que lo busque solo
+                self.setParams({"body_cut": True, "body_end": None})
+            return
+        self.setParams({"body_cut": True, "body_len": key, "body_end": None})
 
     @Slot()
     def toggleKind(self):
@@ -1743,26 +1883,57 @@ class Controller(QObject):
         self._touch()
         self.toast.emit(f"Aplicado a {n} canción" if n == 1 else f"Aplicado a {n} canciones")
 
+    @staticmethod
+    def _cast(key: str, value):
+        """Un ajuste como llega de la interfaz, al tipo de LiveParams."""
+        if key == "start_bar":
+            return int(value) - 1
+        if key == "body_end":
+            return None if value is None or value == "" else int(value)
+        if key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars", "build_bars",
+                   "drums_out", "choruses", "voice_alone"):
+            return int(value)
+        if key in ("vocal_space", "fx_level"):
+            return float(value)
+        if key in ("intro_filter", "bass_second_half", "outro_melody", "clean_vocals",
+                   "impact", "gap", "balance", "intro_bass", "body_cut", "beat_stop",
+                   "pool_levels"):
+            return bool(value)
+        return value
+
+    @staticmethod
+    def _linked(p: R.LiveParams, ch: dict) -> dict:
+        """Lo que cambia con un ajuste para que los demás sigan valiendo."""
+        extra = {}
+        if "choruses" in ch and p.body_end is not None:
+            extra["body_end"] = None    # otros estribillos: el final arrastrado ya no vale
+        if ("body_len" in ch or "body_cut" in ch) and "body_end" not in ch:
+            extra["body_end"] = None    # otro corte: el arrastrado ya no vale
+        cut = ch.get("body_cut", p.body_cut)
+        if not cut and ch.get("outro_source", p.outro_source) == "next":
+            extra["outro_source"] = "last"     # sin corte no hay «lo que sigue»
+        return extra
+
     @Slot(str, "QVariant")
     def setParam(self, key: str, value):
+        self._apply_params({key: value}, key)
+
+    @Slot("QVariantMap")
+    def setParams(self, values):
+        """Varios ajustes de una vez (un solo ⌘Z): p. ej. el final de la Hype Intro."""
+        self._apply_params(dict(values or {}))
+
+    def _apply_params(self, values: dict, key: str | None = None):
         it = self._cur_item()
-        if not it or not it.params or it.mash:
+        if not it or not it.params or it.mash or not values:
             return
-        if key == "start_bar":
-            value = int(value) - 1
-        elif key in ("end_bar", "intro_bars", "acapella_bars", "outro_bars", "build_bars",
-                     "drums_out", "choruses", "voice_alone"):
-            value = int(value)
-        elif key in ("vocal_space", "fx_level"):
-            value = float(value)
-        elif key in ("intro_filter", "bass_second_half", "outro_melody", "clean_vocals",
-                     "impact", "gap", "balance"):
-            value = bool(value)
+        known = R.LiveParams.__dataclass_fields__
+        ch = {k: self._cast(k, v) for k, v in values.items() if k in known}
+        if not ch:
+            return
+        ch.update(self._linked(it.params, ch))
         self._snapshot(it, key)
-        extra = {}
-        if key == "choruses" and it.params.body_end is not None:
-            extra["body_end"] = None    # otros estribillos: el final arrastrado ya no vale
-        it.params = replace(it.params, **{key: value}, **extra)
+        it.params = replace(it.params, **ch)
         it.custom = True
         self._touch()
         self.paramsChanged.emit()

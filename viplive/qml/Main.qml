@@ -81,6 +81,7 @@ ApplicationWindow {
     Shortcut { sequence: "4"; enabled: win.ready; onActivated: vl.presetAt(3) }
     Shortcut { sequence: "5"; enabled: win.ready; onActivated: vl.presetAt(4) }
     Shortcut { sequence: "6"; enabled: win.ready; onActivated: vl.presetAt(5) }
+    Shortcut { sequence: "D"; enabled: win.ready; onActivated: vl.cycleVariant() }
     Shortcut { sequence: "X"; enabled: win.ready; onActivated: vl.toggleKind() }
     Shortcut { sequence: "O"; enabled: win.ready; onActivated: vl.toggleOriginal() }
     Shortcut { sequence: "V"; enabled: win.ready; onActivated: vl.toggleLanesView() }
@@ -617,6 +618,9 @@ ApplicationWindow {
         readonly property var livePresets: vl.presets.filter(p => p.kind === "live")
         // tarjetas compactas (solo icono y nombre) si no caben bien con la descripción
         readonly property bool slim: win.compact || (width - 40) / Math.max(livePresets.length, 1) < 165
+        // ventana estrecha: la fila de arriba (tipo, variantes, «Personalizado», «Aplicar a
+        // todas») se aprieta para que quepa
+        readonly property bool narrow: width < 900
         height: mash ? mashHead.height + 12 + mashOpts.height
               : ext ? styleHead.height : styleHead.height + 12 + (slim ? 46 : 76)
         Behavior on height { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
@@ -628,9 +632,22 @@ ApplicationWindow {
             Segmented {
                 anchors.verticalCenter: parent.verticalCenter
                 model: ["Live Mashup", "Extended", "Corta", "Open Show"]
-                itemHeight: 30; fontSize: 13
+                itemHeight: 30; fontSize: styles.narrow ? 12 : 13
                 currentIndex: Math.max(0, styles.kinds.indexOf(win.cur.kind || "live"))
                 onActivated: (i) => vl.setKind(styles.kinds[i])
+            }
+            // variantes del estilo (sin tarjeta propia): Clásico corto / normal / largo y
+            // Hype Intro normal / con intro de 4 / con final a capela (tecla D)
+            Segmented {
+                objectName: "variant"
+                readonly property var vs: vl.variants[win.cur.base || ""] || []
+                visible: win.cur.kind === "live" && vs.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                // estrecha: «Intro 4», «A capela»
+                model: vs.map(v => styles.narrow ? v.label.replace("Intro de ", "Intro ").replace("Final a capela", "A capela") : v.label)
+                itemHeight: 26; fontSize: 12
+                currentIndex: win.cur.variant !== undefined ? win.cur.variant : -1
+                onActivated: (i) => vl.pickVariant(i)
             }
             // la Corta: seguida (como las DJ pools, de serie) o con salto al último estribillo
             Segmented {
@@ -655,15 +672,15 @@ ApplicationWindow {
             Rectangle {
                 visible: !!win.cur.custom
                 anchors.verticalCenter: parent.verticalCenter
-                height: 22; width: customRow.implicitWidth + 16; radius: 11
+                height: 22; width: (styles.narrow ? 22 : customRow.implicitWidth + 16); radius: 11
                 color: Qt.rgba(1, 1, 1, customMa.containsMouse ? 0.18 : 0.10)
                 Row {
                     id: customRow; anchors.centerIn: parent; spacing: 5
-                    Text { text: "Personalizado"; color: Qt.rgba(1, 1, 1, 0.85); font.pixelSize: 11; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                    Text { visible: !styles.narrow; text: "Personalizado"; color: Qt.rgba(1, 1, 1, 0.85); font.pixelSize: 11; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
                     Icon { name: "reset"; size: 11; anchors.verticalCenter: parent.verticalCenter }
                 }
                 MouseArea { id: customMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: vl.setPreset(win.cur.preset) }
-                ToolTipLite { text: "Volver al estilo sin cambios"; show: customMa.containsMouse }
+                ToolTipLite { text: styles.narrow ? "Personalizado: volver al estilo sin cambios" : "Volver al estilo sin cambios"; show: customMa.containsMouse }
             }
             Rectangle {
                 visible: vl.count > 1 && vl.params.intro_bars !== undefined
@@ -820,7 +837,7 @@ ApplicationWindow {
                 Rectangle {
                     id: card
                     required property var modelData
-                    readonly property bool on: win.cur.preset === modelData.name
+                    readonly property bool on: (win.cur.base || win.cur.preset) === modelData.name
                     width: (cards.width - (styles.livePresets.length - 1) * cards.spacing) / Math.max(styles.livePresets.length, 1)
                     height: styles.slim ? 46 : 76
                     radius: styles.slim ? 14 : 18
