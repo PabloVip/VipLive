@@ -140,6 +140,18 @@ Glass {
                     }
                 }
                 SettingRow {
+                    visible: sheet.hype
+                    label: "Repetir el estribillo"
+                    hint: !sheet.p.hype_extend ? "Alarga la canción como las Hype Intro extendidas"
+                        : sheet.p.repeat_bars === 0 ? "Arrastrado a 0 compases: no se repite nada"
+                        : (vl.repeatInfo || "El 1.er estribillo suena dos veces seguidas")
+                    Toggle {
+                        objectName: "hypeExtend"
+                        checked: !!sheet.p.hype_extend
+                        onToggled: (on) => vl.setParams(on ? { hype_extend: true, repeat_bars: null, repeat_at: null } : { hype_extend: false })
+                    }
+                }
+                SettingRow {
                     visible: !sheet.hype || sheet.hasOutro
                     label: sheet.beat ? "Final instrumental" : "Final a capela"
                     hint: sheet.ext ? "Con 0 (lo de serie), el tema hasta su propio final"
