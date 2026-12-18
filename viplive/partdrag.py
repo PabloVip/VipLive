@@ -65,6 +65,14 @@ Qué cambia cada borde (d > 0: hacia la derecha):
                  y su borde se queda donde acaba A para sacarlo otra vez)
     final_end    (ripple, B acortada)  outro_bars + d
 
+  Tres canciones (A, B y C en fila) y Transición
+    a_bars       borde derecho de A tal cual (ripple), como en «Primero A, luego B»
+    bridge       borde derecho del puente de A a B (ripple): bridge_bars + d (0–16)
+    b_bars       borde derecho de B tal cual (ripple): b_bars (la del medio de tres, o la
+                 B de la transición antes de su final instrumental)
+    bridge2      borde derecho del puente de B a C (ripple): bridge2_bars + d
+    final_end    (ripple)  outro_bars + d (hasta 0)
+
 Una parte que se ha arrastrado hasta 0 compases (la intro del live si hay voz detrás, la
 de la corta y la del mashup; la voz del live detrás de la intro) no tiene clip, pero
 sigue teniendo su borde (`zero`): al principio de la versión para la intro y donde entra
@@ -91,11 +99,12 @@ from . import arrange as R
 
 MASH, MASH_B = "mashup", "mashup_b"          # (los de mashup.py, sin importarlo)
 MASH_A, MASH_X = "mashup_a", "mashup_x"
+MASH_M, MASH_X2, MASH2, MASH_C = "mashup_m", "mashup_x2", "mashup2", "mashup_c"
 BRIDGE_MAX = 16                               # el puente: 0–16 compases (medido 0–27)
 MAX_BARS = 32                                 # como los pasos de Ajustes (o lo que ya haya)
 EPS = 0.05                                    # s: dos bordes en el mismo sitio
 
-_LANE = {MASH_A: "a", MASH_X: "a",
+_LANE = {MASH_A: "a", MASH_X: "a", MASH_M: "b", MASH_X2: "b", MASH2: "voz", MASH_C: "c",
          R.INTRO: "intro", R.BEAT_INTRO: "intro", R.OPEN_INTRO: "intro", R.ACAPELLA: "voz",
          MASH: "voz",
          R.FULL: "tema", R.LAST_HOOK: "tema", MASH_B: "tema",
@@ -103,7 +112,8 @@ _LANE = {MASH_A: "a", MASH_X: "a",
 _SHORT = {R.INTRO: "Intro", R.BEAT_INTRO: "Intro", R.OPEN_INTRO: "Intro", R.ACAPELLA: "Voz",
           R.FULL: "Tema",
           R.LAST_HOOK: "Estribillo", R.OUTRO: "Final", R.BEAT_OUTRO: "Final",
-          R.TAIL: "Cola", MASH: "Voz", MASH_B: "Entra B", MASH_A: "A", MASH_X: "Cambio"}
+          R.TAIL: "Cola", MASH: "Voz", MASH_B: "Entra B", MASH_A: "A", MASH_X: "Cambio",
+          MASH_M: "Entra B", MASH_X2: "Cambio", MASH2: "Puente", MASH_C: "Entra C"}
 
 
 @dataclass
@@ -205,7 +215,9 @@ def edges(result, params, analysis=None, voice_analysis=None) -> list[Edge]:
                         main.bars, sign, lo, hi, hs, wave, unit, fn, main.bars == 0))
 
     plan = getattr(result, "plan", None)
-    if plan is not None and getattr(plan, "structure", "over") == "seq":
+    if plan is not None and getattr(plan, "structure", "over") in ("chain", "transition"):
+        _chain_edges(clips, params, plan, add, handle)
+    elif plan is not None and getattr(plan, "structure", "over") == "seq":
         _seq_edges(clips, params, plan, voice_analysis, add, handle)
     elif plan is not None:
         _mash_edges(clips, params, plan, voice_analysis, add, handle)
@@ -533,6 +545,50 @@ def _seq_edges(clips, p, plan, va, add, handle):
     if outro:
         O = sum(c.bars for c in outro)
         add("final_end", outro[-1].t1, "ripple", outro[-1], 1, 1 - O, _cap(O) - O,
+            lambda d: {"outro_bars": O + d}, [handle(outro[-1], "end")])
+
+
+def _chain_edges(clips, p, plan, add, handle):
+    """Tres canciones en fila y la transición (mashup3): el final de A tal cual, el de
+    cada puente, el de B tal cual y el del final instrumental (todos «ripple»: lo de
+    después se desplaza)."""
+    M = list(plan.tempos.M)
+    a_part = _find(clips, MASH_A)
+    if a_part and len(clips) > len(a_part):
+        c = a_part[-1]
+        n_a, a_max, m = int(plan.a_bars), max(int(plan.a_max), int(plan.a_bars)), M[0]
+        lo, hi = int(round((4 - n_a) * m)), int(round((a_max - n_a) * m))
+
+        def a_fn(d, n_a=n_a, m=m, a_max=a_max):
+            return {"a_bars": int(np.clip(n_a + round(d / m), 4, a_max))}
+        add("a_bars", c.t1, "ripple", c, 1, lo, hi, a_fn, [handle(c, "end")],
+            unit=max(1, int(round(m))))
+    for kind, key, eid in ((MASH, "bridge_bars", "bridge"), (MASH2, "bridge2_bars", "bridge2")):
+        br = _find(clips, kind)
+        if br:
+            c = br[-1]
+            n = sum(x.bars for x in br)
+            # el primer puente no arrastra al segundo (que con −1 va «como el primero»)
+            keep = {"bridge2_bars": int(p.bridge_bars)} \
+                if key == "bridge_bars" and getattr(p, "bridge2_bars", 0) < 0 else {}
+            add(eid, c.t1, "ripple", c, 1, -n, max(BRIDGE_MAX, n) - n,
+                lambda d, n=n, key=key, keep=keep: {key: n + d, **keep}, [handle(c, "end")])
+    mid = _find(clips, MASH_M) if plan.structure == "chain" else _find(clips, MASH_B)
+    if mid and plan.b_bars and (plan.structure == "chain" or len(clips) > len(mid)
+                                or _find(clips, R.BEAT_OUTRO)):
+        c = mid[-1]
+        k = 1 if plan.structure == "chain" else len(M) - 1
+        n_b, b_max, m = int(plan.b_bars), max(int(plan.b_max), int(plan.b_bars)), M[k]
+        lo, hi = int(round((4 - n_b) * m)), int(round((b_max - n_b) * m))
+
+        def b_fn(d, n_b=n_b, m=m, b_max=b_max):
+            return {"b_bars": int(np.clip(n_b + round(d / m), 4, b_max))}
+        add("b_bars", c.t1, "ripple", c, 1, lo, hi, b_fn, [handle(c, "end")],
+            unit=max(1, int(round(m))))
+    outro = _find(clips, R.BEAT_OUTRO)
+    if outro:
+        O = sum(c.bars for c in outro)
+        add("final_end", outro[-1].t1, "ripple", outro[-1], 1, -O, _cap(O) - O,
             lambda d: {"outro_bars": O + d}, [handle(outro[-1], "end")])
 
 

@@ -25,6 +25,7 @@ from . import audio as AU
 from . import covers
 from . import export as X
 from . import mashup as MX
+from . import mashup3 as M3
 from . import mixpreview as MP
 from . import separation as _sep
 from . import stretch as ST
@@ -78,8 +79,16 @@ SECTION_COLORS = {R.BEAT_INTRO: "#34d1bf", R.BEAT_OUTRO: "#f5a524", R.INTRO: "#4
 SECTION_SHORT = {R.BEAT_INTRO: "Intro", R.BEAT_OUTRO: "Final", R.INTRO: "Intro", R.ACAPELLA: "Voz", R.FULL: "Tema", R.OUTRO: "Final",
                  R.TAIL: "Cola", R.LAST_HOOK: "Estribillo", R.OPEN_INTRO: "Intro"}
 SECTION_COLORS.update({MX.MASH: "#c084fc", MX.MASH_B: "#e5e7eb", MX.MASH_A: "#5fd3c6",
-                       MX.MASH_X: "#ffb340"})
-MASH_PREFIX = "mashup:"              # «ruta» de un mashup: mashup:<voz>|<base>
+                       MX.MASH_X: "#ffb340", M3.MASH_M: "#7dd87d", M3.MASH_X2: "#ffb340",
+                       M3.MASH2: "#c084fc", M3.MASH_C: "#e5e7eb"})
+MASH_PREFIX = "mashup:"              # «ruta» de un mashup: mashup:<voz>|<base>[|<C>]
+TRANS_PREFIX = "transition:"         # y de una transición: transition:<A>|<B>
+
+
+def mash_path(items, kind: str = "mashup") -> str:
+    """La «ruta» de un mashup de la lista (sus canciones en orden y si es transición)."""
+    pre = TRANS_PREFIX if kind == "transition" else MASH_PREFIX
+    return pre + "|".join(x.path for x in items)
 CUE_COLORS = {"beat_intro": "#28e214", "beat_outro": "#ff8c00", "intro": "#28e214", "acapella": "#b432ff", "full": "#305aff", "outro": "#ff127b",
               "last_hook": "#e0c800", "open_intro": "#28e214"}
 KINDS = ["live", "extended", "short", "openshow"]      # orden del selector (y de la tecla X)
@@ -263,8 +272,8 @@ class SongModel(QAbstractListModel):
             if it.mash:
                 if it.status == "pendiente":
                     return "Mashup · esperando a las dos canciones"
-                bpm = MX.mash_bpm(it.mash["a"].analysis, it.mash["b"].analysis, it.mash["params"])
-                return f"Mashup · {bpm:.0f} BPM" + ("  ·  Exportado" if it.status == "exportada" else "")
+                return self.ctl.mash_subtitle(it) + \
+                    ("  ·  Exportado" if it.status == "exportada" else "")
             bpm = ""
             if it.analysis:
                 p = tk_params(it)
@@ -435,10 +444,12 @@ class Controller(QObject):
         items = []
         for it in self.items:
             if it.mash:
+                m = {"a": it.mash["a"].path, "b": it.mash["b"].path,
+                     "params": asdict(it.mash["params"])}
+                if it.mash.get("c") is not None:
+                    m["c"] = it.mash["c"].path
                 items.append({"path": it.path, "exported": it.status == "exportada",
-                              "out_file": it.out_file,
-                              "mash": {"a": it.mash["a"].path, "b": it.mash["b"].path,
-                                       "params": asdict(it.mash["params"])}})
+                              "out_file": it.out_file, "mash": m})
                 continue
             d = {"path": it.path, "preset": it.preset, "custom": it.custom,
                  "exported": it.status == "exportada", "out_file": it.out_file}
@@ -468,7 +479,8 @@ class Controller(QObject):
         songs = [e for e in data.get("items", []) if not e.get("mash") and e.get("path")]
         known = {e["path"] for e in songs}
         mashes = [e for e in data.get("items", []) if e.get("mash")
-                  and e["mash"].get("a") in known and e["mash"].get("b") in known]
+                  and e["mash"].get("a") in known and e["mash"].get("b") in known
+                  and (not e["mash"].get("c") or e["mash"]["c"] in known)]
         entries = songs + mashes
         if not entries:
             return
@@ -487,8 +499,9 @@ class Controller(QObject):
                     # (voz de A sobre B, sin compases sin graves y B hasta el final)
                     params = replace(params, structure="over", drop_bars=0, max_len=0)
                 params.lufs = LUFS[self.lufs_i][0]   # el volumen es el de los ajustes de ahora
+                ic = self.items[self._row(e["mash"]["c"])] if e["mash"].get("c") else None
                 it = self._insert_mash(self.items[self._row(e["mash"]["a"])],
-                                       self.items[self._row(e["mash"]["b"])], params, at)
+                                       self.items[self._row(e["mash"]["b"])], params, at, ic)
                 it.was_exported = bool(e.get("exported"))
                 it.out_file = str(e.get("out_file") or "")
                 if it.was_exported and it.status == "lista":
@@ -571,6 +584,12 @@ class Controller(QObject):
         """Nombre en la lista: el título sin etiquetas de BPM ni tono; en un mashup,
         «Voz x Base (Mashup)» («(Mashup 97-126)» si cambia de tempo)."""
         if it.mash:
+            xs, p = it.mash_items(), it.mash["params"]
+            if len(xs) > 2 or p.kind == "transition":
+                sfx = " (Transition)" if p.kind == "transition" else X.MASHUP_SUFFIX
+                if all(x.analysis for x in xs):
+                    sfx = M3.name_suffix([x.analysis.grid.bpm for x in xs], p)
+                return " x ".join(X.song_name(x.title, x.path) for x in xs) + sfx
             a, b = it.mash["a"], it.mash["b"]
             tc = None
             if a.analysis and b.analysis:
@@ -582,6 +601,64 @@ class Controller(QObject):
     def cover_path(self, it: Item) -> str:
         """De dónde sale la carátula (en un mashup, la de la canción de la voz)."""
         return it.mash["a"].path if it.mash else it.path
+
+    def mash_subtitle(self, it: Item) -> str:
+        """«Mashup · 96 BPM», «Mashup · 88 → 104 BPM» (tres canciones) o «Transición ·
+        97 → 126 BPM» (debajo del nombre, en la lista)."""
+        xs, p = it.mash_items(), it.mash["params"]
+        if not all(x.analysis for x in xs):
+            return "Mashup"
+        if len(xs) == 2 and p.kind != "transition":
+            bpm = MX.mash_bpm(xs[0].analysis, xs[1].analysis, p)
+            return f"Mashup · {bpm:.0f} BPM"
+        t = M3.heard_tempos([x.analysis.grid.bpm for x in xs], p)
+        word = "Transición" if p.kind == "transition" else "Mashup"
+        return f"{word} · " + " → ".join(f"{b:.0f}" for b in t) + " BPM"
+
+    def _chain_cur(self, it: Item, d: dict) -> dict:
+        """Lo de arriba de un mashup de tres canciones o de una transición."""
+        xs, p = it.mash_items(), it.mash["params"]
+        name = lambda x: X.song_name(x.title, x.path)
+        tr = p.kind == "transition"
+        an = [x.analysis for x in xs]
+        bpms = [a.grid.bpm for a in an]
+        tm = M3.chain_tempos(bpms, tr)
+        parts = []
+        for i, mode in enumerate(tm.modes):
+            a, b = f"{tm.play[i]:.0f}", f"{tm.play[i + 1]:.0f}"
+            if mode == "same":
+                continue
+            elif mode == "overlay":
+                parts.append(f"{a} → {b} BPM · voz de B encima 4 compases")
+            elif mode == "ramp":
+                parts.append(f"{a} → {b} BPM · rampa de {tm.ramps[i]} compases")
+            else:
+                parts.append(f"{a} → {b} BPM · parón")
+        d["bpm"] = bpm_text(M3.chain_bpm(bpms, p))
+        last = an[-1]
+        d["key"] = (f"{last.camelot} · {last.key}" + ("" if last.key_from_tags else " (aprox.)")
+                    if last.camelot else "")
+        d["keyTip"] = "La tonalidad de la última canción"
+        d["mash"] = {"mode": "transition" if tr else "mashup", "count": len(xs),
+                     "voice": name(xs[0]), "base": name(xs[1]),
+                     "third": name(xs[2]) if len(xs) > 2 else "",
+                     "coverA": f"image://cover/{covers.cover_id(xs[0].path)}",
+                     "coverB": f"image://cover/{covers.cover_id(xs[1].path)}",
+                     "coverC": f"image://cover/{covers.cover_id(xs[2].path)}" if len(xs) > 2 else "",
+                     "bpmA": f"{bpms[0]:.0f}", "bpmB": f"{bpms[1]:.0f}",
+                     "bpmC": f"{bpms[2]:.0f}" if len(xs) > 2 else "",
+                     "keyA": an[0].camelot or "", "keyB": an[1].camelot or "",
+                     "keyC": (an[2].camelot or "") if len(xs) > 2 else "",
+                     "tempo": "  ·  ".join(parts) or f"{tm.play[-1]:.0f} BPM",
+                     "tempoFar": False, "keyText": "", "structure": "seq",
+                     "structureAuto": False, "seqMode": tm.modes[0],
+                     "seqModes": list(tm.modes),
+                     "bridgeBars": p.bridge_bars,
+                     "bridge2Bars": p.bridge_bars if p.bridge2_bars < 0 else p.bridge2_bars,
+                     "dropBars": p.drop_bars, "shift": 0, "keyClash": False,
+                     "ending": "b", "tempoFrom": "b", "vocalStart": p.vocal_start,
+                     "introBars": p.intro_bars}
+        return d
 
     def _mash_cur(self, it: Item) -> dict:
         ia, ib = it.mash["a"], it.mash["b"]
@@ -596,7 +673,12 @@ class Controller(QObject):
              "warnings": [], "kind": "mashup",
              "preset": "", "custom": False}
         a, b = ia.analysis, ib.analysis
-        if a and b:
+        xs = it.mash_items()
+        if (len(xs) > 2 or p.kind == "transition") and all(x.analysis for x in xs):
+            d["progress"] = float(min(x.progress for x in xs))
+            d["artist"] = ", ".join(dict.fromkeys(x.artist for x in xs if x.artist))
+            self._chain_cur(it, d)
+        elif a and b:
             bpm = MX.mash_bpm(a, b, p)
             d["bpm"] = bpm_text(bpm)
             d["key"] = (f"{b.camelot} · {b.key}" + ("" if b.key_from_tags else " (aprox.)")
@@ -645,7 +727,8 @@ class Controller(QObject):
                          "keyClash": kp.level == "clash" and structure == "over",
                          "ending": p.ending,
                          "tempoFrom": p.tempo, "vocalStart": p.vocal_start,
-                         "introBars": p.intro_bars}
+                         "introBars": p.intro_bars, "mode": "mashup", "count": 2,
+                         "third": "", "coverC": ""}
         if self.result is not None and isinstance(self.result, MX.MashResult) and \
                 self._result_params and self._result_params[0] == it.path:
             d["warnings"] += self.result.warnings
@@ -819,7 +902,8 @@ class Controller(QObject):
             return c[2]
         _, an, p = self._result_params
         if it.mash:
-            e = PD.edges(self.result, p, it.mash["b"].analysis, it.mash["a"].analysis)
+            xs = it.mash_items()
+            e = PD.edges(self.result, p, xs[-1].analysis, xs[0].analysis)
         else:
             e = PD.edges(self.result, p, an or it.analysis)
         self._edges_cache = (weakref.ref(self.result), self._result_params, e)
@@ -1230,7 +1314,7 @@ class Controller(QObject):
         self.add_paths(files)
 
     def _uses(self, mash: Item, it: Item) -> bool:
-        return bool(mash.mash) and any(x is it for x in (mash.mash["a"], mash.mash["b"]))
+        return bool(mash.mash) and any(x is it for x in mash.mash_items())
 
     def _row_of(self, it: Item) -> int:
         return next((i for i, x in enumerate(self.items) if x is it), -1)
@@ -1317,11 +1401,14 @@ class Controller(QObject):
                 out.append({"row": i, "title": f"{self.item_name(it)}  ·  {info}"})
         return out
 
-    def _insert_mash(self, ia: Item, ib: Item, params, at: int) -> Item:
-        it = Item(f"{MASH_PREFIX}{ia.path}|{ib.path}")
+    def _insert_mash(self, ia: Item, ib: Item, params, at: int, ic: Item | None = None) -> Item:
+        xs = [ia, ib] + ([ic] if ic is not None else [])
+        it = Item(mash_path(xs, getattr(params, "kind", "mashup")))
         it.mash = {"a": ia, "b": ib, "params": params}
-        it.analysis = ib.analysis
-        it.status = "lista" if all(x.status in READY and x.analysis for x in (ia, ib)) \
+        if ic is not None:
+            it.mash["c"] = ic
+        it.analysis = xs[-1].analysis
+        it.status = "lista" if all(x.status in READY and x.analysis for x in xs) \
             else "pendiente"
         at = int(np.clip(at, 0, len(self.items)))
         self.model.beginInsertRows(QModelIndex(), at, at)
@@ -1340,25 +1427,108 @@ class Controller(QObject):
     def makeMashup(self, voice: int, base: int):
         """Mashup con la voz de la fila `voice` sobre la base de la fila `base`. Aparece
         justo debajo de la canción de la voz y se abre."""
+        self._make_pair(voice, base, "mashup")
+
+    @Slot(int, int)
+    def makeTransition(self, a: int, b: int):
+        """Transición de la fila `a` a la fila `b` (para cambiar de tempo en la sesión):
+        sale justo debajo de A y se abre."""
+        self._make_pair(a, b, "transition")
+
+    def _make_pair(self, voice: int, base: int, kind: str):
         ia, ib = self._ready_song(voice), self._ready_song(base)
         if ia is None or ib is None or ia is ib:
             self.toast.emit("Espera a que estén listas las dos canciones")
             return
-        r = self._row(f"{MASH_PREFIX}{ia.path}|{ib.path}")
+        path = mash_path([ia, ib], kind)
+        r = self._row(path)
         if r < 0:
-            self._insert_mash(ia, ib, MX.MashParams(lufs=LUFS[self.lufs_i][0]), voice + 1)
-            r = self._row(f"{MASH_PREFIX}{ia.path}|{ib.path}")
+            p = MX.MashParams(lufs=LUFS[self.lufs_i][0], kind=kind)
+            self._insert_mash(ia, ib, p, voice + 1)
+            r = self._row(path)
             self._touch()
         self.select(r)
 
+    @Slot(int, result="QVariantList")
+    def thirdCandidates(self, row: int):
+        """Canciones con las que hacer de tres el mashup de la fila `row` (la tercera, C)."""
+        if not (0 <= row < len(self.items)):
+            return []
+        it = self.items[row]
+        if not it.mash or it.mash.get("c") is not None or it.mash["params"].kind == "transition":
+            return []
+        out = []
+        for i, x in enumerate(self.items):
+            if self._ready_song(i) is not None and all(x is not y for y in it.mash_items()):
+                a = x.analysis
+                info = f"{a.grid.bpm:.0f} BPM" + (f" · {a.camelot}" if a.camelot else "")
+                out.append({"row": i, "title": f"{self.item_name(x)}  ·  {info}"})
+        return out
+
+    @Slot(int, int)
+    def addThirdSong(self, row: int, song: int):
+        """Añade una tercera canción (C) al mashup de la fila `row`: A → B → C en fila,
+        cada paso como «Primero A, luego B» (puentes de 6 compases). Se deshace con ⌘Z."""
+        if not (0 <= row < len(self.items)):
+            return
+        it, ic = self.items[row], self._ready_song(song)
+        if not it.mash or ic is None or any(ic is y for y in it.mash_items()) or \
+                it.mash.get("c") is not None or it.mash["params"].kind == "transition":
+            return
+        if row != self.idx:
+            self.select(row)
+        p = it.mash["params"]
+        p3 = replace(p, structure="seq", ending="b", shift=None, trim_start=None, trim_end=None,
+                     bridge_bars=M3.BRIDGE3_BARS if p.bridge_bars == MX.BRIDGE_BARS else p.bridge_bars,
+                     max_len=M3.MAX_LEN3 if p.max_len == MX.MAX_LEN else p.max_len)
+        self._snapshot_mash(it)
+        if not self._set_mash(it, (it.mash["a"], it.mash["b"], p3, "",
+                                   "lista" if it.status in READY else it.status, ic)):
+            it.undo.pop()
+            self.toast.emit("Ese mashup de tres ya está en la lista")
+
+    @Slot()
+    def removeThirdSong(self):
+        """Vuelve a dos canciones (quita C)."""
+        it = self._cur_item()
+        if not it or not it.mash or it.mash.get("c") is None or self.busy:
+            return
+        p = it.mash["params"]
+        p2 = replace(p, trim_start=None, trim_end=None, b_bars=0, bridge2_bars=-1,
+                     bridge_bars=MX.BRIDGE_BARS if p.bridge_bars == M3.BRIDGE3_BARS else p.bridge_bars,
+                     max_len=MX.MAX_LEN if p.max_len == M3.MAX_LEN3 else p.max_len)
+        self._snapshot_mash(it)
+        if not self._set_mash(it, (it.mash["a"], it.mash["b"], p2, "",
+                                   "lista" if it.status in READY else it.status, None)):
+            it.undo.pop()
+            self.toast.emit("Ese mashup ya está en la lista")
+
+    @Slot(str)
+    def setMashKind(self, kind: str):
+        """«Mashup» o «Transición» con las mismas dos canciones (si ya está la otra en la
+        lista, se va a esa)."""
+        it = self._cur_item()
+        if not it or not it.mash or kind not in ("mashup", "transition") or \
+                it.mash["params"].kind == kind or it.mash.get("c") is not None or self.busy:
+            return
+        other = self._row(mash_path(it.mash_items(), kind))
+        if other >= 0:
+            self.select(other)
+            return
+        self._snapshot_mash(it)
+        p = replace(it.mash["params"], kind=kind, trim_start=None, trim_end=None, a_bars=0,
+                    b_bars=0)
+        self._set_mash(it, (it.mash["a"], it.mash["b"], p, "",
+                            "lista" if it.status in READY else it.status, None))
+
     @Slot()
     def swapMashup(self):
-        """La voz pasa a ser la base y al revés."""
+        """La voz pasa a ser la base y al revés (en una transición, B primero)."""
         it = self._cur_item()
-        if not it or not it.mash or self.busy:
+        if not it or not it.mash or self.busy or it.mash.get("c") is not None:
             return
         ia, ib = it.mash["a"], it.mash["b"]
-        other = self._row(f"{MASH_PREFIX}{ib.path}|{ia.path}")
+        other = self._row(mash_path([ib, ia], it.mash["params"].kind))
         if other >= 0:                 # ya estaba hecho al revés: se va a ese
             self.select(other)
             return
@@ -1366,11 +1536,12 @@ class Controller(QObject):
         # (el Inicio y el Fin eran de la otra versión: se quitan)
         self._set_mash(it, (ib, ia, replace(it.mash["params"], shift=None, trim_start=None,
                                             trim_end=None), "",
-                            "lista" if it.status in READY else it.status))
+                            "lista" if it.status in READY else it.status, None))
 
-    # ⌘Z en un mashup: cada estado es (voz, base, ajustes, exportado, estado)
+    # ⌘Z en un mashup: cada estado es (voz, base, ajustes, exportado, estado, tercera)
     def _mash_state(self, it: Item) -> tuple:
-        return (it.mash["a"], it.mash["b"], it.mash["params"], it.out_file, it.status)
+        return (it.mash["a"], it.mash["b"], it.mash["params"], it.out_file, it.status,
+                it.mash.get("c"))
 
     def _snapshot_mash(self, it: Item):
         it.undo.append(self._mash_state(it))
@@ -1378,12 +1549,18 @@ class Controller(QObject):
         it.redo.clear()
 
     def _set_mash(self, it: Item, state: tuple) -> bool:
-        ia, ib, params, out_file, status = state
-        path = f"{MASH_PREFIX}{ia.path}|{ib.path}"
+        ia, ib, params, out_file, status, *rest = state
+        ic = rest[0] if rest else None
+        xs = [ia, ib] + ([ic] if ic is not None else [])
+        path = mash_path(xs, getattr(params, "kind", "mashup"))
         if path != it.path and (self._row(path) >= 0 or self.busy):
             return False      # ese mashup ya está en la lista, o se exporta con estas dos
         only_trim = path == it.path and R.untrimmed(params) == R.untrimmed(it.mash["params"])
         it.mash["a"], it.mash["b"], it.mash["params"] = ia, ib, params
+        if ic is not None:
+            it.mash["c"] = ic
+        else:
+            it.mash.pop("c", None)
         if only_trim:                        # solo el Inicio o el Fin: no se vuelve a montar
             it.out_file, it.status = out_file, status
             self.model.changed(self.idx)
@@ -1391,7 +1568,7 @@ class Controller(QObject):
             self.curChanged.emit()
             self.trimChanged.emit()
             return True
-        it.path, it.analysis = path, ib.analysis
+        it.path, it.analysis = path, xs[-1].analysis
         it.out_file, it.status = out_file, status
         self.model.changed(self.idx)
         self._touch()
@@ -1404,7 +1581,8 @@ class Controller(QObject):
         it = self._cur_item()
         if not it or not it.mash:
             return
-        if key in ("intro_bars", "a_bars", "outro_bars", "bridge_bars", "drop_bars"):
+        if key in ("intro_bars", "a_bars", "outro_bars", "bridge_bars", "drop_bars", "b_bars",
+                   "bridge2_bars"):
             value = int(value)
         elif key == "shift":
             value = None if value is None else int(value)
@@ -1426,8 +1604,8 @@ class Controller(QObject):
         """Mashups que esperaban a sus canciones (al abrir la sesión): ya se pueden montar."""
         for r, it in enumerate(self.items):
             if it.mash and it.status == "pendiente" and all(
-                    x.status in READY and x.analysis for x in (it.mash["a"], it.mash["b"])):
-                it.analysis = it.mash["b"].analysis
+                    x.status in READY and x.analysis for x in it.mash_items()):
+                it.analysis = it.mash_items()[-1].analysis
                 it.status = "exportada" if it.was_exported else "lista"
                 self.model.changed(r)
                 self.countChanged.emit()
@@ -2631,9 +2809,8 @@ class Controller(QObject):
 
         def name(it, p):
             if it.mash:
-                ia, ib = it.mash["a"], it.mash["b"]
-                bpm = MX.mash_bpm(ia.analysis, ib.analysis, it.mash["params"])
-                return X.mashup_out_name(stub(ia), stub(ib), o, bpm, ib.analysis.camelot)
+                return X.mash_out_name([stub(x) for x in it.mash_items()],
+                                       p or it.mash["params"], o)
             sfx = X.suffix_for(p) if p else X.preset_suffix(it.preset or self.default_preset)
             return X.out_name(stub(it), o, sfx, p or tk_params(it))
         def exists(it, p, *mode):
