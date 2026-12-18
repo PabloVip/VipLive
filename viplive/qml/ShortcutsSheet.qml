@@ -31,6 +31,13 @@ Item {
             ["Arrastrar", "Mover las marcas, con imán al compás"],
             ["⇧ arrastrar", "De 4 en 4 compases"],
             ["Clic derecho", "En la onda: empezar o acabar aquí"] ] },
+        { title: "Editar rejilla (sobre el original)", keys: [
+            ["R", "Editar la rejilla / acabar (también Esc o Listo)"],
+            ["Arrastrar", "Una línea: mover toda la rejilla, sin imán"],
+            ["⌥ arrastrar", "Estirar el tempo: el ancla dorada se queda quieta"],
+            ["Doble clic", "En una línea: ese pulso es el «1»"],
+            ["←  →", "Mover 1 ms  (⇧: 10 ms)"],
+            ["T", "Tap: marcar el tempo al ritmo"] ] },
         { title: "Lista y archivos", keys: [
             ["⌘O", "Añadir canciones"],
             ["⌘E  ⇧⌘E", "Exportar / exportar todas"],

@@ -47,6 +47,8 @@ class Grid:
     source: str = "auto"         # auto | rekordbox | manual
     var: bool = False            # sigue los pulsos reales (Analysis.var_beats): tempo variable;
                                  # bpm es entonces el tempo medio
+    shift: float = 0.0           # rejilla variable movida a mano: segundos que se corren
+                                 # todos los pulsos reales (Editar rejilla); 0 en las demás
 
     @property
     def beat(self) -> float:
@@ -137,7 +139,7 @@ class Analysis:
         g = self.grid
         if not g.var or len(self.var_beats) < 16:
             return None
-        vb = np.asarray(self.var_beats, float)
+        vb = np.asarray(self.var_beats, float) + g.shift
         f = g.bpm * float(np.median(np.diff(vb))) / 60
         if abs(f - 1) < 0.15:
             return vb
@@ -232,7 +234,7 @@ class Analysis:
         if vb is not None:              # con tempo variable, el pulso real que toque
             j = int(np.argmin(np.abs(vb - g.t0))) + beats
             t0 = float(vb[int(np.clip(j, 0, len(vb) - 1))])
-        return self.with_grid(Grid(g.bpm, t0, "manual", g.var))
+        return self.with_grid(replace(g, t0=t0, source="manual"))
 
     def set_bpm(self, bpm: float) -> "Analysis":
         """BPM puesto a mano: rejilla fija, salvo que sea doblar o partir por la mitad
@@ -240,7 +242,7 @@ class Analysis:
         g = self.grid
         f = float(bpm) / g.bpm
         keep = g.var and (abs(f - 2) < 0.01 or abs(f - 0.5) < 0.005)
-        return self.with_grid(Grid(float(bpm), g.t0, "manual", keep))
+        return self.with_grid(Grid(float(bpm), g.t0, "manual", keep, g.shift if keep else 0.0))
 
     def hook_bars(self) -> list[int]:
         return sorted({self.bar_at(t) for t in self.hooks})

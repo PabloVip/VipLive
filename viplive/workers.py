@@ -324,6 +324,24 @@ class ListenWorker(QThread):
             self.audio = None
 
 
+class FnWorker(QThread):
+    """Una cuenta cualquiera en un hilo (p. ej. la onda fina o el clic de Editar rejilla)."""
+    done = Signal(object, object)            # clave, resultado (None si falla)
+
+    def __init__(self, key, fn, *args):
+        super().__init__()
+        self.key, self.fn, self.args = key, fn, args
+
+    def run(self):
+        try:
+            self.done.emit(self.key, self.fn(*self.args))
+        except Exception:
+            traceback.print_exc()
+            self.done.emit(self.key, None)
+        finally:
+            self.args = None
+
+
 class RenderWorker(QThread):
     done = Signal(int, object, object)       # generación, resultado, listen()
     failed = Signal(int, str)
@@ -470,25 +488,29 @@ class ExportWorker(QThread):
 # junta columnas (máximo) según el zoom. Una canción de 6 min ocupa ~1,5 MB.
 PEAK_HOP = 32
 PEAK_RATE = AU.SR / 4 / PEAK_HOP          # columnas por segundo
+# Editar rejilla: la onda del original aún más fina (~0,7 ms por columna), para ver dónde
+# empieza cada golpe al acercarse mucho (unos 4 MB una canción de 4 min)
+FINE_HOP = 8
+FINE_RATE = AU.SR / 4 / FINE_HOP
 
 
-def band_peaks(audio: np.ndarray) -> np.ndarray:
+def band_peaks(audio: np.ndarray, hop: int = PEAK_HOP) -> np.ndarray:
     """Picos por banda (graves, medios, agudos) para pintar la onda como rekordbox:
-    float32 (3, n) con PEAK_RATE columnas por segundo, en 0..1."""
+    float32 (3, n) con AU.SR / 4 / hop columnas por segundo (PEAK_RATE), en 0..1."""
     from scipy.signal import butter, resample_poly, sosfilt
     y = resample_poly(audio.mean(0), 1, 4)          # 11 025 Hz basta para pintar
     sr = AU.SR / 4
     lo = sosfilt(butter(2, 180, "lowpass", fs=sr, output="sos"), y)
     mid = sosfilt(butter(2, [180, 2500], "bandpass", fs=sr, output="sos"), y)
     hi = sosfilt(butter(2, 2500, "highpass", fs=sr, output="sos"), y)
-    n = len(y) // PEAK_HOP
+    n = len(y) // hop
     if n == 0:
         return np.zeros((3, 1), np.float32)
-    L = n * PEAK_HOP
+    L = n * hop
     out = np.stack([np.abs(b[:L]).reshape(n, -1).max(1) for b in (lo, mid, hi)]).astype(np.float32)
     # escala común (como rekordbox): los graves llenan, los agudos quedan dentro. La
     # referencia sale de la onda vista entera (~2400 columnas), como antes del zoom.
-    k = max(n // 2400, 1)
+    k = max(n // 2400, 1)          # (con otro hop, la misma escala)
     coarse = out[:, :n // k * k].reshape(3, -1, k).max(2).max(0)
     ref = np.float32(np.percentile(coarse, 99.5) + 1e-9)
     for i, w in enumerate((1.0, 0.85, 0.6)):

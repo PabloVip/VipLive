@@ -36,9 +36,11 @@ from . import partdrag as PD
 from . import waveitem
 from .watch import FolderWatcher
 from .models import DOWNLOAD_PREFIX
-from .workers import (PEAK_RATE, AnalyzeWorker, ExportWorker, Item, ListenWorker, LoadWorker,
-                      MashWorker, MixWorker, RenderWorker, TrackCache, band_peaks, bar_grid,
-                      failure_text, fmt, resolve_params, snap_to_kick)
+from .workers import (FINE_HOP, FINE_RATE, PEAK_RATE, AnalyzeWorker, ExportWorker, FnWorker,
+                      Item, ListenWorker, LoadWorker, MashWorker, MixWorker, RenderWorker,
+                      TrackCache, band_peaks, bar_grid, failure_text, fmt, resolve_params,
+                      snap_to_kick, write_wav)
+from . import gridedit as GE
 from .workers import envelope as _envelope
 
 READY = ("lista", "exportada")
@@ -310,6 +312,12 @@ class SongModel(QAbstractListModel):
 
 # --------------------------------------------------------------------------- controlador
 
+def _click_wav(mix: np.ndarray, beats, nums, wav: str) -> str:
+    """Editar rejilla, «Clic»: el original con el metrónomo encima, en un WAV."""
+    write_wav(GE.with_click(mix, beats, nums, AU.SR), wav)
+    return wav
+
+
 class Controller(QObject):
     curChanged = Signal()
     countChanged = Signal()
@@ -436,6 +444,18 @@ class Controller(QObject):
         self.session_timer.timeout.connect(self.save_session)
         self.restoring = False
         self._last_change, self._last_time = None, 0.0
+        # Editar rejilla (sobre la onda del original)
+        self._grid_edit = False
+        self._grid_dirty = False             # ha cambiado: se monta la versión al acabar
+        self._grid_anchor = None             # (ruta, s): el pulso que se ha colocado el último
+        self._grid_click = False
+        self._taps: list[float] = []
+        self._fine: dict = {}                # ruta -> onda fina del original
+        self._click_gen = 0
+        self._click_wav = None
+        self.click_timer = QTimer(singleShot=True, interval=250)
+        self.click_timer.timeout.connect(self._make_click)
+        self.rhythmChanged.connect(self._grid_changed)
 
     # ------------------------------------------------------------------ sesión
     # La lista de canciones y lo que se ha tocado en cada una se guarda al momento, para
@@ -555,7 +575,7 @@ class Controller(QObject):
         (análisis, montajes, exportación). Devuelve False si algo sigue: entonces no se
         puede dejar que Python destruya esos hilos (Qt aborta y macOS dice que la app
         «se cerró inesperadamente»)."""
-        for t in (self.level_timer, self.render_timer, self.session_timer):
+        for t in (self.level_timer, self.render_timer, self.session_timer, self.click_timer):
             t.stop()
         self.watcher.stop()
         self.player.stop()
@@ -1113,6 +1133,14 @@ class Controller(QObject):
 
     def _set_wave(self, bands):
         """La onda que se ve (versión u original) con su rejilla de compases."""
+        if self._grid_edit and self._orig_on and self.track is not None:
+            # Editar rejilla: la onda fina (si ya está) y sin líneas: las pinta la
+            # interfaz encima, para moverlas al arrastrar
+            fine = self._fine.get(self._cur_path())
+            waveitem.set_wave(bands if fine is None else fine,
+                              PEAK_RATE if fine is None else FINE_RATE, None)
+            self.wave_version += 1
+            return
         bars = None
         if isinstance(self.result, MX.MashResult) and not self._orig_on:
             bars = np.asarray(self.result.bar_times[:-1], float)
@@ -1164,6 +1192,7 @@ class Controller(QObject):
         """Escuchar la canción original en el mismo punto, para comparar (A/B)."""
         if not on:
             self._orig_want = None
+            self._end_grid_edit()            # (O o «Versión»: se acaba de editar la rejilla)
         if on == self._orig_on or not self.result or self.track is None or self._ver is None:
             return
         pos = self._pos_ms() / 1000
@@ -1930,6 +1959,7 @@ class Controller(QObject):
         self.gen += 1
         self.render_timer.stop()
         self.track, self.result, self.env = None, None, None
+        self._end_grid_edit(render=False)
         self._orig_on, self._ver, self._ab_anchor = False, None, None
         self._orig_want = None
         self._result_params = None
@@ -2072,7 +2102,7 @@ class Controller(QObject):
         self._touch()
         self.curChanged.emit()
         self.paramsChanged.emit()
-        self.render_timer.start()
+        self._rerender()
 
     @Slot()
     def undo(self):
@@ -2399,6 +2429,9 @@ class Controller(QObject):
 
     # ------------------------------------------------------------------ escucha
     def _start_render(self):
+        if self._grid_edit:                  # editando la rejilla: se monta al acabar
+            self._grid_dirty = True
+            return
         it = self._cur_item()
         if self.render_error:
             self.render_error = ""
@@ -2472,8 +2505,10 @@ class Controller(QObject):
                 pass
 
     def _rendered(self, gen, r: R.Result, ready):
-        if gen != self.gen or self._superseded(gen):
-            # un montaje que ya no vale
+        if gen != self.gen or self._superseded(gen) or self._grid_edit:
+            # un montaje que ya no vale (o se está editando la rejilla sobre el original:
+            # se vuelve a montar al acabar)
+            self._grid_dirty = self._grid_dirty or self._grid_edit
             self._drop_wav(ready[2] if isinstance(ready, tuple) else None)
             return
         bands, env, wav = ready
@@ -2759,11 +2794,11 @@ class Controller(QObject):
             self.mix_player.play()
 
     # ------------------------------------------------------------------ ritmo
-    def _apply_analysis(self, a: A.Analysis):
+    def _apply_analysis(self, a: A.Analysis, key: str | None = None):
         it = self._cur_item()
         if it is None or it.mash:
             return
-        self._snapshot(it)
+        self._snapshot(it, key)
         it.analysis = a
         self.track.analysis = a
         A.save_grid(it.path, MODEL, a)
@@ -2773,7 +2808,14 @@ class Controller(QObject):
         self.curChanged.emit()
         self.paramsChanged.emit()
         self.rhythmChanged.emit()
-        self.render_timer.start()
+        self._rerender()
+
+    def _rerender(self):
+        """Volver a montar la versión (editando la rejilla, al acabar)."""
+        if self._grid_edit:
+            self._grid_dirty = True
+        else:
+            self.render_timer.start()
 
     @Slot(int)
     def nudge(self, d: int):
@@ -2821,8 +2863,262 @@ class Controller(QObject):
                 return
             t_src = snap_to_kick(self.track.stems["drums"], s.to_src(t_out), 0.07)
         a = self._cur_item().analysis
-        self._apply_analysis(a.with_grid(A.Grid(a.grid.bpm, t_src, "manual", a.grid.var)))
+        self._grid_anchor = (self._cur_item().path, t_src)
+        self._apply_analysis(a.with_grid(replace(a.grid, t0=t_src, source="manual")))
         self.toast.emit(f"«1» marcado en {fmt(t_src)} de la canción original")
+
+    # ------------------------------------------------------------------ editar rejilla
+    # Sobre la onda del original: las líneas de la rejilla se arrastran (mover), doble
+    # clic pone el «1», ⌥ + arrastrar estira el tempo con el ancla quieta (el último pulso
+    # colocado), ← → mueven 1 ms (⇧: 10 ms) y el BPM se escribe, se sube o baja o se
+    # marca con Tap. Cada cambio es un ⌘Z, deja la rejilla «A mano» y se guarda con el
+    # análisis; la versión se vuelve a montar al acabar (Listo, Esc, R u O).
+    gridEditChanged = Signal()
+
+    @Property(bool, notify=gridEditChanged)
+    def gridEdit(self):
+        return self._grid_edit
+
+    @Property(bool, notify=gridEditChanged)
+    def gridClick(self):
+        return self._grid_click
+
+    def _grid_ok(self) -> bool:
+        it = self._cur_item()
+        return bool(it and not it.mash and it.analysis is not None and self.track is not None)
+
+    @Slot(bool)
+    def setGridEdit(self, on: bool):
+        if bool(on) == self._grid_edit:
+            return
+        if not on:
+            self._end_grid_edit()
+            self.setOriginal(False)          # a escuchar cómo queda la versión
+            return
+        it = self._cur_item()
+        if it and it.mash:
+            self.toast.emit("En un mashup, la rejilla se corrige en cada canción")
+            return
+        if not self._grid_ok() or not self.result or self._ver is None:
+            return
+        self._grid_edit = True
+        self._grid_dirty = False
+        self._taps = []
+        if it.path not in self._fine:
+            w = FnWorker(it.path, band_peaks, self.track.mix, FINE_HOP)
+            w.done.connect(self._fine_ready)
+            self.renderers.add(w)
+            w.finished.connect(self._reap)
+            w.start()
+        self.gridEditChanged.emit()
+        if self._orig_on:
+            self._show_orig()
+        else:
+            self.setOriginal(True)
+        self.rhythmChanged.emit()
+
+    @Slot()
+    def toggleGridEdit(self):
+        self.setGridEdit(not self._grid_edit)
+
+    def _end_grid_edit(self, render: bool = True):
+        if not self._grid_edit:
+            return
+        self._grid_edit = False
+        self.click_timer.stop()
+        self._click_gen += 1
+        # (quien acaba vuelve a la versión o cierra la canción: ya no suena el clic)
+        self._drop_wav(self._click_wav)
+        self._click_wav = None
+        self.gridEditChanged.emit()
+        if self._grid_dirty and render:
+            self.render_timer.start()
+        self._grid_dirty = False
+
+    def _show_orig(self, wav: str | None = None):
+        """Vuelve a cargar el original que se ve (con otra onda o con el clic) en el
+        mismo punto."""
+        o = self._orig.get(self._cur_path())
+        if not self._orig_on or o is None:
+            return
+        bands, env, plain = o
+        self._load_audio(bands, env, wav or plain, self._pos_ms() / 1000)
+        self.resultChanged.emit()
+
+    def _fine_ready(self, path, bands):
+        if bands is None:
+            return
+        self._fine = {path: bands}           # solo la de la que se edita
+        if self._grid_edit and path == self._cur_path() and self._orig_on:
+            self._set_wave(None)
+            self.resultChanged.emit()
+
+    @Property("QVariantMap", notify=rhythmChanged)
+    def gridInfo(self):
+        """La rejilla para editarla: pulsos (s), número de compás de cada «1» (0 en los
+        demás), el ancla (el pulso que no se mueve al cambiar el tempo) y su pulso."""
+        if not self._grid_ok():
+            return {}
+        a = self._cur_item().analysis
+        beats, nums = GE.beat_times(a)
+        anchor, phase = self._anchor(beats, nums)
+        return {"beats": [round(float(b), 6) for b in beats], "nums": [int(n) for n in nums],
+                "bpm": round(a.grid.bpm, 2), "var": a.variable, "source": a.grid.source,
+                "anchor": anchor, "phase": phase, "hasRb": a.rb_grid is not None}
+
+    def _anchor(self, beats=None, nums=None) -> tuple[float, int]:
+        """El ancla: el último pulso colocado a mano en esta canción o, si no, el «1» de
+        la rejilla. (s, en qué pulso del compás cae)"""
+        a = self._cur_item().analysis
+        if beats is None:
+            beats, nums = GE.beat_times(a)
+        ga = self._grid_anchor
+        ref = ga[1] if ga and ga[0] == self._cur_path() else a.grid.t0
+        i = GE.nearest(beats, ref)
+        return float(beats[i]), GE.phase_at(nums, i)
+
+    def _grid_set(self, g: A.Grid | None, key: str | None = None, anchor: float | None = None):
+        if g is None or not self._grid_ok():
+            return
+        it = self._cur_item()
+        if anchor is not None:
+            self._grid_anchor = (it.path, float(anchor))
+        self._apply_analysis(it.analysis.with_grid(g), key)
+
+    @Slot(float, float)
+    def gridShift(self, dt: float, grabbed: float = -1.0):
+        """Mueve toda la rejilla dt s (arrastrando la línea que estaba en grabbed)."""
+        if not self._grid_ok() or abs(dt) < 1e-6:
+            return
+        g = self._cur_item().analysis.grid
+        ref = grabbed if grabbed >= 0 else self._anchor()[0]
+        self._grid_set(GE.shifted(g, dt), anchor=ref + dt)
+
+    @Slot(float)
+    def gridNudgeMs(self, ms: float):
+        if not self._grid_ok():
+            return
+        g = self._cur_item().analysis.grid
+        anc = self._anchor()[0]
+        self._grid_set(GE.shifted(g, ms / 1000), "grid_nudge", anc + ms / 1000)
+
+    @Slot(float)
+    def gridSetDownbeat(self, t: float):
+        """El pulso más cercano a t pasa a ser el «1» del compás."""
+        if not self._grid_ok():
+            return
+        a = self._cur_item().analysis
+        beats, _ = GE.beat_times(a)
+        tb = float(beats[GE.nearest(beats, t)])
+        self._grid_set(GE.with_downbeat(a.grid, tb), anchor=tb)
+
+    @Slot()
+    def gridDownbeatHere(self):
+        """«Poner el 1 aquí»: en el pulso más cercano a donde está sonando."""
+        if self._orig_on:
+            self.gridSetDownbeat(self._pos_ms() / 1000)
+
+    @Slot(float, float)
+    def gridStretch(self, t_from: float, t_to: float):
+        """⌥ + arrastrar: el pulso de t_from va a t_to y el ancla se queda quieta."""
+        if not self._grid_ok():
+            return
+        a = self._cur_item().analysis
+        beats, nums = GE.beat_times(a)
+        anchor, phase = self._anchor(beats, nums)
+        n = GE.nearest(beats, t_from) - GE.nearest(beats, anchor)
+        g = GE.stretched(anchor, phase, n, t_to)
+        if g is None:
+            if n == 0:                       # el ancla misma: se mueve todo
+                self.gridShift(t_to - t_from, anchor)
+            return
+        self._grid_set(g, anchor=anchor)
+
+    @Slot(float)
+    def gridSetBpm(self, bpm: float):
+        """BPM escrito: el ancla se queda en su sitio."""
+        if not self._grid_ok() or not bpm or abs(bpm - self._cur_item().analysis.grid.bpm) < 1e-4:
+            return
+        anchor, phase = self._anchor()
+        self._grid_set(GE.rebpm(float(bpm), anchor, phase), "grid_bpm")
+
+    @Slot(float)
+    def gridStepBpm(self, d: float):
+        """± 0,01 o ± 1 BPM, desde lo que hay (a 2 decimales)."""
+        if self._grid_ok():
+            self.gridSetBpm(round(self._cur_item().analysis.grid.bpm + d, 2))
+
+    @Slot(float)
+    def gridScale(self, f: float):
+        """×2 / ÷2: el mismo «1», el doble o la mitad de pulsos (sigue variable si lo era)."""
+        it = self._cur_item()
+        if self._grid_ok():
+            g = it.analysis.grid
+            self._apply_analysis(it.analysis.set_bpm(g.bpm * f))
+
+    @Slot()
+    def gridTap(self):
+        now = time.monotonic()
+        self._taps = (self._taps + [now])[-GE.TAP_KEEP - 1:]
+        bpm = GE.tap_bpm(self._taps)
+        if bpm is not None and self._grid_ok():
+            self.gridSetBpm(bpm)             # (los golpes seguidos: un solo ⌘Z)
+        elif len(self._taps) == 1 or now - self._taps[-2] > GE.TAP_GAP:
+            self.toast.emit("Sigue pulsando Tap (T) al ritmo: el tempo sale al tercer golpe")
+
+    @Slot()
+    def gridFixed(self):
+        """Tempo fijo: una rejilla variable pasa a ser la recta que mejor va con sus pulsos."""
+        if not self._grid_ok():
+            return
+        a = self._cur_item().analysis
+        beats, nums = GE.beat_times(a)
+        self._grid_set(GE.to_fixed(beats, nums, self._anchor(beats, nums)[0]))
+
+    @Slot(bool)
+    def setGridClick(self, on: bool):
+        if bool(on) == self._grid_click:
+            return
+        self._grid_click = bool(on)
+        self.gridEditChanged.emit()
+        if not self._grid_edit:
+            return
+        if on:
+            self._make_click()
+        else:
+            self._click_gen += 1
+            self._show_orig()
+            self._drop_wav(self._click_wav)
+            self._click_wav = None
+
+    def _grid_changed(self):
+        if self._grid_edit and self._grid_click:
+            self.click_timer.start()
+
+    def _make_click(self):
+        """El original con el clic en cada pulso, en un hilo; al llegar, suena en su lugar."""
+        if not (self._grid_edit and self._grid_click and self._grid_ok()):
+            return
+        self._click_gen += 1
+        beats, nums = GE.beat_times(self._cur_item().analysis)
+        w = FnWorker((self._click_gen, self._cur_path()), _click_wav, self.track.mix,
+                     beats, nums, self._wav_name("clic"))
+        w.done.connect(self._click_ready)
+        self.renderers.add(w)
+        w.finished.connect(self._reap)
+        w.start()
+
+    def _click_ready(self, key, wav):
+        gen, path = key
+        if wav is None:
+            return
+        if gen != self._click_gen or not (self._grid_edit and self._grid_click) \
+                or path != self._cur_path() or not self._orig_on:
+            self._drop_wav(wav)
+            return
+        old, self._click_wav = self._click_wav, wav
+        self._show_orig(wav)
+        self._drop_wav(old)
 
     # ------------------------------------------------------------------ salida
     @Slot()

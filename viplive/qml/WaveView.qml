@@ -29,6 +29,14 @@ Item {
     property bool covered: false
     signal seek(real t)
 
+    // ---- Editar rejilla (sobre el original): las líneas se arrastran (GridEdit.qml) y
+    // se puede acercar mucho más (hasta ~0,3 s en pantalla, para ver el golpe)
+    property bool gridEdit: false
+    property var gridInfo: ({})
+    signal gridShift(real dt, real grabbed)
+    signal gridStretch(real fromT, real toT)
+    signal gridDownbeat(real t)
+
     // ---- Inicio y Fin (segundos de la versión entera); trimBars: líneas de compás
     property real trimStart: 0
     property real trimEnd: duration
@@ -82,10 +90,12 @@ Item {
     property real viewLen: duration
     property bool zoomed: false
     property bool follow: true           // la vista sigue al cursor mientras suena
-    readonly property real minLen: Math.min(duration, Math.max(4 * barLen, 2))
+    readonly property real minLen: Math.min(duration, gridEdit ? 0.3 : Math.max(4 * barLen, 2))
     readonly property bool canZoomIn: viewLen > minLen + 0.01
     readonly property string zoomLabel: !zoomed ? "Todo"
-        : (viewLen / barLen >= 1.5 ? Math.round(viewLen / barLen) + " comp." : w.fmt(viewLen))
+        : (viewLen / barLen >= 1.5 ? Math.round(viewLen / barLen) + " comp."
+           : viewLen < 1 ? Math.round(viewLen * 1000) + " ms" : viewLen < 60 ? viewLen.toFixed(1).replace(".", ",") + " s"
+           : w.fmt(viewLen))
     // posición que se pinta: el reproductor avisa cada ~50 ms y entre medias se interpola
     property real shownPos: 0
     property real _stamp: 0
@@ -97,7 +107,7 @@ Item {
     function fmtFine(t) {
         t = Math.max(0, t)
         var s = t % 60
-        return Math.floor(t / 60) + ":" + (s < 10 ? "0" : "") + s.toFixed(viewLen < 20 ? 2 : 1)
+        return Math.floor(t / 60) + ":" + (s < 10 ? "0" : "") + s.toFixed(viewLen < 2 ? 3 : viewLen < 20 ? 2 : 1)
     }
     function clampStart(s, len) { return Math.max(0, Math.min(s, duration - (len === undefined ? viewLen : len))) }
     function inView(t) { return t >= viewStart && t <= viewStart + viewLen }
@@ -537,6 +547,19 @@ Item {
                 last = activeScale
                 if (f > 0 && Math.abs(f - 1) > 1e-4) w.zoomAt(f, centroid.position.x)
             }
+        }
+
+        GridEdit {
+            id: gridEd
+            objectName: "gridEdit"
+            anchors.fill: parent
+            visible: w.gridEdit && w.original && !w.covered
+            wv: w
+            info: w.gridInfo
+            onShift: (dt, grabbed) => w.gridShift(dt, grabbed)
+            onStretch: (f, t) => w.gridStretch(f, t)
+            onDownbeat: (t) => w.gridDownbeat(t)
+            onSeek: (t) => { w.follow = true; w.seek(t) }
         }
 
         // con zoom, si la vista se ha quedado atrás mientras suena: volver al cursor
