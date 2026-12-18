@@ -378,9 +378,9 @@ def test_other_styles_keep_their_old_path(long_song):
     antes (−9, −11, −14) se masterizan igual que siempre."""
     from viplive.audio import master, normalize_lufs, true_peak_limit
     new = dict(intro_bass=False, body_cut=False, beat_stop=False, pool_levels=False,
-               hype_intro=False)
+               hype_intro=False, body_len="normal")
     for name, pr in R.PRESETS.items():
-        if name in (CLASICO, HYPE):
+        if R.base_preset(name) in (CLASICO, HYPE):     # (y sus variantes)
             continue
         p = R.default_params(long_song, name)
         assert {k: getattr(p, k) for k in new} == new and p.outro_source != "next", name

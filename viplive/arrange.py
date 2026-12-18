@@ -50,9 +50,22 @@ ENDINGS = {"echo": "Eco que se apaga", "reverb": "Reverb", "stop": "Frenazo (com
 VOCAL_START = {"voice": "Donde empieza a cantar", "hook": "En el estribillo"}
 OUTRO_SOURCE = {"last": "Los últimos compases cantados", "hook": "El último estribillo",
                 "next": "Lo que sigue tras el corte"}
+# con el tema recortado (body_cut), el estribillo del final es el primero (el gancho)
+OUTRO_SOURCE_CUT = {"next": "La letra que sigue al corte", "hook": "El estribillo",
+                    "last": "Los últimos compases cantados"}
 # En 10 de los 12 live mashups de referencia la intro lleva batería (desde el principio o
 # desde la mitad): así el DJ puede cuadrar la mezcla. Se saca del arranque del tema.
 INTRO_DRUMS = {"none": "No", "half": "2.ª mitad", "all": "Toda"}
+# Cuánto tema queda en un live con el tema recortado (body_cut): las frases candidatas
+# (compases cantados desde que entra la voz hasta el corte, de 8 en 8) y a cuál se acerca
+# (None = al 57 % del original). Nombres en el USB del DJ (307 lives):
+#   normal  32–48, la más cercana al 57 % (las 23 lives alineadas: cuerpo de 37 compases)
+#   short   24–32, hacia 30: «Complet Live Mashup» (53 archivos, 126 s de mediana: 8 de
+#           intro, 0–4 a capela, ~28–32 de tema y 8 a capela)
+#   long    40–56, hacia 48: «(Melodic) Intro + Acapella Out» (79 archivos, ~165 s: unos
+#           48 compases de tema y ~10 a capela)
+BODY_LEN = {"short": "Corto", "normal": "Normal", "long": "Largo"}
+BODY_RANGE = {"short": (24, 32, 30), "normal": (32, 48, None), "long": (40, 56, 48)}
 
 
 @dataclass
@@ -106,6 +119,9 @@ class LiveParams:
     intro_bass: bool = False       # con la batería de la intro, también el bajo («M | BDM»)
     body_cut: bool = False         # el tema se corta en una frase hacia el 57 % del original
                                    # (32–48 compases cantados), sin saltar al último estribillo
+    body_len: str = "normal"       # con body_cut, cuánto tema queda (BODY_LEN): «normal»
+                                   # (lo de antes), «short» (como los Complet) o «long»
+                                   # (como los «Melodic Intro + Acapella Out»)
     beat_stop: bool = False        # al pasar al final a capela, el instrumental para en el «1»
                                    # y deja una cola de eco; la voz sigue seca
     pool_levels: bool = False      # niveles de la receta (melodía sola de la intro, intro con
@@ -190,6 +206,33 @@ PRESETS: dict[str, dict] = {
         vocal_start="voice", intro_bars=8, intro_drums="half", acapella_bars=8, bass_second_half=True,
         build="none", outro_bars=0, ending="fade", vocal_space=0.0),
 }
+
+# Variantes de un estilo (sin tarjeta propia: se eligen junto al selector de tipo, con la
+# tecla D o en Ajustes). Son los formatos de las pools que más tiene el DJ en su USB:
+CLASICO = "Live Mashup (como tus ejemplos)"
+CLASICO_SHORT = "Live Mashup corto (como Complet)"
+CLASICO_LONG = "Live Mashup largo (Intro + Acapella Out)"
+HYPE_INTRO = "Hype Intro"
+HYPE_4 = "Hype Intro de 4 compases"
+HYPE_ACAP = "Hype Intro + final a capela"
+# El Clásico corto, como los «Complet Live Mashup» (53 de 307 lives, 126 s) y el largo,
+# como los «(Melodic) Intro + Acapella Out» (79, ~165 s): solo cambia cuánto tema queda.
+PRESETS[CLASICO_SHORT] = dict(PRESETS[CLASICO], body_len="short")
+PRESETS[CLASICO_LONG] = dict(PRESETS[CLASICO], body_len="long")
+# La Hype Intro con 4 compases de intro (5 de las 27 medidas; 8 en 10) y la que acaba con
+# 8 compases a capela («Hype Intro Acapella Out», 6 de 203 en el USB): el ritmo para en el
+# «1» con eco, como en los live, y la voz se apaga con eco.
+PRESETS[HYPE_4] = dict(PRESETS[HYPE_INTRO], intro_bars=4)
+PRESETS[HYPE_ACAP] = dict(PRESETS[HYPE_INTRO], outro_bars=8, ending="echo", beat_stop=True)
+# estilo → sus variantes, en el orden en que se enseñan (el estilo mismo incluido)
+VARIANTS: dict[str, list[str]] = {CLASICO: [CLASICO_SHORT, CLASICO, CLASICO_LONG],
+                                  HYPE_INTRO: [HYPE_INTRO, HYPE_4, HYPE_ACAP]}
+VARIANT_OF = {v: base for base, vs in VARIANTS.items() for v in vs}
+
+
+def base_preset(name: str | None) -> str | None:
+    """El estilo de una variante (el mismo si no es una variante)."""
+    return VARIANT_OF.get(name, name)
 
 
 @dataclass
@@ -1139,15 +1182,20 @@ def make_openshow(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
 
 # --------------------------------------------------------------------------- receta de las pools
 
-def pool_body_end(t: Track, sb: int, drop: int, eb: int, n_out: int) -> int:
+def pool_body_end(t: Track, sb: int, drop: int, eb: int, n_out: int,
+                  length: str = "normal") -> int:
     """Dónde se corta el tema en un live como los de las pools: al final de una frase de
     8 compases (contando desde que entra la voz) entre 32 y 48 compases cantados, la más
     cercana al 57 % del original (en las 23 alineadas: corte al 57 % [44; 86 %], cuerpo
     de 37 compases). Lo que sigue al corte tiene que tener voz para el final a capela;
-    si la canción es corta, el final a capela son sus últimos compases cantados."""
+    si la canción es corta, el final a capela son sus últimos compases cantados.
+
+    Con length «short» o «long» (BODY_RANGE), otra frase, siempre antes (o después) que
+    la normal si cabe: hacia 30 compases cantados, como los Complet, o hacia 48, como los
+    «Intro + Acapella Out»; si no hay ninguna así, una frase de 8 (o de 4) menos o más
+    que la normal. Si tampoco cabe, la normal."""
     a = t.analysis
     nb = len(a.bar_times) - 1
-    target = 0.575 * nb
     vf = list(a.vocal_frac or [])
     k = max(min(n_out, 8), 1)
 
@@ -1155,16 +1203,37 @@ def pool_body_end(t: Track, sb: int, drop: int, eb: int, n_out: int) -> int:
         seg = vf[c:c + k]
         return float(np.mean(seg)) if seg else 0.0
 
-    for step in (8, 4):                  # frases de 8; si no hay ninguna con voz, de 4
-        cands = [sb + x for x in range(32, 49, step)]
-        ok = [c for c in cands if c >= drop + 8 and c + n_out <= eb and c < nb]
-        good = [c for c in ok if voiced(c) >= 0.4]
-        if good:
-            return min(good, key=lambda c: (abs(c - target), c))
-    ok = [c for c in (sb + x for x in range(32, 49, 8)) if c >= drop + 8 and c + n_out <= eb]
-    if ok:
-        return min(ok, key=lambda c: (abs(c - target), c))
-    return int(np.clip(eb - n_out, drop + 1, max(nb - 1, drop + 1)))
+    def fits(c: int) -> bool:
+        return c >= drop + 8 and c + n_out <= eb and c < nb
+
+    def pick(lo_b: int, hi_b: int, target: float, keep=lambda c: True) -> int | None:
+        for step in (8, 4):              # frases de 8; si no hay ninguna con voz, de 4
+            cands = [sb + x for x in range(lo_b, hi_b + 1, step)]
+            ok = [c for c in cands if fits(c) and keep(c)]
+            good = [c for c in ok if voiced(c) >= 0.4]
+            if good:
+                return min(good, key=lambda c: (abs(c - target), c))
+        return None
+
+    lo_b, hi_b, _ = BODY_RANGE["normal"]
+    normal = pick(lo_b, hi_b, 0.575 * nb)
+    if normal is None:
+        ok = [c for c in (sb + x for x in range(lo_b, hi_b + 1, 8))
+              if c >= drop + 8 and c + n_out <= eb]
+        normal = min(ok, key=lambda c: (abs(c - 0.575 * nb), c)) if ok else \
+            int(np.clip(eb - n_out, drop + 1, max(nb - 1, drop + 1)))
+    if length not in ("short", "long"):
+        return normal
+    lo_b, hi_b, aim = BODY_RANGE[length]
+    sign = -1 if length == "short" else 1
+    keep = (lambda c: c < normal) if sign < 0 else (lambda c: c > normal)
+    c = pick(lo_b, hi_b, sb + aim, keep)
+    if c is None:                        # una frase menos (o más) que la normal
+        c = next((x for x in (normal + sign * 8, normal + sign * 4)
+                  if fits(x) and voiced(x) >= 0.4), None)
+    if c is None:
+        c = next((x for x in (normal + sign * 8, normal + sign * 4) if fits(x)), normal)
+    return c
 
 
 def _pool_cut(t: Track, p: LiveParams, sb: int, drop: int, eb: int
@@ -1180,7 +1249,7 @@ def _pool_cut(t: Track, p: LiveParams, sb: int, drop: int, eb: int
     if p.body_end is not None:
         cut = int(np.clip(p.body_end, lo, max(nb - 1, lo)))
     else:
-        cut = pool_body_end(t, sb, drop, eb, n_out)
+        cut = pool_body_end(t, sb, drop, eb, n_out, p.body_len)
     warn: list[str] = []
     src = p.outro_source
     if src == "hook":

@@ -13,6 +13,10 @@ Glass {
     readonly property bool jump: short && p.short_style === "jump"   // la corta con salto
     readonly property bool os: p.kind === "openshow"        // Open Show
     readonly property bool beat: ext || short || os         // no live (intro y final de DJ)
+    readonly property bool hype: !beat && !!p.hype_intro    // Hype Intro: ritmo y la canción entera
+    readonly property bool live: !beat && !hype             // live mashup (intro melódica y a capela)
+    readonly property bool hasOutro: (p.outro_bars || 0) > 0
+    readonly property var lens: ["short", "normal", "long"]
     readonly property var rh: vl.rhythm
     readonly property var out: vl.output
     readonly property var w: vl.watch
@@ -76,7 +80,7 @@ Glass {
             Card {
                 visible: sheet.has
                 SettingRow {
-                    visible: !sheet.beat
+                    visible: sheet.live
                     label: "La voz entra"
                     Segmented {
                         model: ["Al cantar", "Estribillo"]
@@ -85,24 +89,32 @@ Glass {
                     }
                 }
                 SettingRow {
-                    visible: !sheet.os && (sheet.beat || sheet.p.vocal_start !== "hook")
+                    visible: !sheet.os && !sheet.hype && (sheet.beat || sheet.p.vocal_start !== "hook")
                     label: "Empieza a cantar"; hint: sheet.beat ? "La canción empieza aquí, tras la intro" : "Compás de la canción original"
                     Stepper { value: sheet.p.start_bar || 1; from: 1; to: sheet.p.max_bar || 999; onMoved: (v) => vl.setParam("start_bar", v) }
                 }
                 SettingRow {
-                    label: sheet.os ? "Intro con el estribillo" : sheet.beat ? "Intro con ritmo" : "Intro melódica"
+                    label: sheet.os ? "Intro con el estribillo" : sheet.hype ? "Intro de ritmo"
+                         : sheet.beat ? "Intro con ritmo" : "Intro melódica"
                     hint: sheet.os ? "La mitad voz y pads; luego entran el bajo y los charles"
+                        : sheet.hype ? "Batería y bajo del estribillo: 8 compases, o 4 para entrar antes"
                         : sheet.ext ? "Con 0 se queda la intro original"
                         : sheet.short ? "Con 0 empieza directamente cantando" : ""
                     Stepper { value: sheet.p.intro_bars || 0; step: 4; to: 32; suffix: "comp."; onMoved: (v) => vl.setParam("intro_bars", v) }
                 }
                 SettingRow {
-                    visible: !sheet.beat
+                    visible: sheet.hype && (sheet.p.intro_bars || 0) > 0
+                    label: "Ritmo de la intro debajo de la voz"
+                    hint: "Sigue más bajo hasta que entra el ritmo de la canción"
+                    Toggle { checked: (sheet.p.drums_out || 0) > 0; onToggled: (on) => vl.setParam("drums_out", on ? 2 : 0) }
+                }
+                SettingRow {
+                    visible: sheet.live
                     label: "Voz + melodía"
                     Stepper { value: sheet.p.acapella_bars || 0; step: 4; to: 32; suffix: "comp."; onMoved: (v) => vl.setParam("acapella_bars", v) }
                 }
                 SettingRow {
-                    visible: !sheet.beat
+                    visible: sheet.live
                     label: "Bajo en la 2.ª mitad"
                     Toggle { checked: !!sheet.p.bass_second_half; onToggled: (on) => vl.setParam("bass_second_half", on) }
                 }
@@ -120,19 +132,51 @@ Glass {
                     text: "Escuchar el salto"; onClicked: vl.preview("cut")
                 }
                 SettingRow {
-                    visible: !sheet.os
+                    visible: sheet.hype
+                    label: "Final"; hint: sheet.hasOutro ? "Acaba con sus últimos compases cantados, a capela" : "Acaba como la canción"
+                    Segmented {
+                        objectName: "hypeEnd"
+                        model: ["El de la canción", "A capela"]
+                        currentIndex: sheet.hasOutro ? 1 : 0
+                        onActivated: (i) => vl.setParams(i === 1 ? { outro_bars: 8, ending: "echo", beat_stop: true } : { outro_bars: 0 })
+                    }
+                }
+                SettingRow {
+                    visible: !sheet.os && (!sheet.hype || sheet.hasOutro)
                     label: sheet.beat ? "Final instrumental" : "Final a capela"
                     hint: sheet.ext ? "Con 0 (lo de serie), el tema hasta su propio final"
                         : sheet.short ? "Con 0 acaba con el tema" : ""
                     Stepper { value: sheet.p.outro_bars || 0; step: 4; to: 32; suffix: "comp."; onMoved: (v) => vl.setParam("outro_bars", v) }
                 }
                 SettingRow {
-                    visible: !sheet.beat && (sheet.p.outro_bars || 0) > 0
-                    label: "El final sale de"
-                    Picker { options: vl.choices.outro_source; current: sheet.p.outro_source || ""; onPicked: (k) => vl.setParam("outro_source", k) }
+                    visible: sheet.live && sheet.hasOutro
+                    label: "Cortar el tema"
+                    hint: sheet.p.body_cut && sheet.p.body_end !== null && sheet.p.body_end !== undefined
+                          ? "Corta en el compás " + (sheet.p.body_end + 1) + " de la canción (elige otra vez para que lo busque solo)"
+                        : !sheet.p.body_cut ? "El tema entero antes del final"
+                        : ({ "short": "Unos 30 compases de tema, como los Complet (≈2 min)",
+                             "normal": "Hacia la mitad de la canción, como las pools",
+                             "long": "Unos 48 compases, como los «Intro + Acapella Out»" })[sheet.p.body_len] || ""
+                    Segmented {
+                        objectName: "bodyLen"
+                        model: ["No", "Corto", "Normal", "Largo"]
+                        currentIndex: sheet.p.body_cut ? 1 + Math.max(0, sheet.lens.indexOf(sheet.p.body_len || "normal")) : 0
+                        onActivated: (i) => vl.setBodyLen(i === 0 ? "" : sheet.lens[i - 1])
+                    }
                 }
                 SettingRow {
-                    visible: (sheet.p.outro_bars || 0) > 0 && !sheet.short && (sheet.ext || sheet.p.outro_source !== "hook")
+                    visible: sheet.live && sheet.hasOutro
+                    label: "El final sale de"
+                    Picker {
+                        options: sheet.p.body_cut ? vl.choices.outro_source_cut : vl.choices.outro_source
+                        current: sheet.p.outro_source || ""
+                        onPicked: (k) => vl.setParam("outro_source", k)
+                    }
+                }
+                SettingRow {
+                    visible: sheet.hasOutro && !sheet.short
+                             && (sheet.ext || sheet.hype || sheet.p.outro_source === "last"
+                                 || (!sheet.p.body_cut && sheet.p.outro_source !== "hook"))
                     label: "Termina de cantar"; hint: "Compás de la canción original"
                     Stepper { value: sheet.p.end_bar || 0; from: 1; to: sheet.p.max_bar || 999; onMoved: (v) => vl.setParam("end_bar", v) }
                 }
@@ -153,7 +197,7 @@ Glass {
                 visible: sheet.has
                 SubTitle { text: "Intro" }
                 SettingRow {
-                    visible: !sheet.beat
+                    visible: sheet.live
                     label: "Batería en la intro"; hint: "Del arranque del tema"
                     Segmented {
                         model: ["No", "2.ª mitad", "Toda"]
@@ -162,7 +206,12 @@ Glass {
                     }
                 }
                 SettingRow {
-                    visible: !sheet.beat && !!sheet.p.intro_drums && sheet.p.intro_drums !== "none"
+                    visible: sheet.live && !!sheet.p.intro_drums && sheet.p.intro_drums !== "none"
+                    label: "Bajo en la intro"; hint: "Con la batería, también el bajo"
+                    Toggle { checked: !!sheet.p.intro_bass; onToggled: (on) => vl.setParam("intro_bass", on) }
+                }
+                SettingRow {
+                    visible: sheet.live && !!sheet.p.intro_drums && sheet.p.intro_drums !== "none"
                     label: "Al entrar la voz, la batería"; hint: "Como en las Hype Intro: sigue y se apaga con un filtro"
                     Segmented {
                         model: ["Se corta", "1 comp.", "2 comp."]
@@ -171,7 +220,7 @@ Glass {
                     }
                 }
                 SettingRow {
-                    visible: !sheet.beat && (sheet.p.acapella_bars || 0) > 1
+                    visible: sheet.live && (sheet.p.acapella_bars || 0) > 1
                     label: "La voz entra sola"; hint: "Sin melodía ni bajo los primeros compases"
                     Segmented {
                         model: ["No", "1 comp.", "2 comp."]
@@ -180,7 +229,7 @@ Glass {
                     }
                 }
                 SettingRow {
-                    visible: !sheet.beat
+                    visible: sheet.live
                     label: "Melodía filtrada que se abre"; hint: "Empieza apagada y se abre hasta que entra la voz"
                     Toggle { checked: !!sheet.p.intro_filter; onToggled: (on) => vl.setParam("intro_filter", on) }
                 }
@@ -188,7 +237,7 @@ Glass {
             }
             Card {
                 visible: sheet.has
-                SubTitle { text: sheet.os ? "El drop" : sheet.beat ? "Cuando entra la voz" : "Cuando entra el tema" }
+                SubTitle { text: sheet.os ? "El drop" : sheet.hype ? "Cuando entra la canción" : sheet.beat ? "Cuando entra la voz" : "Cuando entra el tema" }
                 SettingRow {
                     label: "Preparación"
                     Picker { options: vl.choices.build; current: sheet.p.build || "none"; onPicked: (k) => vl.setParam("build", k) }
@@ -215,7 +264,7 @@ Glass {
                     label: "Volumen de los efectos"
                     GlassSlider { width: 130; value: sheet.p.fx_level !== undefined ? sheet.p.fx_level : 0.7; onMoved: (v) => vl.setParam("fx_level", v) }
                 }
-                ListenButton { text: sheet.os ? "Escuchar el drop" : sheet.beat ? "Escuchar la entrada de la voz" : "Escuchar la entrada del tema"; onClicked: vl.preview("drop") }
+                ListenButton { text: sheet.os ? "Escuchar el drop" : sheet.hype ? "Escuchar la entrada de la canción" : sheet.beat ? "Escuchar la entrada de la voz" : "Escuchar la entrada del tema"; onClicked: vl.preview("drop") }
             }
             Card {
                 visible: sheet.has && (sheet.p.outro_bars || 0) > 0
@@ -229,6 +278,11 @@ Glass {
                     visible: !sheet.beat
                     label: "Ambiente en la voz"; hint: "Reverb y eco en el final a capela"
                     GlassSlider { width: 130; value: sheet.p.vocal_space || 0; onMoved: (v) => vl.setParam("vocal_space", v) }
+                }
+                SettingRow {
+                    visible: !sheet.beat
+                    label: "Parada del ritmo con eco"; hint: "Al empezar el final, el ritmo para en el «1» y deja eco; la voz sigue"
+                    Toggle { checked: !!sheet.p.beat_stop; onToggled: (on) => vl.setParam("beat_stop", on) }
                 }
                 ListenButton { text: "Escuchar el final"; onClicked: vl.preview("end") }
             }
