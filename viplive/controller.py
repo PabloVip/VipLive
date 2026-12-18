@@ -2893,7 +2893,8 @@ class Controller(QObject):
     def separateAt(self, row: int):
         """Clic derecho → «Separar en stems»: solo los cuatro stems de la canción
         (voz, batería, bajo y melodía), sin hacer la versión. Con el tempo y el tono que
-        tenga puestos y el volumen de Ajustes."""
+        tenga puestos y el volumen de Ajustes (o el del original si el tipo elegido se
+        queda a su volumen: extended, corta y open show; export.stems_audio)."""
         it = self._ready_song(row)
         if it is None:
             self.toast.emit("Espera a que la canción esté lista")

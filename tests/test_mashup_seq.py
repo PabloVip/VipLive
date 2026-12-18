@@ -549,6 +549,9 @@ def test_seq_b_entering_at_bar_zero(voice, monkeypatch):
     a.hooks = [a.bar_times[0] + 0.01] + list(a.hooks)
     span = MX.beat_span(tb)
     monkeypatch.setattr(MX, "beat_span", lambda t: (0, span[1]))   # (con ritmo desde el 0)
+    # (B entra donde lo haría con el puente de serie, aunque vaya sin él: sin compases de
+    # base que pedir antes, entra en el primer estribillo, el del compás 0)
+    monkeypatch.setattr(MX, "BRIDGE_BARS", 0)
     p = MX.MashParams(structure="seq", bridge_bars=0, clean_vocals=False)
     assert MX.plan(voice, tb, p).take == 0
     r = MX.render(voice, tb, p, master=False)

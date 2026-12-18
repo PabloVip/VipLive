@@ -401,8 +401,12 @@ def plan(ta: R.Track, tb: R.Track, p: MashParams) -> Plan:
         n_a = int(max(4, min(n_a, 4 * ((e_a - s_a) // 4) or 4)))
         n = int(round(n_a * m))                       # en compases de B
         # B entra en el «1» de un estribillo suyo (si no tiene, donde empieza a cantar);
-        # el primero con al menos 16 compases de base de verdad antes
-        cands = [h for h in hooks_b if h - first >= min(n, 16)] or \
+        # el primero con al menos 16 compases de base de verdad antes (o los de la voz de
+        # A de serie, si son menos). Con los de serie, no con los elegidos: así, al
+        # arrastrar el borde de A, B entra en el mismo sitio y lo de después solo se
+        # desplaza (la base que falte bajo la voz va en bucle, como siempre)
+        n_auto = int(max(4, min(auto_a_bars(ta, s_a), 4 * ((e_a - s_a) // 4) or 4)))
+        cands = [h for h in hooks_b if h - first >= min(int(round(n_auto * m)), 16)] or \
             [h for h in hooks_b if h > first] or [max(b.first_vocal_bar, first)]
         take = int(cands[0])
         # la base bajo la voz de A: lo que suena justo antes en B (si no llega, su
@@ -444,7 +448,11 @@ def plan(ta: R.Track, tb: R.Track, p: MashParams) -> Plan:
     if take is not None and secs and secs[-1].kind == MASH_B:
         # con el tempo de la voz la base se estira entera después (scale)
         sc = tp.rate if p.tempo == "a" and abs(tp.rate - 1) > 1e-4 else 1.0
-        e = _tail_end(tb, take, secs[-1].out_start * sc, 1 / sc, p)
+        t_b = secs[-1].out_start
+        q = _budget_params(p, "over")
+        if q is not None:                         # dónde entraría B con las partes de serie
+            t_b = next(s for s in plan(ta, tb, q).sections if s.kind == MASH_B).out_start
+        e = _tail_end(tb, take, t_b * sc, 1 / sc, p)
         if e is not None:
             secs[-1] = R.Section(MASH_B, take, e, ("mix",))
             outro = _inst(R._beat_outro(tb, take, e, int(p.outro_bars))) if p.outro_bars else []
@@ -484,6 +492,27 @@ def _drop_last(secs: list[R.Section], k: int, fn=_no_bass) -> list[R.Section]:
             out.append(replace(s, b1=cut))
             left = 0
     return out[::-1]
+
+
+# Lo que se ajusta arrastrando bordes en la vista de pistas (partdrag) en cada
+# estructura, con su valor de serie. Para decidir dónde acaba B (max_len) cuentan los de
+# serie, no los elegidos: si no, al alargar A o el puente cabría un estribillo menos de B
+# (o uno más al acortarlos) y la versión cambiaría más de lo arrastrado. Así arrastrar es
+# siempre un «ripple» exacto; la versión puede pasar de max_len lo que se haya alargado.
+DRAGGED = {"over": {"intro_bars": INTRO_BARS, "a_bars": 0},
+           "seq": {"a_bars": 0, "bridge_bars": BRIDGE_BARS}}
+
+
+def _budget_params(p: MashParams, structure: str, dragged: dict | None = None
+                   ) -> MashParams | None:
+    """Los ajustes con las partes que se arrastran de serie (y sin max_len, para no
+    volver a acortar), o None si ya son esos o no hay max_len."""
+    if not p.max_len:
+        return None
+    d = DRAGGED[structure] if dragged is None else dragged
+    if all(getattr(p, k) == v for k, v in d.items()):
+        return None
+    return replace(p, max_len=0, **d)
 
 
 def _tail_end(tb: R.Track, take: int, t_before: float, rate: float, p: MashParams
@@ -557,10 +586,13 @@ def _plan_seq(ta: R.Track, tb: R.Track, p: MashParams, tp: TempoPlan, kp: KeyPla
     if a1 + x_a > nba:
         a1 = max(nba - x_a, a0 + 1)
 
-    # B entra en el «1» de su estribillo (el primero con base para el puente antes)
+    # B entra en el «1» de su estribillo (el primero con base para el puente antes). Con
+    # el puente de serie, no con el elegido: al arrastrar su borde, B entra en el mismo
+    # sitio y lo de después solo se desplaza (si falta base, el puente la repite)
     first, last = beat_span(tb)
     hooks_b = [h for h in b.hook_bars() if h < nbb - 4]
-    cands = [h for h in hooks_b if h - first >= min(bridge, 16)] or \
+    need = min(BRIDGE_BARS, 16) if mode == "same" else 0
+    cands = [h for h in hooks_b if h - first >= need] or \
         [h for h in hooks_b if h > first] or [max(b.first_vocal_bar, first)]
     take = int(cands[0])
     bsecs: list[R.Section] = []
@@ -634,7 +666,12 @@ def _plan_seq(ta: R.Track, tb: R.Track, p: MashParams, tp: TempoPlan, kp: KeyPla
         return t0
     t_take = place(bsecs, t)
     trimmed = False
-    e = _tail_end(tb, take, t_take, rate_b, p)
+    t_b = t_take
+    q = _budget_params(p, "seq")
+    if q is not None:                         # dónde entraría B con A y el puente de serie
+        t_b = next(s for s in _plan_seq(ta, tb, q, tp, kp, []).sections
+                   if s.kind == MASH_B).out_start
+    e = _tail_end(tb, take, t_b, rate_b, p)
     tail = [R.Section(MASH_B, take, e if e is not None else nbb, ("mix",))]
     if e is not None:
         trimmed = True

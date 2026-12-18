@@ -208,3 +208,30 @@ def test_worker_stems_job(quiet, tmp_path):
     assert finished == [1] and not done and w.n_stems == 1
     assert w.stems_dir == str(tmp_path / "synth (Stems)")
     assert len(list(Path(w.stems_dir).iterdir())) == 4
+
+
+@pytest.mark.parametrize("preset", ["Extended", "Short Edit", "Open Show"])
+def test_keep_level_kinds_stems_at_original_level(quiet, loud, preset):
+    """Con una versión que se queda al volumen del original (extended, corta, open
+    show), las pistas también: sin la ganancia a LUFS (antes se normalizaban aunque la
+    versión no) y con el techo en el pico real del original, así juntas siguen sumando
+    la canción tal cual. Con un live, a p.lufs como antes."""
+    from dataclasses import replace
+    t = make_track(quiet)
+    p = replace(R.default_params(t, preset), lufs=-8.0)
+    assert R.keeps_level(p)
+    xs, g = X.stems_audio(t, p)
+    assert g == 1.0
+    s = sum(xs.values())
+    assert np.max(np.abs(s - t.mix)) < 1e-5
+    # el live sí sube a −8 LUFS
+    xl, gl = X.stems_audio(t, replace(R.LiveParams(), lufs=-8.0))
+    assert gl > 1.5 and AU.lufs(sum(xl.values())) > AU.lufs(s) + 3
+    # alto (picos por encima de −1 dBTP): el techo es el pico del original, no −1
+    tl = make_track(loud)
+    xs, g = X.stems_audio(tl, replace(p, lufs=-14.0))
+    s = sum(xs.values())
+    assert g == 1.0
+    assert AU.true_peak(s) <= AU.true_peak(tl.mix) * 1.001
+    assert AU.true_peak(s) > CEIL
+    assert abs(AU.lufs(s) - AU.lufs(tl.mix)) < 0.1
