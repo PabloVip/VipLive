@@ -222,7 +222,30 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   rekordbox, al Finder o a cualquier app. Con clic derecho, «Mostrar la versión exportada».
   Al terminar una exportación con la app en segundo plano, su icono salta en el Dock.
 - **Rejilla**: la de VipLive (ajustada al bombo) o la de rekordbox, si la canción ya está
-  analizada allí. Se corrige a mano con los botones de pulso y ×2 / ÷2.
+  analizada allí. Se corrige a mano en **Editar rejilla** (botón «Rejilla» junto al zoom,
+  o R), como el modo de edición de rejilla de rekordbox: se pasa a la onda del original
+  (más fina, para ver dónde empieza cada golpe; se puede acercar hasta ~0,3 s) con las
+  líneas de los pulsos encima, los «1» en rojo con su número de compás.
+  - **Mover**: arrastrar cualquier línea corre toda la rejilla, sin imán, al milisegundo;
+    ← → la mueven 1 ms (⇧: 10 ms).
+  - **El «1»**: doble clic en una línea, o «Poner el 1 aquí» (el pulso más cercano a lo
+    que suena): cambia qué pulso es el «1», no el tempo. G sigue marcándolo en el bombo.
+  - **Tempo**: el BPM con 2 decimales (escrito, −1 / −0,01 / +0,01 / +1), ×2 / ÷2 y
+    **Tap** (T: el tempo de los últimos golpes). El **ancla** (el rombo dorado: el último
+    pulso colocado, o el «1» de la rejilla) no se mueve al cambiar el tempo; con **⌥ +
+    arrastrar** otra línea se estira la rejilla desde el ancla (lo más preciso: el ancla en
+    el primer golpe y estirar desde uno del final).
+  - **Clic**: un metrónomo en cada pulso (más agudo en el «1») encima de la canción, en la
+    muestra exacta, para oír si va con la rejilla.
+  - **Tempo variable** (la rejilla sigue los pulsos reales): se puede mover y cambiar el
+    «1»; cambiar el BPM o estirarla la deja de tempo fijo, como «Tempo fijo» (la recta que
+    mejor pasa por sus pulsos). No se mueven pulsos sueltos.
+  - «Automática» y «rekordbox» vuelven a esas rejillas. Cada cambio se deshace con ⌘Z,
+    deja la rejilla «A mano» y se guarda con el análisis de la canción: se conserva al
+    abrirla otro día, cuando se reanaliza la rejilla automática, con el BPM del archivo y
+    con «Aplicar a todas» (no se copia). Al acabar (Listo, Esc, R u O) se vuelve a montar
+    la versión con la rejilla nueva (las partes van con los compases), y la exportación y
+    el XML de rekordbox la usan.
 
 - **Mashup de dos canciones** (clic derecho en una canción → «Mashup con…» → la otra). Sale
   en la lista como «A x B (Mashup)» y se escucha, se ve y se exporta como cualquier

@@ -70,6 +70,13 @@ ApplicationWindow {
 
     Shortcut { sequence: "Space"; enabled: !overwrite.shown && !quitAsk.shown; onActivated: vl.togglePlay() }
     Shortcut { sequence: "G"; onActivated: vl.markOne() }
+    // Editar rejilla (R): ← → la mueven 1 ms (⇧: 10 ms), T es Tap
+    Shortcut { sequence: "R"; enabled: win.ready && win.cur.kind !== "mashup"; onActivated: vl.toggleGridEdit() }
+    Shortcut { sequence: "Left"; enabled: vl.gridEdit; onActivated: vl.gridNudgeMs(-1) }
+    Shortcut { sequence: "Right"; enabled: vl.gridEdit; onActivated: vl.gridNudgeMs(1) }
+    Shortcut { sequence: "Shift+Left"; enabled: vl.gridEdit; onActivated: vl.gridNudgeMs(-10) }
+    Shortcut { sequence: "Shift+Right"; enabled: vl.gridEdit; onActivated: vl.gridNudgeMs(10) }
+    Shortcut { sequence: "T"; enabled: vl.gridEdit; onActivated: vl.gridTap() }
     Shortcut { sequences: [StandardKey.Open]; onActivated: vl.openFiles() }
     Shortcut { sequence: "Ctrl+E"; onActivated: vl.exportCurrent() }
     Shortcut { sequence: "Ctrl+Shift+E"; enabled: vl.readyCount > 1 && !vl.busy; onActivated: vl.exportAll() }
@@ -97,7 +104,7 @@ ApplicationWindow {
     Shortcut { sequences: ["0", "Ctrl+0"]; enabled: wave.visible; onActivated: wave.fit() }
     Shortcut { sequence: "M"; enabled: vl.count > 1; onActivated: vl.mix.state === "idle" ? vl.mixWithNext(-1) : vl.stopMix() }
     Shortcut { sequences: ["?", "Shift+?", StandardKey.HelpContents]; onActivated: help.shown = !help.shown }
-    Shortcut { sequence: "Esc"; onActivated: { sheet.open = false; overwrite.shown = false; quitAsk.shown = false; help.shown = false; vl.stopMix() } }
+    Shortcut { sequence: "Esc"; onActivated: { if (vl.gridEdit && !sheet.open && !help.shown && !overwrite.shown && !quitAsk.shown) vl.setGridEdit(false); sheet.open = false; overwrite.shown = false; quitAsk.shown = false; help.shown = false; vl.stopMix() } }
 
     Backdrop {
         id: backdrop
@@ -953,7 +960,7 @@ ApplicationWindow {
             objectName: "wave"
             visible: win.ready && vl.duration > 0
             anchors.left: parent.left; anchors.right: parent.right
-            anchors.top: parent.top; anchors.bottom: transport.top
+            anchors.top: parent.top; anchors.bottom: gridBar.visible ? gridBar.top : transport.top
             anchors.margins: 20; anchors.bottomMargin: 10
             sections: vl.sections
             cues: vl.cues
@@ -975,6 +982,12 @@ ApplicationWindow {
             // los bordes de las partes se arrastran (también en la vista de pistas)
             edges: vl.partEdges
             onDragPart: (id, d) => { if (!vl.dragPart(id, d)) clearDrag() }
+            // Editar rejilla (R)
+            gridEdit: vl.gridEdit
+            gridInfo: vl.gridEdit ? vl.gridInfo : ({})
+            onGridShift: (dt, grabbed) => vl.gridShift(dt, grabbed)
+            onGridStretch: (f, t) => vl.gridStretch(f, t)
+            onGridDownbeat: (t) => vl.gridSetDownbeat(t)
             // con la vista de pistas, la onda sigue debajo (lleva el zoom, el cursor y el
             // imán del Inicio y el Fin)
             opacity: lanes.visible ? 0 : 1
@@ -1044,6 +1057,16 @@ ApplicationWindow {
             }
         }
 
+        // Editar rejilla: BPM, Tap, el «1», clic… (encima de los controles de escuchar)
+        GridEditBar {
+            id: gridBar
+            objectName: "gridBar"
+            visible: wave.visible && vl.gridEdit
+            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: transport.top
+            anchors.leftMargin: 20; anchors.rightMargin: 20; anchors.bottomMargin: 6
+            height: implicitHeight
+        }
+
         RowLayout {
             id: transport
             visible: wave.visible
@@ -1070,7 +1093,8 @@ ApplicationWindow {
                 // ocupa el hueco y se pega a la derecha (con un espaciador al lado, el
                 // reparto del RowLayout lo cortaba aunque sobrase sitio); corto, y si aun
                 // así no cabe, no se ve: entero en «?»
-                text: vl.original ? "Estás escuchando la canción original"
+                text: vl.gridEdit ? "Arrastra una línea: mover · ⌥: estirar el tempo · doble clic: el «1» · ← →: 1 ms"
+                    : vl.original ? "Estás escuchando la canción original"
                     : wave.zoomed ? "Arrastra o desliza para moverte"
                     : vl.trimmed ? "Arrastra el Inicio o el Fin para moverlos"
                     : lanes.visible ? "Pulsa un clip para escucharlo · clic derecho: Inicio y Fin"
@@ -1097,6 +1121,14 @@ ApplicationWindow {
                 onActivated: (i) => vl.setLanesView(i === 1)
                 HoverHandler { id: viewHover }
                 ToolTipLite { text: "Ver la versión como onda o como pistas (V)"; show: viewHover.hovered }
+            }
+            GlassButton {
+                objectName: "gridBtn"
+                visible: win.cur.kind !== "mashup" && !vl.gridEdit
+                size: 30; fontSize: 12; iconSize: 14
+                icon: "wave"; text: "Rejilla"
+                tip: "Corregir la rejilla a mano sobre el original (R)"
+                onClicked: vl.setGridEdit(true)
             }
             ZoomControl {
                 label: wave.zoomLabel

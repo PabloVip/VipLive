@@ -333,6 +333,12 @@ Glass {
                 }
                 GlassButton {
                     Layout.fillWidth: true
+                    icon: "wave"; text: "Editar la rejilla a mano (R)"
+                    size: 32; fontSize: 12
+                    onClicked: { sheet.open = false; vl.setGridEdit(true) }
+                }
+                GlassButton {
+                    Layout.fillWidth: true
                     icon: "target"; text: "Marcar el «1» donde suena ahora (G)"
                     size: 32; fontSize: 12
                     onClicked: vl.markOne()
