@@ -908,9 +908,14 @@ def _render_seq(ta: R.Track, tb: R.Track, p: MashParams, pl: Plan, master: bool,
 
     # volumen: A como B (las canciones de pool salen más fuertes que una de rock)
     a_lo, a_hi = int(max(asecs[0].src_start, 0) * SR), int(asecs[-1].src_end * SR)
-    b_lo = int(sb.src_start * SR)
+    # (B puede entrar en el compás 0, que suele empezar antes del archivo: un índice
+    # negativo cortaría por el final y dejaría el trozo vacío)
+    b_lo = int(max(sb.src_start, 0) * SR)
     b_hi = int(min(sb.src_end, sb.src_start + 60) * SR)
-    la, lb = lufs(ta.mix[:, a_lo:a_hi]), lufs(tb.mix[:, b_lo:b_hi])
+
+    def _lufs(x: np.ndarray) -> float:
+        return lufs(x) if x.shape[1] > SR // 2 else float("-inf")
+    la, lb = _lufs(ta.mix[:, a_lo:a_hi]), _lufs(tb.mix[:, b_lo:b_hi])
     g_a = float(np.clip(lb - la, -MATCH_DB, MATCH_DB)) if np.isfinite(la) and np.isfinite(lb) else 0.0
 
     # 1. A: su mezcla y, donde va sin bombo ni bajo, sus stems; cada compás en su sitio

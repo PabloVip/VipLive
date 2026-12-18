@@ -537,3 +537,19 @@ def test_mashup_options_in_the_window(voice, ramp, tmp_path, monkeypatch):
     assert not warns, warns
     win.close()
     assert app is not None
+
+
+def test_seq_b_entering_at_bar_zero(voice, monkeypatch):
+    """«Primero A, luego B» sin puente con B entrando en su compás 0 (estribillo al
+    principio; ese compás empieza antes del archivo): antes, el volumen de B se medía en
+    un trozo vacío (índice negativo) y el montaje fallaba."""
+    tb = base(94)
+    a = tb.analysis
+    assert a.bar_times[0] < 0
+    a.hooks = [a.bar_times[0] + 0.01] + list(a.hooks)
+    span = MX.beat_span(tb)
+    monkeypatch.setattr(MX, "beat_span", lambda t: (0, span[1]))   # (con ritmo desde el 0)
+    p = MX.MashParams(structure="seq", bridge_bars=0, clean_vocals=False)
+    assert MX.plan(voice, tb, p).take == 0
+    r = MX.render(voice, tb, p, master=False)
+    assert np.isfinite(r.audio).all() and np.abs(r.audio).max() > 0.01
