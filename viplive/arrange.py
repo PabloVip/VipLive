@@ -541,12 +541,15 @@ def _mostly_silent(t: Track, stems: tuple[str, ...], b: int) -> bool:
     return _silent_head(x) >= x.shape[1] // 2
 
 
+LOOP_POS = 0.44         # de dónde sale el bucle de la intro del extended (mediana)
+
+
 def intro_loop_bar(t: Track, sb: int, eb: int) -> int:
     """De dónde sale el bucle de la intro del extended: 4 compases (en la rejilla de 4 de
     sus estribillos) con batería, bajo y melodía a su nivel. En los extended de
-    referencia el bucle sale de un estribillo o de la mitad del tema (posición mediana
-    0,44; Tu Príncipe del último estribillo), no del arranque: se prefiere el último
-    estribillo que lo cumpla; si no, el tramo así más cerca de la mitad; si no, beat_bar."""
+    referencia el bucle sale de un estribillo o de la mitad del tema, no del arranque
+    (posición mediana 0,44 del tema; p25 0,16, p75 0,56): el estribillo que lo cumpla más
+    cerca de ahí; si no, el tramo así más cerca de ahí; si no, beat_bar."""
     a = t.analysis
     nb = len(a.bar_times) - 1
     ld, rd = _stem_levels(t, "drums")
@@ -556,13 +559,12 @@ def intro_loop_bar(t: Track, sb: int, eb: int) -> int:
     def full(b0: int) -> bool:
         return b0 >= 0 and b0 + 4 <= nb and all(
             ld[i] > rd - 6 and lb[i] > rb - 8 and lo[i] > ro - 10 for i in range(b0, b0 + 4))
-    for r in reversed(chorus_runs(a)):
-        for b0 in range(max(r[0], sb), r[1] - 3, 4):
-            if full(b0):
-                return b0
-    cands = [b for b in range(sb, nb - 3, 4) if full(b)]
+    where = lambda b: abs((b + 2) / max(nb, 1) - LOOP_POS)
+    cands = [b0 for r in chorus_runs(a) for b0 in range(max(r[0], sb), r[1] - 3, 4) if full(b0)]
+    if not cands:
+        cands = [b for b in range(sb, nb - 3, 4) if full(b)]
     if cands:
-        return min(cands, key=lambda b: abs(b / max(nb, 1) - 0.45))
+        return min(cands, key=where)
     return beat_bar(t, sb, eb)
 
 
@@ -646,38 +648,54 @@ def _beat_outro(t: Track, start: int, eb: int, n_out: int,
     return secs
 
 
-END_LOOP = 4            # compases de ritmo que se repiten si el final propio no tiene batería
+END_LOOP = 4            # compases de ritmo que se añaden si el tema acaba en seco
 
 
 def ending_loop(t: Track, sb: int) -> tuple[int, int] | None:
-    """¿Hace falta repetir ritmo al final del extended? Los extended de referencia dejan
+    """¿Hace falta añadir ritmo al final del extended? Los extended de referencia dejan
     el final propio del tema (16 de 16) y solo 2 de 16 añaden 4 compases de ritmo: los
-    que, tras la última voz, apenas tienen batería para mezclar. Si después de la última
-    voz quedan menos de 4 compases con batería a su nivel, devuelve (x, e): en el compás
-    x (tras el último compás con batería, en la frase de 4) se repite el instrumental de
-    los 4 compases [e − 4, e) y el tema sigue desde x hasta su final (e = x si esos 4
-    tienen ritmo: suena como si la frase se repitiera). None si no hace falta."""
+    temas que acaban en seco, a todo volumen, justo con la voz (Dale Comba, Llegamos).
+    Los que acaban con su cola (bajan, se apagan o se quedan con la melodía: Columbia, Tu
+    Príncipe, El Teléfono, Eenie Meenie) se dejan tal cual. Si tras la última voz quedan
+    menos de 4 compases con batería y el último compás suena a todo volumen (mezcla y
+    batería a su nivel), devuelve (x, e): tras el final (x = último compás) se repite el
+    instrumental de los 4 compases [e − 4, e) con ritmo. None si no hace falta."""
     a = t.analysis
     nb = len(a.bar_times) - 1
+    if nb - sb < 2 * END_LOOP or not a.has_vocals:
+        return None
     lev, ref = _drum_levels(t)
+    mlev, mref = _mix_levels(t)
     lv = int(np.clip(a.last_vocal_strong, sb, nb - 1))
     drum = [i for i in range(lv + 1, nb) if lev[i] > ref - 10]
-    if len(drum) >= END_LOOP or not a.has_vocals:
+    if len(drum) >= END_LOOP:
         return None
-    x = (max(drum) + 1) if drum else lv + 1
-    if (x - sb) % 4 and x - (x - sb) % 4 > lv:      # en la frase de 4 si no corta la voz
-        x -= (x - sb) % 4
-    x = int(np.clip(x, sb + END_LOOP, nb))
     bt = a.bar_times
+    k = nb - 1                       # el último compás con música (el de la rejilla puede
+    if bt[nb] - a.duration > 0.5 * (bt[nb] - bt[nb - 1]):   # pasar del final del archivo)
+        k = nb - 2
+    if not (mlev[k] > mref - 4 and lev[k] > ref - 6):
+        return None                  # acaba con su cola: se deja como está
 
-    def steady(k: int) -> bool:
-        q = (bt[k] - bt[k - 1]) / 4
-        return all(lev[i] > ref - 10 for i in range(k - END_LOOP, k)) and \
-            level_db(t.stems["drums"], bt[k] - q, bt[k]) > ref - 10
-    e = next((k for k in range(x, sb + END_LOOP - 1, -4) if steady(k)), None)
+    def steady(j: int) -> bool:
+        q = (bt[j] - bt[j - 1]) / 4
+        return all(lev[i] > ref - 10 for i in range(j - END_LOOP, j)) and \
+            level_db(t.stems["drums"], bt[j] - q, bt[j]) > ref - 10
+    e = next((j for j in range(k + 1, sb + END_LOOP - 1, -4) if steady(j)), None)
     if e is None:
-        return None                     # no hay ritmo que repetir: se queda como acaba
-    return x, e
+        return None
+    return nb, e
+
+
+def _mix_levels(t: Track) -> tuple[list[float], float]:
+    """Nivel de la mezcla en cada compás y su nivel «normal» (percentil 90)."""
+    bars = t.analysis.bar_times
+    key = ("mix-levels",) + tuple(bars)
+    if key not in t._loud:
+        lev = [level_db(t.mix, bars[i], bars[i + 1]) for i in range(len(bars) - 1)]
+        t._loud[key] = (lev, float(np.percentile(lev, 90)) if lev else -60.0)
+    lev, ref = t._loud[key]
+    return list(lev), ref
 
 
 def make_extended(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
@@ -705,8 +723,6 @@ def make_extended(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
             secs.append(Section(FULL, song_start, x, ("mix",)))
             secs.append(Section(BEAT_OUTRO, e - END_LOOP, e, INSTRUMENTAL,
                                 note="ritmo para mezclar"))
-            if x < nb:
-                secs.append(Section(FULL, x, nb, ("mix",), note="final del tema"))
     if not a.has_vocals:
         warn.append("No encuentro voz en esta canción: el extended empieza en el compás 1.")
     return _timeline(secs, a), warn

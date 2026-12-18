@@ -32,22 +32,57 @@ La lista de canciones y lo que hayas tocado en cada una se guarda solo: al volve
 la app sigue como la dejaste. Con clic derecho en una canción puedes verla en el Finder o
 quitarla; la papelera de arriba quita las ya exportadas o vacía la lista.
 
-**Extended** (estilo aparte): la canción entera con 8 compases de intro y 8 de final
-instrumentales para mezclar, como los extended de DJ (medido en 13 de ellos). La intro
-empieza con un compás de batería sola y sigue con el ritmo del tema sin voz; el final
-sigue con el instrumental donde la voz se va y acaba apagándose. Si la canción ya trae
-8 compases con ritmo antes de la voz, se respeta su intro. Se exporta como
-« (Extended)». Con 0 compases se deja la intro o el final original. Con «También la
-versión Extended» (Ajustes → Al exportar) cada live mashup sale también en extended.
+**Extended** (estilo aparte): como los extended de las pools (16 pares edit/original del
+USB del DJ, alineados compás a compás): 8 compases de intro nueva y **la canción entera
+hasta su propio final**. La intro es un bucle de 4 compases del instrumental (batería,
+bajo y melodía, sin la voz) de un estribillo —el último que tiene todo a su nivel; en las
+referencias el bucle sale de un estribillo o de la mitad del tema, y 12 de 13 no empiezan
+con un compás de batería sola—, y la voz entra en el compás 8, como en el original (lo que
+había antes de que cante se cambia por la intro). El final es el del tema (16 de 16
+llegan a su último compás y 14 no añaden nada): solo si tras la última voz quedan menos de
+4 compases con batería, se repiten 4 compases de ritmo justo después (en la frase; así lo
+hacen 2 de 16) y sigue el final propio. Así dura unos 10 s más que el original, como los de
+referencia. Si la canción ya trae 8 compases con ritmo antes de la voz, se respeta su
+intro. Con «Final instrumental» de más de 0 compases (Ajustes) vuelve el final de DJ de
+antes: la canción hasta que acaba la voz y esos compases de instrumental. Se exporta como
+« (Extended)». Con «También la versión Extended» (Ajustes → Al exportar) cada live
+mashup sale también en extended.
 
-**Corta** (short edit, como las de las DJ pools): lo esencial del tema para pinchar más
-canciones por hora, unos 2–2:45 min. 8 compases de intro con ritmo, la 1.ª estrofa y el
-1.er estribillo, un salto al último estribillo y 8 compases de final instrumental: se
-quitan la 2.ª estrofa, el puente y los estribillos repetidos. El salto se hace en una
-línea de compás, en el sitio (entre los inicios de frase de 4 compases) donde menos se
-nota: se compara la armonía de cada pulso para que lo que suena después del salto sea lo
-mismo que venía en el original. En Ajustes se eligen los estribillos (1, 2 o 3) y hay un
-botón para escuchar el salto. Se exporta como « (Short Edit)».
+**Corta** (short edit, como las de las DJ pools), dos estilos junto a «Corta»:
+- **Seguida** (de serie): como las cortas de las pools (7 de 8 recortadas no tienen ningún
+  salto; Mi Lova 8+28+8, Tamo Loco 8+40+8, Sufriendo 8+28+8): 8 compases de batería y bajo
+  (del arranque del bloque), un bloque seguido de 28 a 40 compases que empieza donde el
+  tema está a tope (batería, bajo y voz a su nivel, en la frase de 4 de los estribillos) y
+  acaba en un final de frase justo antes de una bajada (el compás siguiente pierde el bombo
+  o el bajo; si no hay, al final de un estribillo o a los 32), y 8 compases de batería y
+  bajo. 44–56 compases: 1:25–2 min.
+- **Con salto**: 8 compases de intro con ritmo, la 1.ª estrofa y el 1.er estribillo, un
+  salto al último estribillo y 8 compases de final instrumental: se quitan la 2.ª estrofa,
+  el puente y los estribillos repetidos. El salto se hace en una línea de compás, en el
+  sitio (entre los inicios de frase de 4 compases) donde menos se nota: se compara la
+  armonía de cada pulso para que lo que suena después del salto sea lo mismo que venía en
+  el original. En Ajustes se eligen los estribillos (1, 2 o 3) y hay un botón para escuchar
+  el salto.
+
+Las dos se exportan como « (Short Edit)» y el final de lo cantado se arrastra en las dos.
+
+**Open Show** (4.º tipo del selector, para abrir la sesión o el show; 18 open shows del USB
+medidos): una intro de 16 compases (de 8 a 32, se arrastra su borde) con **el estribillo
+del propio tema**: la 1.ª mitad, la voz y los pads o acordes sin batería ni bajo (con un
+paso alto suave); la 2.ª, entran el bajo y los charles (la batería con un paso alto a
+2 kHz: sin bombo; en las referencias el bombo suena en el 20 % de la intro y la voz en el
+88 %). Los 2 últimos compases, una subida; el último pulso, un parón; y el **drop**: el tema
+entero, con bombo y bajo de golpe, desde un compás fuerte (el primero con bombo y bajo a su
+nivel, en la frase de 4; en las referencias entra en su compás 0, 2, 4–5, 9 o 16), y
+seguido hasta su propio final, sin final de DJ. La intro va unos 3 dB por debajo del tema
+(mediana de las referencias: −3,0). Se exporta como « (Open Show)», a la lista
+`OPEN SHOW` del XML, con E = el principio y A = el drop.
+
+**Volumen del Extended, la Corta y el Open Show**: el del original, como los de las pools
+(el tema idéntico al original: +0,04 dB de mediana y picos por encima de 0 dBTP). El tema
+no se normaliza ni pasa por el limitador; lo nuevo (intro, final, subida) se limita al
+pico real del original (entre −1 y 0 dBTP). El volumen de Ajustes (LUFS) vale para los
+live mashups y los mashups.
 
 **Volumen de las partes**: la intro, la voz con melodía y el final a capela se suben al
 nivel que tienen en los live mashups hechos a mano (la intro unos 5 dB por debajo del
@@ -71,7 +106,7 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 - **Espacio**: escuchar / pausa. **G**: hace «1» del compás el golpe de bombo más cercano
   al cursor. **⌘O**: añadir canciones. **⌘E**: exportar. **⇧⌘E**: exportar todas.
   **↑ / ↓**: canción anterior / siguiente. **1–5**: estilos de live. **X**: Live Mashup →
-  Extended → Corta. **O**: versión ↔ original. **V**: onda ↔ pistas. **M**: escuchar la mezcla con la siguiente. **⌘Z / ⇧⌘Z**: deshacer / rehacer. **?** (o el botón «?» junto a Ajustes): todos
+  Extended → Corta → Open Show. **O**: versión ↔ original. **V**: onda ↔ pistas. **M**: escuchar la mezcla con la siguiente. **⌘Z / ⇧⌘Z**: deshacer / rehacer. **?** (o el botón «?» junto a Ajustes): todos
   los atajos y gestos en una hoja.
 - **Escuchar la mezcla** (botón «Mezcla» entre dos canciones de la lista, clic derecho →
   «Escuchar la mezcla con la siguiente», o **M** con la abierta): el final de una versión
@@ -109,14 +144,18 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   desde ahí). Cada arrastre se deshace con **⌘Z** y los pasos de Ajustes siguen valiendo
   (enseñan lo arrastrado).
   - El borde derecho de una parte la alarga o la acorta y lo de después se desplaza (intro,
-    tema del extended y de la corta, final, la voz de A en un mashup).
+    tema del extended y de la corta, final, la voz de A en un mashup). En el Extended y el
+    Open Show, que acaban con el final propio del tema, el borde derecho del tema solo lo
+    acorta (se corta antes y se apaga en 2 pulsos; los 4 compases de ritmo que se añaden
+    solos al final van solo con el final entero). En el Open Show, el borde derecho de la
+    intro (de 4 compases como poco).
   - Entre dos partes seguidas en la canción (Voz | Tema | Final a capela del live) se mueve
     el punto donde se pasa de una a otra: más final a capela es menos tema.
   - El borde izquierdo de la Voz (o del Tema del extended) hace que empiece más tarde en la
     canción, y la intro cubre lo que falta.
   - Los compases de la intro y del final son del estilo (se copian con «Aplicar a todas»);
-    dónde empieza y acaba lo cantado, los compases a capela y el final de la corta, de cada
-    canción. Al cambiar de estilo se vuelve a lo de ese estilo.
+    dónde empieza y acaba lo cantado, los compases a capela y el final de la corta (y del
+    tema del extended), de cada canción. Al cambiar de estilo se vuelve a lo de ese estilo.
   - El salto de la corta, dónde entra B en un mashup y el principio o el final de una
     versión que empieza o acaba con la canción no se arrastran: para eso están el Inicio
     y el Fin, que siguen contados desde su borde (alargar la intro deja ver esos compases
@@ -174,7 +213,9 @@ colores de la carátula de la canción.
   pools y los renombradores (`[None]`, `[Reggaeton]`, `[89-123]`, `(Boxremixes)`,
   `[LOW-QL]`, `085 - Artista - …`, `@usuario`). Lo que es del título se queda:
   `(Remix)`, `(feat. X)`, `(Original Mix)`, `A x B`.
-- Volumen: original, o normalizado a LUFS. Siempre con limitador de pico real a −1 dB.
+- Volumen: original, o normalizado a LUFS, con limitador de pico real a −1 dB (los live
+  mashups y los mashups). El Extended, la Corta y el Open Show, al volumen del original
+  (ver arriba).
 - **XML para rekordbox** (`VipLive_rekordbox.xml` en la carpeta de salida) con la rejilla
   (con tempo variable, una marca de tempo por compás) y los hot cues en los pads como se
   usan en el XDJ (sacado de los cues de una biblioteca real, 511 pistas: A+E o solo A,
@@ -189,7 +230,7 @@ colores de la carátula de la canción.
   - Una sola **memory cue**, en el compás 1: con *Auto Cue* en MEMORY la pista se carga
     ahí.
   - Listas: una carpeta «VipLive» con una lista por tipo (`LIVE`, `EXTENDED`, `CORTA`,
-    `MASHUP`, `ACAPELLA`, `INSTRUMENTAL`, `STEMS`) y `Fechas/DD-MM-AAAA` con lo
+    `OPEN SHOW`, `MASHUP`, `ACAPELLA`, `INSTRUMENTAL`, `STEMS`) y `Fechas/DD-MM-AAAA` con lo
     exportado cada día. Se rehacen en cada exportación sin duplicar pistas.
 
   En rekordbox: *Preferencias → Avanzado → Base de datos → rekordbox xml*, elige el
@@ -215,9 +256,10 @@ colores de la carátula de la canción.
 |---|---|
 | Separar la voz | Mel-Band RoFormer «Kim Vocal 2» ([pesos](https://huggingface.co/KimberleyJSN/melbandroformer), MIT; código de [ZFTurbo](https://github.com/ZFTurbo/Music-Source-Separation-Training), MIT), en la GPU del Mac: a capelas con muchos menos restos de instrumentos (SDR de la voz 11,0 dB frente a 8,3 de Demucs en el banco Multisong de MVSEP) |
 | Separar batería, bajo y melodía | [Demucs](https://github.com/facebookresearch/demucs) (`htdemucs_ft`) sobre el instrumental; la melodía es lo que queda, así las cuatro pistas suman la canción |
-| Tempo | rejilla de tempo fijo ajustada a los golpes de batería y bajo, y después a donde empieza el golpe del bombo (±1 ms; en los bombos con barrido de tono, como los 808, el grave llega 10–40 ms más tarde y la línea no se va con él). Si la canción se tocó sin claqueta y el tempo se mueve (≥ 13 ms de deriva), la rejilla sigue los pulsos reales de beat_this pegados al bombo, compás a compás |
+| Tempo | rejilla de tempo fijo ajustada a los golpes de batería y bajo, y después a donde empieza el golpe del bombo (±1 ms; en los bombos con barrido de tono, como los 808, el grave llega 10–40 ms más tarde y la línea no se va con él). Si la canción se tocó sin claqueta y el tempo se mueve (≥ 13 ms de deriva), la rejilla sigue los pulsos reales de beat_this pegados al bombo, compás a compás. El tempo se pliega a 76–152 BPM, salvo los temas de 152–162 (dembow rápido, hard techno), que salían a la mitad: si queda en 76–81 y los pulsos de beat_this van al doble, se dobla (en 298 pistas del USB del DJ con BPM fiable —el del nombre igual al de rekordbox—, errores de octava del 8,1 % al 1,0 %) |
 | «1» del compás | votación entre [beat_this](https://github.com/CPJKU/beat_this), [All-In-One](https://github.com/ssmall256/all-in-one-mlx) y una heurística propia (bombo, cambios de acorde, entradas de instrumentos) |
 | Partes de la canción y estribillo | All-In-One (versión para Apple Silicon), con respaldo propio por repetición |
+| Dónde empieza a cantar | la voz separada: el primero de dos compases seguidos con voz (más del 15 % del compás) a menos de 12 dB de su nivel habitual (percentil 90 por compás). Un susurro o un resto de la separación a −20/−37 dB ya no cuenta (Columbia empezaba en el compás 0 y canta en el 4, como entran los extended de referencia). Vale para todos los estilos; dónde acaba de cantar no cambia |
 | Rejilla de rekordbox | lectura directa de sus archivos de análisis (`ANLZ0000.DAT`) |
 | Tonalidad | perfiles de Temperley sobre croma (aproximada); si el archivo trae la etiqueta, se usa esa |
 | Volumen | pyloudnorm (LUFS) + limitador propio de pico real |

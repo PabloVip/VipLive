@@ -52,7 +52,7 @@ def test_extended_pro_recipe(structured):
     assert all(s.stems == R.INSTRUMENTAL for s in intro)          # nada de batería sola
     runs = R.chorus_runs(a)
     assert all(any(r[0] <= s.b0 and s.b1 <= r[1] for r in runs) for s in intro)
-    assert intro[0].b0 >= a.bar_at(bt(40))                         # del último estribillo
+    assert intro[0].b0 == a.bar_at(bt(32))          # del estribillo más cerca de la mitad
     body = [s for s in secs if s.kind != R.BEAT_INTRO]
     assert [(s.kind, s.b0, s.b1) for s in body] == [(R.FULL, p.start_bar, nb)]
     r = R.render(t, p, master=False)
@@ -64,29 +64,45 @@ def test_extended_pro_recipe(structured):
                                 abs=r.bar_len / 2)
 
 
-def test_extended_adds_beat_only_when_ending_has_no_drums(structured):
-    """Si tras la última voz quedan menos de 4 compases con batería, se repiten 4 de
-    ritmo justo después (en la frase) y sigue el final propio del tema; si hay batería
-    de sobra, nada."""
+def _abrupt_song(fade: bool):
+    """Canta hasta el último compás y acaba en seco a todo volumen (como Dale Comba) o,
+    con fade, con su cola (los dos últimos compases se apagan, como Columbia)."""
+    mix, st, beat, off = synth_song(bars=48, vocal_bars=(8, 47), drums_from=4)
+    if fade:
+        a0, a1 = int((off + 46 * 4 * beat) * SR), int((off + 48 * 4 * beat) * SR)
+        ramp = np.ones(mix.shape[1], np.float32)
+        ramp[a0:a1] = np.linspace(1, 0.02, a1 - a0)
+        ramp[a1:] = 0.0
+        st = {k: v * ramp for k, v in st.items()}
+        mix = sum(st.values())
+    return make_track((mix, st, beat, off)), (lambda b: off + b * 4 * beat)
+
+
+def test_extended_adds_beat_only_when_song_ends_abruptly(structured):
+    """Si tras la última voz quedan menos de 4 compases con batería y el tema acaba en
+    seco a todo volumen, se añaden 4 compases de ritmo tras su final (2 de 16 en las
+    referencias); si acaba con su cola o tiene batería de sobra, nada."""
     t, bt = structured
-    nb = len(t.analysis.bar_times) - 1
     secs, _ = R.make_sections(t, R.default_params(t, "Extended"))
-    assert R.BEAT_OUTRO not in [s.kind for s in secs]
-    t2 = _with_drums_cut(t, bt, 57)            # la voz acaba en el 56: queda 1 compás con batería
-    a = t2.analysis
+    assert R.BEAT_OUTRO not in [s.kind for s in secs]          # 8 compases de batería al final
+    t2, bt2 = _abrupt_song(fade=False)
+    nb = len(t2.analysis.bar_times) - 1
     p = R.default_params(t2, "Extended")
     secs, _ = R.make_sections(t2, p)
-    kinds = [(s.kind, s.b0, s.b1) for s in secs if s.kind != R.BEAT_INTRO]
-    x = a.bar_at(bt(56))
-    assert kinds == [(R.FULL, p.start_bar, x), (R.BEAT_OUTRO, x - 4, x), (R.FULL, x, nb)]
-    loop = next(s for s in secs if s.kind == R.BEAT_OUTRO)
-    assert loop.stems == R.INSTRUMENTAL
+    body = [(s.kind, s.b0, s.b1) for s in secs if s.kind != R.BEAT_INTRO]
+    assert body[0] == (R.FULL, p.start_bar, nb) and len(body) == 2
+    loop = secs[-1]
+    assert loop.kind == R.BEAT_OUTRO and loop.b1 - loop.b0 == 4 and loop.stems == R.INSTRUMENTAL
     r = R.render(t2, p, master=False)
     assert any(c[1] == "Final instrumental" for c in r.cues)
+    assert np.abs(r.audio[:, -64:]).max() < 0.02
+    t3, _ = _abrupt_song(fade=True)
+    secs, _ = R.make_sections(t3, R.default_params(t3, "Extended"))
+    assert R.BEAT_OUTRO not in [s.kind for s in secs]
     # recortado a mano antes del final: sin bucle y se apaga
-    q = replace(p, body_end=x - 8)
+    q = replace(p, body_end=nb - 8)
     secs, _ = R.make_sections(t2, q)
-    assert [(s.kind, s.b1) for s in secs if s.kind != R.BEAT_INTRO] == [(R.FULL, x - 8)]
+    assert [(s.kind, s.b1) for s in secs if s.kind != R.BEAT_INTRO] == [(R.FULL, nb - 8)]
     r = R.render(t2, q, master=False)
     assert np.abs(r.audio[:, -64:]).max() < 0.02
 
@@ -261,3 +277,34 @@ def test_extended_keeps_original_level(structured):
             assert 20 * np.log10(AU.true_peak(seg) + 1e-9) <= 0.3, (name, x.kind)
     live = R.render(hot, R.default_params(hot, "Live Mashup (como tus ejemplos)"))
     assert np.abs(live.audio).max() <= 10 ** (-1 / 20) + 1e-3
+
+
+def test_cached_analysis_adds_vocal_levels_from_the_voice(tmp_path, monkeypatch):
+    """Al abrir la sesión, una canción ya preparada con un análisis de antes se completa
+    leyendo solo la voz separada (no todo el audio), y se guarda."""
+    pytest.importorskip("PySide6")
+    import json
+
+    import soundfile as sf
+
+    from viplive import separation as S
+    from viplive import workers as W
+    monkeypatch.setattr(S, "CACHE_DIR", tmp_path / "cache")
+    lv = {b: (-20.0 if b < 4 else 0.0) for b in range(2, 20)}
+    mix, st, beat, off = _vocal_track(lv)
+    f = tmp_path / "Tema.mp3"
+    f.write_bytes(b"no es audio de verdad")
+    cdir = S.cache_dir(str(f), S.MODEL)
+    cdir.mkdir(parents=True)
+    for s in S.STEMS:
+        sf.write(cdir / f"{s}.flac", st[s].T, SR)
+    (cdir / "voice.txt").write_text(S.VOICE_TAG)
+    a = _analysis(st, mix, beat, off, levels=False)
+    a.var_checked = True
+    d = json.loads(a.to_json())
+    d.pop("vocal_db")
+    d.pop("vocal_rev")
+    (cdir / "analysis.json").write_text(json.dumps(d))
+    got = W.cached_analysis(str(f), S.MODEL, None)
+    assert got is not None and got.vocal_db and got.first_vocal_bar == got.bar_at(off + 4 * 4 * beat)
+    assert A.Analysis.from_json((cdir / "analysis.json").read_text()).vocal_rev == A.VOCAL_REV
