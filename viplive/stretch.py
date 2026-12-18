@@ -88,6 +88,69 @@ def _stretch(x: np.ndarray, rate: float, semitones: float, sr: int) -> np.ndarra
     return np.ascontiguousarray(y[:, :n_out])
 
 
+CUT = int(0.012 * SR)       # las juntas se funden 12 ms antes del golpe (como en arrange)…
+FADE = 256                  # …en ~6 ms
+
+
+def _extract(x: np.ndarray, a: int, b: int) -> np.ndarray:
+    """x[:, a:b] rellenando con silencio fuera del archivo."""
+    n = x.shape[1]
+    out = np.zeros((x.shape[0], b - a), dtype=np.float32)
+    lo, hi = max(a, 0), min(b, n)
+    if hi > lo:
+        out[:, lo - a:hi - a] = x[:, lo:hi]
+    return out
+
+
+def place(v: np.ndarray, anchors: list[tuple[float, float]], semitones: float,
+          total: int, pre: float = 0.0, post: float = 0.0) -> np.ndarray:
+    """Audio con el tempo y el tono cambiados para que cada (tA, tOut) de `anchors` (una
+    línea de compás del original y dónde tiene que sonar) caiga en su sitio. Los tramos
+    seguidos con la misma velocidad se estiran de una vez (tempo fijo: uno solo); si
+    cambia (tempo variable, una rampa de tempo), cada tramo por su lado y se funden en
+    la línea de compás. pre / post: segundos del original antes del primero y después
+    del último (anacrusa y cola). Devuelve (2, total)."""
+    C, F = CUT, FADE
+    out = np.zeros((2, total), np.float32)
+    if len(anchors) < 2:
+        return out
+    ta = np.array([x for x, _ in anchors])
+    to = np.array([y for _, y in anchors])
+    r = np.diff(ta) / np.maximum(np.diff(to), 1e-6)
+    groups, g0 = [], 0
+    for i in range(1, len(r)):
+        if abs(r[i] / r[g0] - 1) > 2e-4:
+            groups.append((g0, i))
+            g0 = i
+    groups.append((g0, len(r)))
+    ctx = 0.25                                    # contexto para el estirado en las juntas
+    for gi, (i0, i1) in enumerate(groups):
+        rate = float((ta[i1] - ta[i0]) / (to[i1] - to[i0]))
+        before = pre if gi == 0 else ctx
+        after = post if gi == len(groups) - 1 else ctx
+        s0 = int(round((ta[i0] - before) * SR))
+        s1 = int(round((ta[i1] + after) * SR))
+        seg = _extract(v, s0, s1)
+        y = stretch(seg, rate, semitones)
+        o0 = int(round(to[i0] * SR)) - int(round(before * SR / rate))
+        env = np.ones(y.shape[1], np.float32)
+        # juntas entre tramos: se funden 6 ms antes del golpe (12 ms antes de la línea)
+        if gi > 0:
+            j = int(round(to[i0] * SR)) - o0 - C
+            env[:max(j - F, 0)] = 0
+            env[max(j - F, 0):max(j, 0)] = np.linspace(0, 1, max(j, 0) - max(j - F, 0))
+        if gi < len(groups) - 1:
+            j = int(round(to[i1] * SR)) - o0 - C
+            env[max(j, 0):] = 0
+            env[max(j - F, 0):max(j, 0)] = np.linspace(1, 0, max(j, 0) - max(j - F, 0))
+        lo, hi = max(o0, 0), min(o0 + y.shape[1], total)
+        if hi > lo:
+            out[:, lo:hi] += (y * env)[:, lo - o0:hi - o0]
+    return out
+
+
+
+
 def semitones_between(key_from: str | None, key_to: str | None) -> int | None:
     """Semitonos (−5…+6) para llevar una tonalidad Camelot («8A», «11B») a otra del mismo
     modo, o a su relativa (8A ↔ 8B suenan juntas sin mover nada)."""

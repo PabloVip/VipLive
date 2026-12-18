@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import struct
 import time
 import unicodedata
@@ -315,8 +316,11 @@ _LIST_BY_SUFFIX = (("(Live Mashup)", "LIVE"), ("(Extended)", "EXTENDED"),
 
 
 def list_for(name: str | None) -> str:
-    """La lista de una pista por el sufijo de su título («… (Extended)» → EXTENDED)."""
+    """La lista de una pista por el sufijo de su título («… (Extended)» → EXTENDED; un
+    mashup que cambia de tempo, «… (Mashup 97-126)», → MASHUP)."""
     n = (name or "").rstrip()
+    if re.search(r"\(Mashup \d+-\d+\)$", n):
+        return "MASHUP"
     return next((lst for sfx, lst in _LIST_BY_SUFFIX if n.endswith(sfx)), "LIVE")
 
 

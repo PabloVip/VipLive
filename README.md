@@ -95,7 +95,8 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   también en el Extended, la Corta y los mashups.
 - **Vista de pistas** (Onda | Pistas, junto al zoom, o **V**): la versión como en la
   Playlist de FL Studio, con la regla de compases y una fila para la intro, la voz, el
-  tema y el final (en un mashup: intro, voz de A, entra B y final), cada parte como un clip
+  tema y el final (en un mashup: intro, voz de A, entra B y final; o tema A, puente,
+  entra B), cada parte como un clip
   con su trozo de onda; pulsar un clip lo escucha desde su inicio. Debajo, si está
   activado «Stems», dónde suenan la voz, la batería, el bajo y la melodía, con las capas de
   efectos más claras (batería de la intro y cómo se apaga, redoble, cola del final). Usa
@@ -129,31 +130,50 @@ tema). Se quita en Ajustes → «Igualar el volumen».
 - **Rejilla**: la de VipLive (ajustada al bombo) o la de rekordbox, si la canción ya está
   analizada allí. Se corrige a mano con los botones de pulso y ×2 / ÷2.
 
-- **Mashup de dos canciones** (clic derecho en una canción → «Mashup con…» → la otra): la
-  voz de la primera sobre la base (batería, bajo y melodía) de la segunda, cuadradas a
-  tempo, tono y frase. Sale en la lista como «A x B (Mashup)» y se escucha, se ve y se
-  exporta como cualquier versión. Debajo del título: cambiar cuál pone la voz (⇄), qué
-  pasa después («Entra la base con su voz» o «Solo esta voz»), desde dónde canta la voz
-  (cuando empieza a cantar o el estribillo) y el tempo (el de la base o el de la voz).
-  Lo de serie sale de medir los 10 mashups de ejemplo:
-  - 8 compases de base sin voz al principio (8 de 10).
-  - Después la voz de A sobre la base de B, y luego **B entera con su propia voz** hasta el
-    final (así acaban los 5 de 5 en los que se pudo comprobar con los originales; A suena
-    de 16 a 32 compases, hasta el final de su primer estribillo). B entra en su estribillo,
-    con su anacrusa, y la voz de A se apaga medio pulso después.
-  - Tempo: el de la base, y la voz se estira (solo a capela suena mucho mejor que estirar
-    batería y bajo); con más de un 12 % de diferencia avisa. Si los tempos son el doble o la
-    mitad, se cuadra a medio o doble tiempo.
-  - Tono: si las tonalidades no casan en la rueda Camelot, la voz se sube o baja hasta
-    3 semitonos a la tonalidad compatible más cercana (en los ejemplos, 4 de 5 van en la
-    misma tonalidad y el otro lleva la voz transportada). Si ninguna queda a 3 o menos, no
-    se transporta y avisa.
-  - Volumen: la voz 2,4 LU por debajo de la base (mediana de los ejemplos, de −0,4 a −5,9).
-  - La voz se estira por tramos, compás a compás contra la rejilla de B, así cae en su sitio
-    también con tempo variable (en las pruebas, a menos de 5 ms de cada «1»).
+- **Mashup de dos canciones** (clic derecho en una canción → «Mashup con…» → la otra). Sale
+  en la lista como «A x B (Mashup)» y se escucha, se ve y se exporta como cualquier
+  versión. Debajo del título: cambiar el orden (⇄) y **Cómo**, con dos formas (las dos que
+  más se repiten en ~2 400 mashups del USB del DJ; 31 medidos contra sus originales, 14 de
+  ellos suyos):
+  - **Voz de A sobre B**: 8 compases de la base de B, la voz de A encima (de 16 a 32
+    compases, hasta el final de su primer estribillo; las referencias, 16–27) y luego
+    **B entera con su voz** hasta el final (26 de 26 referencias acaban con B tal cual). B
+    entra en su estribillo, con su anacrusa, y la voz de A se apaga medio pulso después.
+    Opciones: qué pasa después («Entra la base con su voz» o «Solo esta voz»), desde dónde
+    canta la voz y el tempo (el de la base: se estira la voz; o el de la voz).
+  - **Primero A, luego B** (lo que más hace el DJ: 13 de 26 referencias y 8 de 12 de sus
+    propios mashups): A tal cual, su mezcla, desde su intro hasta el final de su primer
+    estribillo; un **puente** con la voz de A sobre la base de B (8 compases; 0, 4, 8 o 16:
+    «Corte» es el cambio seco en la frase) y B desde su estribillo hasta el final. Sin voz
+    de A en esos compases, corte en la frase. Se elige solo si los tempos están a más de un
+    8 % (todas las referencias así son de esta forma).
+  - **Tempos lejanos** (más de un 8 %: los DJ nunca estiran más, estiramiento mediano 2,5 %):
+    cada canción a su tempo. Los últimos compases de A aceleran o frenan compás a compás
+    hasta el de B, ~3 BPM por compás (de 3 a 8 compases), con los graves de A −12 dB, y B
+    entra en el «1» (10 de 16 transiciones del USB lo hacen así). Con más de un 30 %, un
+    **parón** de 2 compases con la voz de A sola y B en el «1». La versión lleva entonces el
+    tempo de cada compás en la rejilla (y una marca de tempo por compás en el XML de
+    rekordbox) y se llama como en las pools: `A x B (Mashup 97-126) [126].mp3`.
+  - **Sin graves antes de B**: 2 compases sin bombo ni bajo justo antes de que entre B (No,
+    1, 2 o 4; 10 de 19 referencias, mediana 3).
+  - **Tono**: no se transporta solo (ninguna de 25 parejas de referencia lo hace, aunque 8
+    de 15 «chocan» en Camelot); se ve si casan y la voz se puede subir o bajar a mano
+    («Tono de la voz», en semitonos).
+  - **Duración**: si pasaría de 5 minutos (los del DJ: mediana 4:35), B acaba después de un
+    estribillo con 8 compases de final instrumental.
+  - Volumen: la voz 2,4 LU por debajo de la base (mediana de los ejemplos, de −0,4 a −5,9);
+    en «Primero A, luego B» A se iguala al volumen de B.
+  - La voz (o A entera) se estira por tramos, compás a compás contra la rejilla de la
+    versión, así cae en su sitio también con tempo variable y en la rampa (en las pruebas,
+    a menos de 5 ms de cada «1»).
+  - En la vista de pistas, «Primero A, luego B» tiene una fila «Tema A» (A y el cambio de
+    tempo); se arrastran el final de A y el del puente.
   - Al exportar: `A x B (Mashup) [BPM].mp3` con la carátula de A, el tempo y la tonalidad
-    de la base, y en el XML de rekordbox con su rejilla y hot cues (E = Intro, A = Voz y
-    luego Estribillo, Entra B, Final).
+    de la base, y en el XML de rekordbox (lista MASHUP) con su rejilla y hot cues (E =
+    Intro, A = Voz y luego Estribillo, Puente / Cambio de tempo, Entra B, Final).
+- **Escuchar la mezcla** entre dos canciones con tempos a más de un 8 %: en vez de estirar
+  la segunda, la primera acelera o frena en sus últimos compases (o se queda 2 compases sin
+  graves si pasan de un 30 %) y la segunda entra a su tempo.
 
 La interfaz está hecha con Qt Quick (`viplive/qml/`) con estilo cristal: el fondo toma los
 colores de la carátula de la canción.

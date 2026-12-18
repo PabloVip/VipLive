@@ -605,6 +605,7 @@ ApplicationWindow {
         readonly property bool ext: win.cur.kind === "extended" || win.cur.kind === "short"    // sin tarjetas
         readonly property bool mash: win.cur.kind === "mashup"
         readonly property var m: win.cur.mash || ({})
+        readonly property bool seq: m.structure === "seq"
         readonly property var kinds: ["live", "extended", "short"]
         readonly property var livePresets: vl.presets.filter(p => p.kind === "live")
         // tarjetas compactas (solo icono y nombre) si no caben bien con la descripción
@@ -662,15 +663,15 @@ ApplicationWindow {
             spacing: 8
             // con nombres largos y la ventana estrecha, las dos se acortan a la vez
             readonly property real pillMax: Math.max(140, Math.min(300, (styles.width - 70 - mashInfoRow.implicitWidth) / 2))
-            SongPill { label: "Voz"; name: styles.m.voice || ""; cover: styles.m.coverA || ""; maxWidth: mashHead.pillMax }
+            SongPill { label: styles.seq ? "A" : "Voz"; name: styles.m.voice || ""; cover: styles.m.coverA || ""; maxWidth: mashHead.pillMax }
             GlassButton {
                 icon: "swap"; size: 32; iconSize: 15
                 anchors.verticalCenter: parent.verticalCenter
-                tip: "Cambiar: la voz pasa a ser la base"
+                tip: styles.seq ? "Cambiar el orden: B primero" : "Cambiar: la voz pasa a ser la base"
                 enabled: !vl.busy
                 onClicked: vl.swapMashup()
             }
-            SongPill { label: "Base"; name: styles.m.base || ""; cover: styles.m.coverB || ""; maxWidth: mashHead.pillMax }
+            SongPill { label: styles.seq ? "B" : "Base"; name: styles.m.base || ""; cover: styles.m.coverB || ""; maxWidth: mashHead.pillMax }
             Item { width: 4; height: 1 }
             Row {
                 id: mashInfoRow
@@ -702,6 +703,23 @@ ApplicationWindow {
             width: parent.width
             spacing: 18
             Labeled {
+                text: "Cómo"
+                Segmented {
+                    model: ["Voz de A sobre B", "Primero A, luego B"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: styles.seq ? 1 : 0
+                    accessibleName: "Estructura del mashup"
+                    onActivated: (i) => vl.setMashParam("structure", i === 1 ? "seq" : "over")
+                    HoverHandler { id: structHover }
+                    ToolTipLite {
+                        text: "Voz de A sobre B: la voz de A sobre la base de B y luego B.\nPrimero A, luego B: A tal cual, un puente y B desde su estribillo"
+                              + (styles.m.structureAuto ? "\n(Elegido solo: con tempos lejanos, primero A y luego B)" : "")
+                        show: structHover.hovered
+                    }
+                }
+            }
+            Labeled {
+                visible: !styles.seq
                 text: "Después"
                 Segmented {
                     model: ["Entra la base con su voz", "Solo esta voz"]
@@ -720,6 +738,35 @@ ApplicationWindow {
                 }
             }
             Labeled {
+                visible: styles.seq && styles.m.seqMode === "same"
+                text: "Puente"
+                Segmented {
+                    readonly property var bars: [0, 4, 8, 16]
+                    model: ["Corte", "4", "8", "16"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: Math.max(0, bars.indexOf(styles.m.bridgeBars))
+                    accessibleName: "Compases de la voz de A sobre la base de B"
+                    onActivated: (i) => vl.setMashParam("bridge_bars", bars[i])
+                    HoverHandler { id: bridgeHover }
+                    ToolTipLite { text: "Compases con la voz de A sobre la base de B antes de que entre B (Corte: cambio seco en la frase)"; show: bridgeHover.hovered }
+                }
+            }
+            Labeled {
+                visible: styles.m.ending !== "a"
+                text: "Sin graves antes de B"
+                Segmented {
+                    readonly property var bars: [0, 1, 2, 4]
+                    model: ["No", "1", "2", "4"]
+                    itemHeight: 30; fontSize: 12
+                    currentIndex: Math.max(0, bars.indexOf(styles.m.dropBars))
+                    accessibleName: "Compases sin bombo ni bajo antes de que entre B"
+                    onActivated: (i) => vl.setMashParam("drop_bars", bars[i])
+                    HoverHandler { id: dropHover }
+                    ToolTipLite { text: "Compases sin bombo ni bajo justo antes de que entre B, como en muchos mashups de DJ"; show: dropHover.hovered }
+                }
+            }
+            Labeled {
+                visible: !styles.seq || styles.m.seqMode === "same"
                 text: "Tempo"
                 Segmented {
                     model: ["El de la base", "El de la voz"]
@@ -728,6 +775,14 @@ ApplicationWindow {
                     onActivated: (i) => vl.setMashParam("tempo", i === 1 ? "a" : "b")
                     HoverHandler { id: tempoHover }
                     ToolTipLite { text: "El de la base: solo se ajusta la voz (suena mejor). El de la voz: se ajusta la base entera"; show: tempoHover.hovered }
+                }
+            }
+            Labeled {
+                text: "Tono de la voz"
+                Stepper {
+                    value: styles.m.shift || 0; from: -6; to: 6; suffix: "st"
+                    accessibleName: "Tono de la voz en semitonos"
+                    onMoved: (v) => vl.setMashParam("shift", v === 0 ? null : v)
                 }
             }
         }

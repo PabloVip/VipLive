@@ -14,6 +14,7 @@ from . import arrange as R
 from .audio import SR
 
 MASH, MASH_B = "mashup", "mashup_b"          # (los de mashup.py, sin importarlo)
+MASH_A, MASH_X = "mashup_a", "mashup_x"      # «Primero A, luego B»: A tal cual / cambio
 
 # (clave, nombre, tipos de parte que van en esa fila)
 LIVE_LANES = [
@@ -23,6 +24,7 @@ LIVE_LANES = [
     ("final", "Final", (R.OUTRO, R.BEAT_OUTRO, R.TAIL)),
 ]
 MASH_LANES = [
+    ("a", "Tema A", (MASH_A, MASH_X)),          # solo en «Primero A, luego B»
     ("intro", "Intro", (R.BEAT_INTRO, R.INTRO)),
     ("voz", "Voz de A", (MASH, R.ACAPELLA)),
     ("tema", "Entra B", (MASH_B, R.FULL, R.LAST_HOOK)),
@@ -30,7 +32,8 @@ MASH_LANES = [
 ]
 # filas que salen aunque no tengan nada (así se ve que esa versión no lleva intro, p. ej.)
 ALWAYS = {"intro", "tema", "final"}
-LANE_COLORS = {"intro": "#4aa8ff", "voz": "#c084fc", "tema": "#e5e7eb", "final": "#ff6fae"}
+LANE_COLORS = {"a": "#5fd3c6", "intro": "#4aa8ff", "voz": "#c084fc", "tema": "#e5e7eb",
+               "final": "#ff6fae"}
 
 STEM_LANES = [("vocals", "Voz", "#c084fc"), ("drums", "Batería", "#ff8a5c"),
               ("bass", "Bajo", "#4aa8ff"), ("other", "Melodía", "#5fd38d")]
@@ -164,7 +167,9 @@ def lanes_for(result, params=None, colors: dict | None = None) -> dict:
                 "color": colors.get(s.kind, "#e5e7eb"),
                 "stems": list(_stems_of(s.kind, s.stems))}
         by_key[lane_of.get(s.kind, "tema")]["clips"].append(last)
-    lanes = [ln for ln in lanes if ln["clips"] or ln["key"] in ALWAYS]
+    # «Primero A, luego B» no tiene intro de la base: A empieza con la suya
+    always = (ALWAYS - {"intro"}) if any(s.kind == MASH_A for s in secs) else ALWAYS
+    lanes = [ln for ln in lanes if ln["clips"] or ln["key"] in always]
     for ln in lanes:
         if ln["clips"]:
             ln["color"] = ln["clips"][0]["color"] if colors else ln["color"]
