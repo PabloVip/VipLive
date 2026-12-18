@@ -278,6 +278,35 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   - Al exportar: `A x B (Mashup) [BPM].mp3` con la carátula de A, el tempo y la tonalidad
     de la base, y en el XML de rekordbox (lista MASHUP) con su rejilla y hot cues (E =
     Intro, A = Voz y luego Estribillo, Puente / Cambio de tempo, Entra B, Final).
+- **Mashup de tres canciones** (el 10 % de los mashups del USB del DJ y 5 de sus 14): con
+  un mashup abierto, el botón **+** junto a las canciones (o clic derecho en el mashup →
+  «Añadir una tercera canción…») y la tercera. Suena **A → B → C en fila**, como «Bandoleros
+  x Badgyal x Conteo» (A 30 compases, B 38, C 60, puentes de ~6): A tal cual desde su intro
+  hasta el final de su primer estribillo, el paso a B, **B tal cual desde su estribillo**
+  16–32 compases (hasta el final de un estribillo), el paso a C y C hasta el final (o
+  acortada tras un estribillo si pasaría de 6 minutos). Cada paso es como en «Primero A,
+  luego B»: con tempos a menos de un 8 %, un **puente** de 6 compases (Corte, 4, 6 u 8)
+  con la voz de la que sale sobre la base de la que entra y 2 compases sin graves (la que
+  sale se estira al tempo de la siguiente); más lejos, **rampa** de tempo (graves −12 dB)
+  o, con más de un 30 %, **parón**. Se llama `A x B x C (Mashup) [BPM].mp3`, o con los
+  tempos que se oyen si cambia (`A x B x C (Mashup 88-104)`); hot cues E = Intro, A = Voz
+  de A, B = Entra B, C = Entra C; lista MASHUP. En la vista de pistas: filas «Tema A»,
+  «Puentes», «Tema B» y «Tema C»; se arrastran el final de A, el de cada puente y el de B.
+  La **×** vuelve a dos canciones (y ⌘Z deshace).
+- **Transición** (101 en el USB; 18 medidas compás a compás): clic derecho en una canción
+  → «Transición a…» → la siguiente de la sesión, o «Tipo: Transición» en un mashup. Una
+  edición corta para **cambiar de tempo** en la sesión, cada canción a su tempo: A tal cual
+  16–32 compases desde su primer estribillo (empieza fuerte: en las referencias casi todas
+  empiezan con el ritmo entero y A suena 7–48 compases, mediana ~28, antes del cambio),
+  el **cambio** según la diferencia de tempo —hasta un 2 %: 4 compases de la voz de B
+  sobre la base de A («Toneplay»); hasta un 30 %: rampa de 3–8 compases (~3 BPM por
+  compás, graves −12 dB; 10 de 16); más: parón de 2 compases solo con la voz y B en el
+  «1»—, **B tal cual desde su estribillo** 16–32 compases y 8 compases de final
+  instrumental para mezclar con la siguiente. Se exporta como
+  `A x B (Transition 97-126) [126].mp3` en la lista `TRANSITION` del XML, con la rejilla
+  compás a compás (una marca de tempo por compás de la rampa) y hot cues E y A = el
+  principio, B = el cambio (Rampa, Parón o Voz de B) y C = Entra B. Los bordes de A, de B
+  y del final se arrastran en la vista de pistas.
 - **Escuchar la mezcla** entre dos canciones con tempos a más de un 8 %: en vez de estirar
   la segunda, la primera acelera o frena en sus últimos compases (o se queda 2 compases sin
   graves si pasan de un 30 %) y la segunda entra a su tempo.
@@ -329,7 +358,7 @@ salen arriba, sin tapar los controles.
   - Una sola **memory cue**, en el compás 1: con *Auto Cue* en MEMORY la pista se carga
     ahí.
   - Listas: una carpeta «VipLive» con una lista por tipo (`LIVE`, `HYPE INTRO`, `EXTENDED`,
-    `CORTA`, `OPEN SHOW`, `MASHUP`, `ACAPELLA`, `INSTRUMENTAL`, `STEMS`) y `Fechas/DD-MM-AAAA` con lo
+    `CORTA`, `OPEN SHOW`, `MASHUP`, `TRANSITION`, `ACAPELLA`, `INSTRUMENTAL`, `STEMS`) y `Fechas/DD-MM-AAAA` con lo
     exportado cada día. Se rehacen en cada exportación sin duplicar pistas.
 
   En rekordbox: *Preferencias → Avanzado → Base de datos → rekordbox xml*, elige el

@@ -393,3 +393,80 @@ def export_mashup(ta: Track, tb: Track, p, o: ExportOptions, result=None) -> Pat
             bpm=r.bpm, first_downbeat=first + lag, cues=[(k, n, s + lag) for k, n, s in r.cues],
             total_time=r.audio.shape[1] / SR, key=r.key, tempos=tempos, playlist="MASHUP")
     return out
+
+
+# --------------------------------------------------------------------------- tres canciones / transición
+
+def chain_title(tracks: list[Track]) -> str:
+    """«A x B x C» (o «A x B» en una transición)."""
+    return " x ".join(song_name(t.title, t.path) for t in tracks)
+
+
+def chain_artist(tracks: list[Track]) -> str:
+    seen = []
+    for t in tracks:
+        if t.artist and t.artist not in seen:
+            seen.append(t.artist)
+    return ", ".join(seen)
+
+
+def chain_out_name(tracks: list[Track], o: ExportOptions, bpm: float, camelot: str | None,
+                   suffix: str) -> str:
+    tail = suffix.strip()
+    if o.bpm_in_name:
+        tail += f" [{round(bpm) if abs(bpm - round(bpm)) < 0.05 else round(bpm, 1)}]"
+    if o.key_in_name and camelot:
+        tail += f" [{camelot}]"
+    return fit_name(chain_title(tracks), tail, o.ext)
+
+
+def export_chain(tracks: list[Track], p, o: ExportOptions, result=None) -> Path:
+    """Exporta un mashup de tres canciones («A x B x C (Mashup)») o una transición
+    («A x B (Transition 97-126)»): la carátula y etiquetas de la primera, el tempo y la
+    tonalidad de la última y su entrada en el XML de rekordbox (lista MASHUP o
+    TRANSITION, rejilla con una marca de tempo por compás si cambia y hot cues)."""
+    from . import mashup3 as M3
+    names = [song_name(t.title, t.path) for t in tracks]
+    r = result or M3.render(tracks, p, names=names)
+    last = tracks[-1]
+    camelot = last.analysis.camelot
+    sfx = M3.name_suffix([t.analysis.grid.bpm for t in tracks], p)
+    ensure_dir(o.out_dir)
+    out = Path(o.out_dir) / chain_out_name(tracks, o, r.bpm, camelot, sfx)
+    if not o.overwrite:
+        out = unique_path(out)
+    title = chain_title(tracks) + sfx
+    artist = chain_artist(tracks)
+    encode(r.audio, out, source=tracks[0].path, title=title, bpm=r.bpm, key=r.key,
+           artist=artist, drop=MASHUP_DROP)
+    if o.write_xml:
+        lag = measure_lag(r.audio, str(out))
+        tempos = rekordbox.tempo_marks(r.bar_times, lag) if r.variable and r.bar_times else None
+        first = next((t for t in r.bar_times if t >= -1e-6), 0.0)
+        _xml(o, out, title=title, artist=artist, bpm=r.bpm, first_downbeat=first + lag,
+             cues=[(k, n, s + lag) for k, n, s in r.cues], total_time=r.audio.shape[1] / SR,
+             key=r.key, tempos=tempos,
+             playlist="TRANSITION" if getattr(p, "kind", "") == "transition" else "MASHUP")
+    return out
+
+
+def export_mash(tracks: list[Track], p, o: ExportOptions) -> Path:
+    """Un mashup de la lista: de dos canciones (export_mashup), de tres o una transición."""
+    if len(tracks) == 2 and getattr(p, "kind", "mashup") != "transition":
+        return export_mashup(tracks[0], tracks[1], p, o)
+    return export_chain(tracks, p, o)
+
+
+def mash_out_name(tracks: list[Track], p, o: ExportOptions) -> str:
+    """El nombre del archivo de un mashup de la lista (antes de montarlo)."""
+    from . import mashup as MX
+    from . import mashup3 as M3
+    a = [t.analysis for t in tracks]
+    if len(tracks) == 2 and getattr(p, "kind", "mashup") != "transition":
+        bpm = MX.mash_bpm(a[0], a[1], p)
+        tc = MX.tempo_change(a[0].grid.bpm, a[1].grid.bpm, p)
+        return mashup_out_name(tracks[0], tracks[1], o, bpm, a[1].camelot,
+                               tc[0] if tc else None)
+    bpms = [x.grid.bpm for x in a]
+    return chain_out_name(tracks, o, M3.chain_bpm(bpms, p), a[-1].camelot,
+                          M3.name_suffix(bpms, p))

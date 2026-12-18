@@ -16,7 +16,7 @@ from . import audio as AU
 from . import export as X
 from . import models as M
 from . import filehints as FH
-from . import mashup as MX
+from . import mashup3 as M3
 from . import mixpreview as MP
 from . import separation as S
 
@@ -46,13 +46,16 @@ class Item:
     overrides: dict | None = None        # ajustes aplicados desde otra canción
     undo: list = field(default_factory=list)     # estados anteriores (⌘Z)
     redo: list = field(default_factory=list)
-    # mashup de dos canciones de la lista: {"a": Item (voz), "b": Item (base),
-    # "params": mashup.MashParams}; None en una canción normal
+    # mashup de canciones de la lista: {"a": Item (voz), "b": Item (base),
+    # "params": mashup.MashParams} y, con tres canciones, "c"; None en una canción normal
     mash: dict | None = None
 
-    def mash_tracks(self, cache: "TrackCache", model: str) -> tuple[R.Track, R.Track]:
-        ia, ib = self.mash["a"], self.mash["b"]
-        return cache.get(ia, model), cache.get(ib, model)
+    def mash_items(self) -> list["Item"]:
+        """Las canciones del mashup en orden (A, B y, si la hay, C)."""
+        return [self.mash[k] for k in ("a", "b", "c") if self.mash.get(k) is not None]
+
+    def mash_tracks(self, cache: "TrackCache", model: str) -> list[R.Track]:
+        return [cache.get(x, model) for x in self.mash_items()]
 
 
 def params_from(d: dict) -> R.LiveParams | None:
@@ -389,9 +392,9 @@ class MashWorker(QThread):
 
     def run(self):
         try:
-            ta, tb = self.item.mash_tracks(self.cache, self.model)
-            r = MX.render(ta, tb, self.params,
-                          names=(X.song_name(ta.title, ta.path), X.song_name(tb.title, tb.path)))
+            ts = self.item.mash_tracks(self.cache, self.model)
+            r = M3.render_any(ts, self.params,
+                              names=[X.song_name(t.title, t.path) for t in ts])
             self.done.emit(self.gen, r, listen(r.audio, self.wav))
         except Exception as e:
             traceback.print_exc()
@@ -436,8 +439,8 @@ class ExportWorker(QThread):
                     self.n_stems += 1
                     continue
                 if it.mash:
-                    ta, tb = it.mash_tracks(self.cache, self.model)
-                    out = X.export_mashup(ta, tb, params or it.mash["params"], self.opts)
+                    out = X.export_mash(it.mash_tracks(self.cache, self.model),
+                                        params or it.mash["params"], self.opts)
                     self.item_done.emit(it.path, str(out))
                     ok += 1
                     continue

@@ -113,6 +113,11 @@ class MashParams:
     bridge_bars: int = BRIDGE_BARS  # «seq»: voz de A sobre la base de B (0 = corte seco)
     drop_bars: int = DROP_BARS     # compases sin bombo ni bajo antes de B (0/1/2/4)
     max_len: float = MAX_LEN       # s; si pasa, B se acorta (0 = nunca)
+    # tres canciones y «Transición» (mashup3.py; con dos canciones no se usan)
+    kind: str = "mashup"           # "mashup" | "transition"
+    b_bars: int = 0                # compases de B tal cual (la del medio de tres o la B
+                                   # de la transición; 0 = automático)
+    bridge2_bars: int = -1         # tres canciones: puente de B a C (−1 = como bridge_bars)
 
 
 ENDINGS = {"b": "Entra B con su voz", "a": "Solo la voz de A"}
@@ -715,6 +720,9 @@ class MashResult(R.Result):
     bpm: float = 0.0                                # tempo del mashup (el del final)
     scale: float = 1.0                              # duración en el mashup / en B
     bpm_from: float = 0.0                           # si cambia de tempo: el de A
+    tempos: list = field(default_factory=list)      # tres canciones / transición: los
+                                                    # tempos que se oyen, en orden
+    names: list = field(default_factory=list)       # (y cómo se llaman las canciones)
 
     def display_sections(self) -> list[dict]:
         """Las partes como las enseña la interfaz (seguidas del mismo tipo, juntas), con
@@ -867,9 +875,7 @@ def _finish(out: np.ndarray, end: int, p: MashParams, master: bool) -> np.ndarra
     out[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
     out = np.nan_to_num(out).astype(np.float32)
     if master:
-        if p.lufs is not None:
-            out = normalize_lufs(out, p.lufs)
-        out = true_peak_limit(out, -1.0)
+        out = AU_master(out, p.lufs)
     return out
 
 
