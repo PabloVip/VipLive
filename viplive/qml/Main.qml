@@ -866,8 +866,12 @@ ApplicationWindow {
                 Icon { name: "warn"; size: 13; color: "#ffb340"; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, mashOpts.width - 30)
+                    elide: Text.ElideMiddle
                     text: styles.m.baseWhy || ""
                     color: "#ffd08a"; font.pixelSize: 12
+                    HoverHandler { id: whyHover }
+                    ToolTipLite { text: styles.m.baseWhy || ""; show: whyHover.hovered && parent.truncated }
                 }
             }
             Labeled {

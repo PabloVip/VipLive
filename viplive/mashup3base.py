@@ -97,9 +97,8 @@ def check(bpms: list[float], p, names: list[str] | None = None) -> tuple[bool, s
         tp = MX.tempo_plan(bpms[i], bpms[bi])
         if tp.far:
             nm = names[i] if names else "ABC"[i]
-            return False, (f"«Una base, dos voces» no cabe: la voz de {nm} tendría que cambiar "
-                           f"un {tp.diff * 100:.0f} % de tempo (como mucho un 8 %). Va seguida "
-                           "(A → B → C)")
+            return False, (f"«Una base, dos voces» no cabe: la voz de {nm} cambiaría un "
+                           f"{tp.diff * 100:.0f} % de tempo (máx. 8 %); va seguida")
     return True, ""
 
 
