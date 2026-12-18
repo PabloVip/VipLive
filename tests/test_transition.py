@@ -201,6 +201,7 @@ def test_edges(ramp):
 def test_transition_in_the_list(ramp, tmp_path, monkeypatch):
     """«Transición a…» crea «A x B (Transition 97-126)» debajo de A; «Tipo» la pasa a
     mashup y vuelta (⌘Z); la sesión la guarda; la ventana carga sin avisos."""
+    pytest.importorskip("PySide6")
     from PySide6.QtTest import QTest
 
     import test_ui_qml as U

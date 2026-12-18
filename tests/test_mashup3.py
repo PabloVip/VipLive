@@ -246,6 +246,7 @@ def test_third_song_in_the_list(same, tmp_path, monkeypatch):
     """«Añadir una tercera canción» convierte el mashup en A x B x C (puentes de 6);
     ⌘Z vuelve a dos; la sesión guarda las tres; quitar C quita el mashup; y la ventana
     lo enseña (pastillas A, B y C) sin avisos de QML."""
+    pytest.importorskip("PySide6")
     from PySide6.QtTest import QTest
 
     import test_ui_qml as U
