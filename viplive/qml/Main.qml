@@ -548,7 +548,8 @@ ApplicationWindow {
                     onClicked: tkPop.opened ? tkPop.close() : tkPop.open()
                 }
                 Chip {
-                    text: vl.versionDuration > 0 ? ({ "extended": "Extended: ", "short": "Corta: ", "mashup": (win.cur.mash && win.cur.mash.mode === "transition" ? "Transición: " : "Mashup: ") }[win.cur.kind] || "Live: ") + wave.fmt(vl.versionDuration) : (win.cur.duration || "")
+                    objectName: "durationChip"
+                    text: vl.versionDuration > 0 ? (win.cur.versionLabel || "Live") + ": " + wave.fmt(vl.versionDuration) : (win.cur.duration || "")
                     highlight: vl.trimmed          // con Inicio o Fin: lo que dura recortada
                     tip: vl.trimmed ? "Recortada (entera dura " + wave.fmt(vl.duration) + ")" : ""
                 }

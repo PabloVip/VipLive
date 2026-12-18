@@ -28,9 +28,11 @@ from .separation import STEMS
 INTRO, ACAPELLA, FULL, OUTRO, TAIL = "intro", "acapella", "full", "outro", "tail"
 BEAT_INTRO, BEAT_OUTRO = "beat_intro", "beat_outro"          # de la versión extended
 LAST_HOOK = "last_hook"                                         # de la versión corta
+REPEAT = "repeat"                                               # de la Hype extendida
 SECTION_NAMES = {INTRO: "Intro melódica", ACAPELLA: "Voz + melodía", FULL: "Tema completo",
                  OUTRO: "Final a capela", TAIL: "Cola", BEAT_INTRO: "Intro con ritmo",
-                 BEAT_OUTRO: "Final instrumental", LAST_HOOK: "Último estribillo"}
+                 BEAT_OUTRO: "Final instrumental", LAST_HOOK: "Último estribillo",
+                 REPEAT: "Estribillo otra vez"}
 INSTRUMENTAL = ("drums", "bass", "other")
 DRUMS_BASS = ("drums", "bass")         # intro y final de las cortas de DJ pool («DB×8»)
 # Tipos de versión que se quedan al volumen del original (sin normalizar a LUFS ni bajar
@@ -128,6 +130,14 @@ class LiveParams:
     # esa batería sigue debajo del principio de la canción hasta que entra su ritmo (más
     # baja: hype_under_layer). Se exporta «(Hype Intro)».
     hype_intro: bool = False
+    # Hype extendida (Hype Intro que repite el 1.er estribillo, como las Hype Intro de las
+    # pools que alargan el tema: plan_repeat). repeat_bars: compases que se repiten (None =
+    # el estribillo, de 8 a 16; 0 = no se repite nada). repeat_at: compás del original
+    # (exclusivo) tras el que se vuelve atrás (None = el final del 1.er estribillo). Los
+    # dos son de cada canción (se fijan al arrastrar sus bordes en la vista de pistas).
+    hype_extend: bool = False
+    repeat_bars: int | None = None
+    repeat_at: int | None = None
 
 
 PRESETS: dict[str, dict] = {
@@ -203,6 +213,7 @@ CLASICO_LONG = "Live Mashup largo (Intro + Acapella Out)"
 HYPE_INTRO = "Hype Intro"
 HYPE_4 = "Hype Intro de 4 compases"
 HYPE_ACAP = "Hype Intro + final a capela"
+HYPE_EXT = "Hype Intro extendida"
 # El Clásico corto, como los «Complet Live Mashup» (53 de 307 lives, 126 s) y el largo,
 # como los «(Melodic) Intro + Acapella Out» (79, ~165 s): solo cambia cuánto tema queda.
 PRESETS[CLASICO_SHORT] = dict(PRESETS[CLASICO], body_len="short")
@@ -212,9 +223,14 @@ PRESETS[CLASICO_LONG] = dict(PRESETS[CLASICO], body_len="long")
 # «1» con eco, como en los live, y la voz se apaga con eco.
 PRESETS[HYPE_4] = dict(PRESETS[HYPE_INTRO], intro_bars=4)
 PRESETS[HYPE_ACAP] = dict(PRESETS[HYPE_INTRO], outro_bars=8, ending="echo", beat_stop=True)
+# La Hype Intro extendida: la de siempre, pero el 1.er estribillo suena dos veces seguidas
+# (4 de las 8 Hype Intro de una canción alineadas con su original repiten un tramo, 3 de
+# ellas el primer estribillo: 8–13 compases; las 21 «Hype Intro … Extended» del USB duran
+# 244 s de mediana frente a 214 s de las demás). Ver plan_repeat.
+PRESETS[HYPE_EXT] = dict(PRESETS[HYPE_INTRO], hype_extend=True)
 # estilo → sus variantes, en el orden en que se enseñan (el estilo mismo incluido)
 VARIANTS: dict[str, list[str]] = {CLASICO: [CLASICO_SHORT, CLASICO, CLASICO_LONG],
-                                  HYPE_INTRO: [HYPE_INTRO, HYPE_4, HYPE_ACAP]}
+                                  HYPE_INTRO: [HYPE_INTRO, HYPE_4, HYPE_ACAP, HYPE_EXT]}
 VARIANT_OF = {v: base for base, vs in VARIANTS.items() for v in vs}
 
 
@@ -1189,6 +1205,66 @@ def hype_beat_bar(t: Track, sb: int, eb: int) -> int:
     return beat_bar(t, sb, eb)
 
 
+REPEAT_RANGE = (8, 16)  # compases que se repiten en la Hype extendida (un estribillo)
+REPEAT_TAIL = 4         # tras el tramo repetido queda al menos esto de canción
+
+
+def plan_repeat(t: Track, p: LiveParams, s0: int, end: int) -> tuple[tuple[int, int] | None,
+                                                                      list[str]]:
+    """Hype extendida: qué tramo suena dos veces. Devuelve ((x, y), avisos): la canción
+    suena hasta x (exclusivo), vuelve a y (< x) y sigue desde ahí hasta su final; o (None,
+    avisos) si no se repite nada.
+
+    Como las Hype Intro alargadas de las pools (alineadas con su original: Uh Ma Bb de
+    Myke repite los compases 4–17, Rompe de E. Rodriguez 7–19, Sexy Movimiento de Try It
+    17–25; la de F3LY de Si no le contesto, dos tramos de 24 más adelante): el 1.er
+    estribillo, entero, otra vez justo después de acabar. El tramo empieza en el «1» del
+    estribillo y dura lo que él en frases de 4 (de 8 a 16 compases: los medidos, 8–13);
+    x es donde acaba. Si una
+    palabra cruza la línea de x o de y y un compás antes o después (el mismo largo) no
+    corta ninguna, se salta ahí: así el salto no corta la voz a media palabra.
+    repeat_at / repeat_bars (los bordes arrastrados) mandan sobre lo automático."""
+    a = t.analysis
+    nb = len(a.bar_times) - 1
+    if not getattr(p, "hype_extend", False):
+        return None, []
+    want = p.repeat_bars
+    if want is not None and want <= 0:
+        return None, []
+    hi_x = end - REPEAT_TAIL
+    if p.repeat_at is not None:
+        x = int(np.clip(p.repeat_at, s0 + 1, max(hi_x, s0 + 1)))
+        n = int(want) if want else REPEAT_RANGE[0]
+        y = max(x - n, s0)
+        return ((x, y) if x - y >= 1 and x < end else None), []
+    runs = [r for r in chorus_runs(a) if r[0] >= s0 and r[1] <= hi_x and r[1] - r[0] >= 4]
+    # si la canción empieza cantando el estribillo, ese no cuenta (es la presentación,
+    # como en la corta con salto): se repite el primero de verdad
+    if len(runs) > 1 and runs[0][0] <= max(p.start_bar, s0) + 2:
+        runs = runs[1:]
+    if not runs:
+        return None, ["No encuentro el estribillo: la Hype extendida no repite nada "
+                      "(arrastra el borde del tema para elegir qué repetir)."]
+    r0, r1 = runs[0]
+    n = int(want) if want else int(np.clip(4 * round((r1 - r0) / 4), *REPEAT_RANGE))
+    # desde el «1» del estribillo y en frases de 4: si la etiqueta dura 9 compases, se
+    # repiten sus 8 primeros (la frase), no los 8 últimos
+    x0 = r0 + n if not want and r0 + n <= hi_x else r1
+    n = min(n, x0 - s0)
+    if n < 1:
+        return None, []
+
+    def cuts(x: int) -> int:
+        y = x - n
+        return int(x < nb and _cuts_word(a, x)) + int(y > 0 and _cuts_word(a, y))
+    # (un compás antes o después solo si ahí no se corta ninguna palabra: en el reggaetón
+    # la voz casi nunca para en la línea de compás, y la frase del estribillo manda)
+    x = x0
+    if cuts(x0):
+        x = next((c for c in (x0 - 1, x0 + 1) if s0 + n <= c <= hi_x and not cuts(c)), x0)
+    return (x, x - n), []
+
+
 def make_hype_intro(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
     """Hype Intro: intro de batería y bajo del estribillo en bucle, la canción original
     desde su principio y su propio final (con outro_bars, final a capela con sus últimos
@@ -1214,10 +1290,18 @@ def make_hype_intro(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
     while s0 < min(4, nb - 1) and _silent_bar(t, s0):
         s0 += 1
     end = max(eb - n_out, s0 + 1) if n_out else nb
-    full = Section(FULL, s0, end, ("mix",))
+    rep, w = plan_repeat(t, p, s0, end)
+    warn += w
+    x = rep[0] if rep else end
+    full = Section(FULL, s0, x, ("mix",))
     if m and p.drums_out > 0:
-        full.under = _beat_under(t, s0, end)
+        full.under = _beat_under(t, s0, x)
     secs.append(full)
+    if rep:
+        # Hype extendida: el estribillo otra vez (salto atrás en una línea de compás, como
+        # el de la corta) y la canción sigue desde donde lo dejó hasta su final
+        secs.append(Section(REPEAT, rep[1], x, ("mix",), note="otra vez"))
+        secs.append(Section(FULL, x, end, ("mix",)))
     if n_out and eb > end:
         secs.append(Section(OUTRO, end, eb,
                             ("vocals", "other") if p.outro_melody else ("vocals",)))
@@ -1619,7 +1703,7 @@ def _intro_gains(t: Track, secs: list[Section], intro: list[Section], p: LivePar
 def section_gains(t: Track, secs: list[Section], p: LiveParams) -> dict[str, float]:
     """Ganancia (lineal) de cada tipo de parte para que no quede demasiado baja."""
     gains = {k: 1.0 for k in (INTRO, ACAPELLA, FULL, OUTRO, BEAT_INTRO, BEAT_OUTRO,
-                              LAST_HOOK, "intro_drums")}
+                              LAST_HOOK, REPEAT, "intro_drums")}
     full = next((s for s in secs if s.kind == FULL), None)
     if not p.balance or not full:
         return gains
@@ -1627,8 +1711,10 @@ def section_gains(t: Track, secs: list[Section], p: LiveParams) -> dict[str, flo
     ref_sec = replace(full, b1=min(full.b1, full.b0 + 48))      # basta con un buen trozo
     if p.hype_intro:
         # la canción entra desde su principio (a veces sin ritmo): el tema, desde su ritmo
-        b0 = beat_bar(t, full.b0, full.b1)
-        ref_sec = replace(full, b0=b0, b1=min(full.b1, b0 + 48))
+        # (en la Hype extendida el tema va en dos partes: el de la canción entera igual)
+        b1 = max(s.b1 for s in secs if s.kind == FULL)
+        b0 = beat_bar(t, full.b0, b1)
+        ref_sec = replace(full, b0=b0, b1=min(b1, b0 + 48))
     ref_sec.src_start, ref_sec.src_end = bars[ref_sec.b0], bars[ref_sec.b1]
     ref = _loudness(t, [ref_sec], p.clean_vocals)
     if ref is None:
@@ -1768,7 +1854,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
     # corta, lo mismo al saltar al último estribillo (si antes del salto no se canta).
     first_voc = next((s for s in secs if "vocals" in s.stems or s.stems == ("mix",)), None)
     pickups = [first_voc] if first_voc else []
-    pickups += [s for s in secs if s.kind == LAST_HOOK]
+    pickups += [s for s in secs if s.kind in (LAST_HOOK, REPEAT)]
     vsrc = t.clean_vocals() if p.clean_vocals else t.stems["vocals"]
     for sec in pickups:
         if sec.out_start <= 0:
@@ -1779,7 +1865,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
         ref = level_db(vsrc, sec.src_start, sec.src_start + 4 * beat)
         if level_db(pre, 0, pre.shape[1] / SR) <= ref - 18:
             continue
-        if sec.kind == LAST_HOOK:
+        if sec.kind in (LAST_HOOK, REPEAT):
             # solo la frase que arranca antes del «1» (desde el último silencio), y solo
             # si en lo que suena antes del salto no se está cantando a la vez
             fr = int(0.01 * SR)
@@ -2058,7 +2144,7 @@ def source_peak_db(t: Track) -> float:
     return t._loud["tp"]
 
 
-BODY_KINDS = (FULL, LAST_HOOK)
+BODY_KINDS = (FULL, LAST_HOOK, REPEAT)
 LEVEL_XF = 512           # muestras para pasar de lo limitado a lo intacto (~12 ms)
 
 
@@ -2109,12 +2195,13 @@ def make_cues(t: Track, secs: list[Section]) -> list[tuple[str, str, float]]:
         seen.add(s.kind)
         name = {INTRO: "Intro", ACAPELLA: "Voz", FULL: "Entra el tema",
                 OUTRO: "Final a capela", BEAT_INTRO: "Intro",
-                BEAT_OUTRO: "Final instrumental", LAST_HOOK: "Último estribillo"}.get(s.kind)
+                BEAT_OUTRO: "Final instrumental", LAST_HOOK: "Último estribillo",
+                REPEAT: "Estribillo otra vez"}.get(s.kind)
         if name:
             cues.append((s.kind, name, s.out_start))
     extra = []
     a = t.analysis
-    for full in (s for s in secs if s.kind in (FULL, LAST_HOOK)):
+    for full in (s for s in secs if s.kind in (FULL, LAST_HOOK, REPEAT)):
         for h in a.hook_bars():
             hs = a.bar_times[h]
             if full.src_start + 4 < hs < full.src_end - 4:

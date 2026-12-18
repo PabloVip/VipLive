@@ -156,14 +156,16 @@ def open_as(c, name):
 def test_presets_cards_and_keys_skip_variants(ctl):  # noqa: F811
     """Las tarjetas y las teclas 1–6 son los estilos; las variantes van en su selector."""
     names = [p["name"] for p in ctl.presets]
-    assert not set(names) & {R.CLASICO_SHORT, R.CLASICO_LONG, R.HYPE_4, R.HYPE_ACAP}
+    assert not set(names) & {R.CLASICO_SHORT, R.CLASICO_LONG, R.HYPE_4, R.HYPE_ACAP,
+                             R.HYPE_EXT}
     live = [p["name"] for p in ctl.presets if p["kind"] == "live"]
     assert len(live) == 6
     ctl.presetAt(1)
     assert ctl.items[0].preset == R.CLASICO
     v = ctl.variants
     assert [x["label"] for x in v[R.CLASICO]] == ["Corto", "Normal", "Largo"]
-    assert [x["label"] for x in v[R.HYPE_INTRO]] == ["Normal", "Intro de 4", "Final a capela"]
+    assert [x["label"] for x in v[R.HYPE_INTRO]] == ["Normal", "Intro de 4", "Final a capela",
+                                                   "Extendida"]
 
 
 def test_pick_variant_untouched_is_like_a_style(ctl):  # noqa: F811
