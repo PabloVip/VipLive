@@ -24,11 +24,10 @@ from .audio import (SR, ExportError, encode, ensure_dir, fit_name, lufs, measure
 # - «Hype Intro» la de intro de ritmo (201 de 216 en el USB del DJ lo llevan en el
 #   nombre); si acaba a capela, «Hype Intro + Acapella Out» (los 6 del USB que acaban
 #   así lo dicen en el nombre: «Hype Intro Acapella Out», «Acap Out (Hype Intro…)»).
-# - «Extended» (833 nombres) y «Open Show» (73; «OpenShow» 13).
+# - «Extended» (833 nombres).
 SUFFIX = " (Live Mashup)"
 SUFFIXES = {"live": SUFFIX, "extended": " (Extended)", "short": " (Short Edit)",
-            "hype": " (Hype Intro)", "hype_acap": " (Hype Intro + Acapella Out)",
-            "openshow": " (Open Show)"}      # como lo escriben las pools: «… (Open Show)»
+            "hype": " (Hype Intro)", "hype_acap": " (Hype Intro + Acapella Out)"}
 
 
 def version_type(p) -> str:
@@ -54,8 +53,7 @@ def preset_suffix(name: str | None) -> str:
 
 # lista del XML de rekordbox para cada tipo (ver rekordbox.LISTS); «HYPE INTRO», como su
 # lista GENEROS/HypeIntro
-LISTS = {"live": "LIVE", "extended": "EXTENDED", "short": "CORTA", "hype": "HYPE INTRO",
-         "openshow": "OPEN SHOW"}
+LISTS = {"live": "LIVE", "extended": "EXTENDED", "short": "CORTA", "hype": "HYPE INTRO"}
 
 
 def list_for(p: LiveParams | None) -> str:
@@ -272,8 +270,8 @@ def stems_audio(t: Track, p: LiveParams | None, ceiling_db: float | None = None
     las cuatro por igual.
 
     El volumen sigue al de la versión elegida (arrange.keeps_level): en un live (o sin
-    versión) la ganancia lleva la mezcla a p.lufs y el techo es −1 dBTP; en un extended,
-    una corta o un open show, que se quedan al volumen del original, las pistas también
+    versión) la ganancia lleva la mezcla a p.lufs y el techo es −1 dBTP; en un extended
+    o una corta, que se quedan al volumen del original, las pistas también
     (sin ganancia) y el techo es el pico real del original (como su tema, que no se
     toca), o entre −1 y 0 dBTP si cambian el tempo o el tono (el estirado mueve los
     picos, como en arrange.master_audio). Así, juntas suenan como esa versión."""

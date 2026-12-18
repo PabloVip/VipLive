@@ -9,8 +9,7 @@ Estructura (sacada de los live mashups de referencia):
 Además: versión extended (intro con ritmo y la canción entera hasta su propio final,
 make_extended), versión corta (short edit: un bloque seguido del tema con intro y final
 de batería y bajo, o la 1.ª estrofa y el 1.er estribillo y un salto al último,
-make_short) y Open Show (intro con la voz del estribillo sin bombo, subida y drop al
-tema entero, make_openshow).
+make_short).
 
 Todas las partes empiezan y acaban en una línea de compás, así que la versión final
 tiene una rejilla limpia: el compás 1 empieza en 0:00."""
@@ -29,18 +28,15 @@ from .separation import STEMS
 INTRO, ACAPELLA, FULL, OUTRO, TAIL = "intro", "acapella", "full", "outro", "tail"
 BEAT_INTRO, BEAT_OUTRO = "beat_intro", "beat_outro"          # de la versión extended
 LAST_HOOK = "last_hook"                                         # de la versión corta
-OPEN_INTRO = "open_intro"                                       # del Open Show
 SECTION_NAMES = {INTRO: "Intro melódica", ACAPELLA: "Voz + melodía", FULL: "Tema completo",
                  OUTRO: "Final a capela", TAIL: "Cola", BEAT_INTRO: "Intro con ritmo",
-                 BEAT_OUTRO: "Final instrumental", LAST_HOOK: "Último estribillo",
-                 OPEN_INTRO: "Intro con el estribillo"}
+                 BEAT_OUTRO: "Final instrumental", LAST_HOOK: "Último estribillo"}
 INSTRUMENTAL = ("drums", "bass", "other")
 DRUMS_BASS = ("drums", "bass")         # intro y final de las cortas de DJ pool («DB×8»)
-HATS = "hats"                          # la batería sin bombo (paso alto): «stem» del Open Show
 # Tipos de versión que se quedan al volumen del original (sin normalizar a LUFS ni bajar
-# el tema con el limitador): en los extended, open show y cortas de referencia el tema
+# el tema con el limitador): en los extended y cortas de referencia el tema
 # es idéntico al original y suena igual de fuerte (+0,04 dB de mediana, picos > 0 dBTP).
-KEEP_LEVEL_KINDS = ("extended", "short", "openshow")
+KEEP_LEVEL_KINDS = ("extended", "short")
 SHORT_STYLES = {"pool": "Seguida (como las DJ pools)", "jump": "Con salto al último estribillo"}
 
 BUILDS = {"none": "Nada", "roll": "Redoble de caja", "riser": "Subida (ruido)",
@@ -72,7 +68,7 @@ BODY_RANGE = {"short": (24, 32, 30), "normal": (32, 48, None), "long": (40, 56, 
 class LiveParams:
     kind: str = "live"             # "live" (live mashup), "extended" (intro con ritmo y la
                                    # canción entera), "short" (versión corta: lo esencial del
-                                   # tema) u "openshow" (intro con el estribillo y drop)
+                                   # tema)
     start_bar: int = 0             # compás donde entra la voz (si vocal_start == "voice")
     end_bar: int = 0               # compás (exclusivo) donde acaba la voz
     vocal_start: str = "voice"
@@ -110,7 +106,7 @@ class LiveParams:
     # Versión corta: compás del original (exclusivo) donde acaba lo cantado antes del final
     # instrumental (se arrastra el borde del último estribillo en la vista de pistas).
     # En un live con body_cut, dónde se corta el tema (borde Tema | Final).
-    # En el extended y el open show sin final añadido, dónde se corta la canción (None =
+    # En el extended sin final añadido, dónde se corta la canción (None =
     # hasta su propio final).
     # None = automático (el final del último estribillo; con body_cut, hacia el 57 % del
     # original). Es de cada canción.
@@ -191,14 +187,6 @@ PRESETS: dict[str, dict] = {
         kind="short", short_style="jump", vocal_start="voice", intro_bars=8,
         intro_filter=False, intro_drums="none", acapella_bars=0, build="none", impact=False,
         gap=False, outro_bars=8, ending="fade", vocal_space=0.0, choruses=2),
-    # Open Show (18 de referencia: abrir la sesión o el show): 16 compases de intro con la
-    # voz del estribillo sobre los pads, sin bombo ni bajo; en la 2.ª mitad entran el bajo
-    # y los charles, 2 compases de subida, un pulso de parón y el drop: el tema entero
-    # desde un compás fuerte hasta su propio final (sin final de DJ).
-    "Open Show": dict(
-        kind="openshow", vocal_start="hook", intro_bars=16, intro_filter=False,
-        intro_drums="none", acapella_bars=0, build="riser", build_bars=2, impact=False,
-        gap=True, outro_bars=0, ending="fade", vocal_space=0.0),
     "Solo final a capela": dict(
         vocal_start="voice", intro_bars=0, acapella_bars=0, build="none", outro_bars=8,
         outro_source="last", outro_melody=False, ending="echo", vocal_space=0.0),
@@ -525,7 +513,7 @@ def default_params(t: Track, preset: str | None = None) -> LiveParams:
     p = LiveParams(start_bar=a.first_vocal_bar, end_bar=a.last_vocal_bar + 1)
     if preset:
         p = replace(p, **PRESETS[preset])
-    if p.kind in ("extended", "short", "openshow") or p.hype_intro:
+    if p.kind in ("extended", "short") or p.hype_intro:
         return p
     if p.pool_levels and p.vocal_start == "voice":
         p.acapella_bars, p.start_bar = pool_acapella(t, p)
@@ -1095,91 +1083,6 @@ def make_short(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
     return _timeline(secs, a), warn
 
 
-# --------------------------------------------------------------------------- open show
-
-def drop_bar(t: Track, sb: int, before: int) -> int:
-    """Dónde entra el tema en el drop del Open Show: el primer compás fuerte (bombo y
-    bajo a su nivel, dos compases seguidos) en la rejilla de frases de 4, antes de
-    `before` (el 1.er estribillo). En las referencias el tema entra en su compás 0, 2,
-    4–5, 9 o 16: un compás con todo, no una intro floja. Si no hay, `before`."""
-    nb = len(t.analysis.bar_times) - 1
-    ld, rd = _stem_levels(t, "drums")
-    lb, rb = _stem_levels(t, "bass")
-
-    def strong(i: int) -> bool:
-        return 0 <= i < nb - 1 and all(ld[k] > rd - 6 and lb[k] > rb - 8 for k in (i, i + 1))
-    ph = before % 4
-    for b in range(ph, max(before, 1) + 1, 4):
-        if strong(b):
-            return b
-    for b in range(0, max(before, 1) + 1):          # fuera de la rejilla, el primero fuerte
-        if strong(b):
-            return b
-    return int(np.clip(before, 0, max(nb - 1, 0)))
-
-
-def openshow_plan(t: Track, p: LiveParams) -> dict:
-    """El estribillo que canta la intro (c0, compases que se repiten) y el compás del drop."""
-    a = t.analysis
-    nb = len(a.bar_times) - 1
-    eb = int(np.clip(p.end_bar, 1, nb))
-    sb = int(np.clip(p.start_bar, 0, eb - 1))
-    runs = [r for r in chorus_runs(a) if r[1] - r[0] >= 4]
-    warn: list[str] = []
-    if runs:
-        c0, c1 = runs[0]
-    else:
-        hb = [h for h in a.hook_bars() if h < nb - 4]
-        if hb:
-            c0, c1 = hb[0], min(hb[0] + 8, nb)
-        else:
-            c0, c1 = sb, min(sb + 8, nb)
-            if a.has_vocals:
-                warn.append("No encontré el estribillo: la intro canta desde que empieza la voz.")
-    # muchos temas arrancan con su estribillo tras unos compases de instrumental: la
-    # intro empieza donde ya canta (en las referencias la voz suena en el 88 % de la intro)
-    on = getattr(a, "vocal_on", None) or []
-    c0 = next((b for b in range(c0, max(c1 - 4, c0)) if b < len(on) and on[b]), c0)
-    span = max(4, min(c1 - c0, max(p.intro_bars, 4)) // 4 * 4)
-    span = min(span, max(nb - c0, 1))
-    drop = drop_bar(t, sb, max(min(c0, sb + 16), 0))
-    return dict(c0=c0, c1=c1, span=span, drop=drop, warn=warn)
-
-
-def make_openshow(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
-    """Open Show: intro de intro_bars compases con el estribillo del propio tema —la voz
-    y los pads o acordes (other) sin batería ni bajo, con un paso alto suave; en la
-    2.ª mitad entran el bajo y los charles (la batería sin bombo)—, y el drop: el tema
-    entero desde un compás fuerte, seguido hasta su propio final. La subida (2 compases),
-    el pulso de parón y el golpe del drop son los efectos de entrada del tema (build,
-    gap, impact) que ya hace render."""
-    a = t.analysis
-    nb = len(a.bar_times) - 1
-    plan = openshow_plan(t, p)
-    m = max(p.intro_bars, 0)
-    secs: list[Section] = []
-    c0, span = plan["c0"], plan["span"]
-    half = m // 2 if m >= 4 else m
-    done = 0
-    while done < m:
-        k = done % span
-        n = min(span - k, m - done, (half - done) if done < half else m - done)
-        n = max(n, 1)
-        first = done < half
-        st = ("vocals", "other") if first else ("vocals", "other", "bass", HATS)
-        secs.append(Section(OPEN_INTRO, c0 + k, c0 + k + n, st,
-                            note="voz y pads" if first else "entran el bajo y los charles",
-                            filt="hp_soft" if first else None))
-        done += n
-    drop = plan["drop"] if m else 0
-    end = nb if p.body_end is None else int(np.clip(p.body_end, drop + 1, nb))
-    secs.append(Section(FULL, drop, end, ("mix",), note="drop"))
-    warn = list(plan["warn"])
-    if not a.has_vocals:
-        warn.append("No encuentro voz en esta canción: la intro del Open Show queda sin voz.")
-    return _timeline(secs, a), warn
-
-
 # --------------------------------------------------------------------------- receta de las pools
 
 def pool_body_end(t: Track, sb: int, drop: int, eb: int, n_out: int,
@@ -1349,8 +1252,6 @@ def make_sections(t: Track, p: LiveParams) -> tuple[list[Section], list[str]]:
         return make_extended(t, p)
     if p.kind == "short":
         return make_short(t, p)
-    if p.kind == "openshow":
-        return make_openshow(t, p)
     if p.hype_intro:
         return make_hype_intro(t, p)
     a = t.analysis
@@ -1468,30 +1369,16 @@ def _source(t: Track, stems: tuple[str, ...], clean: bool, a: int, b: int) -> np
     no_drums = "drums" not in stems
     out = None
     for s in stems:
-        if s == HATS:
-            src = hats(t)
-        else:
-            src = t.clean_vocals() if (s == "vocals" and clean and no_drums) else t.stems[s]
+        src = t.clean_vocals() if (s == "vocals" and clean and no_drums) else t.stems[s]
         seg = _extract(src, a, b)
         out = seg if out is None else out + seg
     return out
-
-
-HATS_HZ = 2000.0         # los charles (y el chasquido de la caja) sin el bombo
-
-
-def hats(t: Track) -> np.ndarray:
-    """La batería sin bombo (paso alto a HATS_HZ), para la 2.ª mitad del Open Show."""
-    if "hats" not in t._loud:
-        t._loud["hats"] = fx.highpass(t.stems["drums"], HATS_HZ, order=4)
-    return t._loud["hats"]
 
 
 # Nivel de cada parte respecto al tema completo, medido en live mashups hechos a mano
 # (12 de referencia): la intro va unos 5 dB por debajo, la voz con la melodía unos 2,5
 # y el final a capela unos 4. Solo se sube (nunca se baja) y con un tope.
 BALANCE = {INTRO: (-5.0, 9.0), ACAPELLA: (-2.5, 5.0), OUTRO: (-4.0, 5.0)}
-OPEN_INTRO_REL = -3.0
 
 
 def _loudness(t: Track, secs: list[Section], clean: bool) -> float:
@@ -1732,7 +1619,7 @@ def _intro_gains(t: Track, secs: list[Section], intro: list[Section], p: LivePar
 def section_gains(t: Track, secs: list[Section], p: LiveParams) -> dict[str, float]:
     """Ganancia (lineal) de cada tipo de parte para que no quede demasiado baja."""
     gains = {k: 1.0 for k in (INTRO, ACAPELLA, FULL, OUTRO, BEAT_INTRO, BEAT_OUTRO,
-                              LAST_HOOK, OPEN_INTRO, "intro_drums")}
+                              LAST_HOOK, "intro_drums")}
     full = next((s for s in secs if s.kind == FULL), None)
     if not p.balance or not full:
         return gains
@@ -1746,13 +1633,6 @@ def section_gains(t: Track, secs: list[Section], p: LiveParams) -> dict[str, flo
     ref = _loudness(t, [ref_sec], p.clean_vocals)
     if ref is None:
         return gains
-    op = [s for s in secs if s.kind == OPEN_INTRO]
-    if op:
-        # la intro del Open Show, unos 3 dB por debajo del tema (mediana de las 18 de
-        # referencia: −3,0; p25 −4,3, p75 −2,3): aquí también se baja si suena más fuerte
-        cur = _loudness(t, op, p.clean_vocals)
-        if cur is not None:
-            gains[OPEN_INTRO] = float(10 ** (np.clip(ref + OPEN_INTRO_REL - cur, -6, 6) / 20))
     for kind, (rel, cap) in BALANCE.items():
         ss = [s for s in secs if s.kind == kind]
         cur = _loudness(t, ss, p.clean_vocals) if ss else None
@@ -1815,9 +1695,6 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
         seg = _source(t, s.stems, p.clean_vocals, a0 - pre, a1)
         if gains[s.kind] != 1.0:
             seg *= np.float32(gains[s.kind])
-        if s.filt == "hp_soft":
-            # (Open Show) paso alto suave: deja sitio para el bajo y el drop
-            seg = fx.highpass(seg, 200.0)
         if s.filt == "lp_open":
             # un solo barrido para toda la intro, aunque la melodía vaya en bucle
             prog = (pos - pre) + np.arange(seg.shape[1])
@@ -2112,7 +1989,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
             out[:, stop - fade:stop] *= np.linspace(1, 0, fade, dtype=np.float32) ** 2
         out = out[:, :stop]
     elif last.kind == LAST_HOOK or (p.kind == "short" and last.kind == FULL) or \
-            (last.kind == FULL and p.kind in ("extended", "openshow")
+            (last.kind == FULL and p.kind == "extended"
              and last.b1 < len(a.bar_times) - 1):
         # versión corta sin final instrumental (o el extended cortado antes de su final):
         # el tema sigue 2 pulsos y se apaga
@@ -2169,7 +2046,7 @@ def render(t: Track, p: LiveParams, master: bool = True) -> Result:
 
 
 def keeps_level(p) -> bool:
-    """¿La versión se queda al volumen del original? (extended, corta y open show)."""
+    """¿La versión se queda al volumen del original? (extended y corta)."""
     return getattr(p, "kind", "live") in KEEP_LEVEL_KINDS
 
 
@@ -2187,7 +2064,7 @@ LEVEL_XF = 512           # muestras para pasar de lo limitado a lo intacto (~12 
 
 def master_audio(t: Track | None, p, out: np.ndarray, secs: list[Section]) -> np.ndarray:
     """Volumen final. Live (y mashup): a p.lufs si lo hay y limitador de pico real a
-    −1 dBTP. Extended, corta y open show: al volumen del original, como los de las
+    −1 dBTP. Extended y corta: al volumen del original, como los de las
     pools: el tema (las partes que suenan tal cual el original) no se toca, y lo nuevo
     (intro, final, efectos) pasa por el limitador con techo en el pico real del original
     (entre −1 y 0 dBTP). Así suena igual de fuerte que el original al pincharlo después."""
@@ -2218,7 +2095,7 @@ def master_audio(t: Track | None, p, out: np.ndarray, secs: list[Section]) -> np
     keep = np.clip(uniform_filter1d(keep, LEVEL_XF), 0, 1).astype(np.float32)
     res = (lim * (1 - keep) + out * keep).astype(np.float32)
     # lo que se añade encima del tema (la continuación de la parte anterior en el hueco
-    # con que empieza, p. ej. el drop del open show en un compás que empieza antes del
+    # con que empieza, p. ej. un tema que entra en un compás que empieza antes del
     # archivo) no puede pasar del pico del original: el original queda intacto
     return true_peak_limit(res, max(source_peak_db(t), ceil))
 
@@ -2231,10 +2108,8 @@ def make_cues(t: Track, secs: list[Section]) -> list[tuple[str, str, float]]:
             continue
         seen.add(s.kind)
         name = {INTRO: "Intro", ACAPELLA: "Voz", FULL: "Entra el tema",
-                OUTRO: "Final a capela", BEAT_INTRO: "Intro", OPEN_INTRO: "Intro",
+                OUTRO: "Final a capela", BEAT_INTRO: "Intro",
                 BEAT_OUTRO: "Final instrumental", LAST_HOOK: "Último estribillo"}.get(s.kind)
-        if s.kind == FULL and any(x.kind == OPEN_INTRO for x in secs):
-            name = "Drop"
         if name:
             cues.append((s.kind, name, s.out_start))
     extra = []

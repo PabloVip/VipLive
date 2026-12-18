@@ -254,7 +254,7 @@ def test_old_analysis_gets_vocal_levels_and_keeps_manual_grid(tmp_path, monkeypa
 # --------------------------------------------------------------------------- volumen
 
 def test_extended_keeps_original_level(structured):
-    """Extended, corta y open show: el tema suena tal cual el original (sin normalizar ni
+    """Extended y corta: el tema suena tal cual el original (sin normalizar ni
     bajarlo con el limitador, aunque pase de 0 dBTP) y lo nuevo, como mucho al pico del
     original (entre −1 y 0 dBTP). Los live siguen con el limitador a −1 dB y LUFS."""
     t, bt = structured
@@ -262,7 +262,7 @@ def test_extended_keeps_original_level(structured):
                                                           t.stems.items()}, _loud={})
     tp = 20 * np.log10(AU.true_peak(hot.mix))
     assert tp > 0.5
-    for name in ("Extended", "Short Edit", "Open Show"):
+    for name in ("Extended", "Short Edit"):
         p = replace(R.default_params(hot, name), lufs=-8.0)   # (lo de serie: se ignora)
         r = R.render(hot, p)
         body = [s for s in r.sections if s.kind == R.FULL]
@@ -284,14 +284,14 @@ def test_extended_keeps_original_level(structured):
 
 
 def test_keep_level_with_tempo_or_key_is_limited(structured):
-    """Extended, corta y open show con otro tempo o tono: el tema ya no es el original
+    """Extended y corta con otro tempo o tono: el tema ya no es el original
     (el estiramiento sube los picos) y se limita entero al pico del original; antes
     quedaba sin limitar, por encima de 0 dBFS, y se recortaba al exportar."""
     pytest.importorskip("python_stretch")
     t, bt = structured
     hot = replace(t, mix=t.mix * np.float32(1.4), stems={k: v * np.float32(1.4) for k, v in
                                                           t.stems.items()}, _loud={})
-    for name in ("Extended", "Short Edit", "Open Show"):
+    for name in ("Extended", "Short Edit"):
         p = R.default_params(hot, name)
         for tk in ({"semitones": 2}, {"target_bpm": round(hot.analysis.grid.bpm * 1.05)}):
             r = R.render(hot, replace(p, **tk))
@@ -300,7 +300,7 @@ def test_keep_level_with_tempo_or_key_is_limited(structured):
 
 def test_keep_level_added_sound_over_the_body_is_limited(structured):
     """Lo que se suma encima del tema (la continuación de la parte anterior en el hueco
-    con que empieza: el drop del open show en un compás que empieza antes del archivo
+    con que empieza: un tema que entra en un compás que empieza antes del archivo
     sonaba a +2,9 dBTP) no pasa del pico del original; el resto del tema, intacto."""
     t, bt = structured
     p = R.default_params(t, "Extended")

@@ -112,7 +112,7 @@ def test_render_presets(song, preset):
     assert r.audio.shape[0] == 2 and r.audio.shape[1] > SR
     assert np.isfinite(r.audio).all()
     if R.keeps_level(p):
-        # extended, corta y open show: al volumen del original (lo nuevo, como mucho a
+        # extended y corta: al volumen del original (lo nuevo, como mucho a
         # su pico; el tema, intacto)
         assert np.abs(r.audio).max() <= np.abs(t.mix).max() * 1.05 + 1e-3
     else:

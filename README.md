@@ -120,19 +120,7 @@ mashup sale también en extended.
 
 Las dos se exportan como « (Short Edit)» y el final de lo cantado se arrastra en las dos.
 
-**Open Show** (4.º tipo del selector, para abrir la sesión o el show; 18 open shows del USB
-medidos): una intro de 16 compases (de 8 a 32, se arrastra su borde) con **el estribillo
-del propio tema**: la 1.ª mitad, la voz y los pads o acordes sin batería ni bajo (con un
-paso alto suave); la 2.ª, entran el bajo y los charles (la batería con un paso alto a
-2 kHz: sin bombo; en las referencias el bombo suena en el 20 % de la intro y la voz en el
-88 %). Los 2 últimos compases, una subida; el último pulso, un parón; y el **drop**: el tema
-entero, con bombo y bajo de golpe, desde un compás fuerte (el primero con bombo y bajo a su
-nivel, en la frase de 4; en las referencias entra en su compás 0, 2, 4–5, 9 o 16), y
-seguido hasta su propio final, sin final de DJ. La intro va unos 3 dB por debajo del tema
-(mediana de las referencias: −3,0). Se exporta como « (Open Show)», a la lista
-`OPEN SHOW` del XML, con E = el principio y A = el drop.
-
-**Volumen del Extended, la Corta y el Open Show**: el del original, como los de las pools
+**Volumen del Extended y la Corta**: el del original, como los de las pools
 (el tema idéntico al original: +0,04 dB de mediana y picos por encima de 0 dBTP). El tema
 no se normaliza ni pasa por el limitador; lo nuevo (intro, final, subida) se limita al
 pico real del original (entre −1 y 0 dBTP). El volumen de Ajustes (LUFS) vale para los
@@ -162,7 +150,7 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   **↑ / ↓**: canción anterior / siguiente. **1–6**: estilos de live. **D**: variante del
   estilo (Clásico corto → normal → largo, Hype Intro → intro de 4 → final a capela, Corta
   seguida ↔ con salto). **X**: Live Mashup →
-  Extended → Corta → Open Show. **O**: versión ↔ original. **V**: onda ↔ pistas. **M**: escuchar la mezcla con la siguiente. **⌘Z / ⇧⌘Z**: deshacer / rehacer. **?** (o el botón «?» junto a Ajustes): todos
+  Extended → Corta. **O**: versión ↔ original. **V**: onda ↔ pistas. **M**: escuchar la mezcla con la siguiente. **⌘Z / ⇧⌘Z**: deshacer / rehacer. **?** (o el botón «?» junto a Ajustes): todos
   los atajos y gestos en una hoja.
 - **Escuchar la mezcla** (botón «Mezcla» entre dos canciones de la lista, clic derecho →
   «Escuchar la mezcla con la siguiente», o **M** con la abierta): el final de una versión
@@ -213,11 +201,10 @@ tema). Se quita en Ajustes → «Igualar el volumen».
     entra el tema para la voz; la intro, también en la cinta de la onda): se arrastra a la
     derecha para ponerla otra vez.
   - El borde derecho de una parte la alarga o la acorta y lo de después se desplaza (intro,
-    tema del extended y de la corta, final, la voz de A en un mashup). En el Extended y el
-    Open Show, que acaban con el final propio del tema, el borde derecho del tema solo lo
+    tema del extended y de la corta, final, la voz de A en un mashup). En el Extended, que
+    acaba con el final propio del tema, el borde derecho del tema solo lo
     acorta (se corta antes y se apaga en 2 pulsos; los 4 compases de ritmo que se añaden
-    solos al final van solo con el final entero). En el Open Show, el borde derecho de la
-    intro (de 4 compases como poco).
+    solos al final van solo con el final entero).
   - Entre dos partes seguidas en la canción (Voz | Tema | Final a capela del live) se mueve
     el punto donde se pasa de una a otra: más final a capela es menos tema.
   - El borde izquierdo de la Voz (o del Tema del extended) hace que empiece más tarde en la
@@ -341,7 +328,7 @@ salen arriba, sin tapar los controles.
   el «Mix Name» (TIT3) ni ninguna etiqueta cuyo valor sea una URL. El comentario queda
   vacío.
 - Nombre: `Original (Live Mashup) [BPM].mp3` (`(Hype Intro)` en ese estilo, `(Hype Intro +
-  Acapella Out)` si acaba a capela, `(Extended)`, `(Short Edit)`, `(Open Show)`). El Hype con
+  Acapella Out)` si acaba a capela, `(Extended)`, `(Short Edit)`). El Hype con
   efectos es un live mashup (intro, a capela y final a capela): `(Live Mashup)`, no
   `(Hype Intro)`, que en el USB del DJ es la canción entera tras un ritmo. Los live mashup
   y las Hype Intro llevan además la tonalidad
@@ -358,7 +345,7 @@ salen arriba, sin tapar los controles.
   uno, se respeta. Siempre con limitador de pico real a −1 dB: si el limitador baja el
   volumen, se sube lo que falta y se vuelve a limitar, así llega al elegido (antes se
   quedaba 1–1,5 dB por debajo). Los pro llegan a −8 con picos por encima de 0 dB; aquí no.
-  Esto vale para los live mashups y los mashups: el Extended, la Corta y el Open Show
+  Esto vale para los live mashups y los mashups: el Extended y la Corta
   quedan al volumen del original (ver arriba).
 - **XML para rekordbox** (`VipLive_rekordbox.xml` en la carpeta de salida) con la rejilla
   (con tempo variable, una marca de tempo por compás) y los hot cues en los pads como se
@@ -374,7 +361,7 @@ salen arriba, sin tapar los controles.
   - Una sola **memory cue**, en el compás 1: con *Auto Cue* en MEMORY la pista se carga
     ahí.
   - Listas: una carpeta «VipLive» con una lista por tipo (`LIVE`, `HYPE INTRO`, `EXTENDED`,
-    `CORTA`, `OPEN SHOW`, `MASHUP`, `TRANSITION`, `ACAPELLA`, `INSTRUMENTAL`, `STEMS`) y `Fechas/DD-MM-AAAA` con lo
+    `CORTA`, `MASHUP`, `TRANSITION`, `ACAPELLA`, `INSTRUMENTAL`, `STEMS`) y `Fechas/DD-MM-AAAA` con lo
     exportado cada día. Se rehacen en cada exportación sin duplicar pistas.
 
   En rekordbox: *Preferencias → Avanzado → Base de datos → rekordbox xml*, elige el

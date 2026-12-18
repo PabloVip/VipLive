@@ -377,13 +377,12 @@ def test_models_notice_once_for_the_queue(ctl, tmp_path):
     assert FakeAnalyzer.made[1].warned is True and toasts == ["Primera vez: descargando…"]
 
 
-def test_kinds_open_show_and_short_styles(ctl):
-    """El selector tiene Open Show como 4.º tipo (y la X pasa por él); la Corta recuerda
-    si era la seguida (de serie) o la de salto."""
+def test_kinds_and_short_styles(ctl):
+    """El selector tiene tres tipos (la X pasa por ellos); la Corta recuerda si era la
+    seguida (de serie) o la de salto."""
     from viplive import controller as C
-    assert C.KINDS == ["live", "extended", "short", "openshow"]
-    ctl.setKind("openshow")
-    assert ctl.default_preset == "Open Show"
+    assert C.KINDS == ["live", "extended", "short"]
+    assert "Open Show" not in C.R.PRESETS
     ctl.setKind("short")
     assert ctl.default_preset == "Short Edit"
     ctl.setPreset("Short Edit con salto")
@@ -391,12 +390,12 @@ def test_kinds_open_show_and_short_styles(ctl):
     ctl.setKind("short")
     assert ctl.default_preset == "Short Edit con salto"
     seen = []
-    for _ in range(4):
+    for _ in range(3):
         ctl.toggleKind()
         seen.append(C.R.PRESETS[ctl.default_preset].get("kind", "live"))
-    assert seen == ["openshow", "live", "extended", "short"]
+    assert seen == ["live", "extended", "short"]
     names = {p["name"]: p["kind"] for p in ctl.presets}
-    assert names["Open Show"] == "openshow" and names["Short Edit con salto"] == "short"
+    assert "Open Show" not in names and names["Short Edit con salto"] == "short"
 
 
 def role(c, i, name):
@@ -560,3 +559,10 @@ def test_apply_to_all_other_style_redoes_song_specific(ctl, tmp_path, monkeypatc
     assert b.overrides["intro_bars"] == 12 and b.overrides["kind"] == "live"
     assert "acapella_bars" not in b.overrides and b.overrides["trim_start"] == 2
     assert c.params.intro_bars == 12 and c.params.acapella_bars == 6
+
+
+def test_old_open_show_session_falls_back():
+    """El Open Show se quitó: una canción guardada así se abre con su estilo de serie."""
+    from viplive import workers as W
+    assert W.params_from({"kind": "openshow", "intro_bars": 16}) is None
+    assert W.params_from({"kind": "extended"}).kind == "extended"
