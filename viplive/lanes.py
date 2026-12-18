@@ -164,7 +164,13 @@ def lanes_for(result, params=None, colors: dict | None = None) -> dict:
                 "color": colors.get(s.kind, "#e5e7eb"),
                 "stems": list(_stems_of(s.kind, s.stems))}
         by_key[lane_of.get(s.kind, "tema")]["clips"].append(last)
-    lanes = [ln for ln in lanes if ln["clips"] or ln["key"] in ALWAYS]
+    # en el live con intro y tema, también la fila de la voz sin voz (arrastrada a 0
+    # compases): ahí está su borde para sacarla otra vez (partdrag)
+    always = ALWAYS | ({"voz"} if not mashup and isinstance(params, R.LiveParams)
+                       and getattr(params, "kind", "live") == "live"
+                       and any(s.kind == R.INTRO for s in secs)
+                       and any(s.kind == R.FULL for s in secs) else set())
+    lanes = [ln for ln in lanes if ln["clips"] or ln["key"] in always]
     for ln in lanes:
         if ln["clips"]:
             ln["color"] = ln["clips"][0]["color"] if colors else ln["color"]

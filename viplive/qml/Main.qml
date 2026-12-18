@@ -103,6 +103,7 @@ ApplicationWindow {
         anchors.margins: -80
         colors: win.cur.palette || ["#7c3aed", "#2563eb", "#db2777"]
         cover: win.cur.cover || ""
+        veil: win.cur.veil || 0
         level: vl.level
     }
 
@@ -154,7 +155,7 @@ ApplicationWindow {
             width: 270
             actions: (canMash ? [{key: "mashup", label: "Mashup con…"}] : [])
                      .concat(hasNext ? [{key: "mix", label: "Escuchar la mezcla con la siguiente"}] : [])
-                     .concat(canSplit ? [{key: "stems", label: "Separar en pistas"}] : [])
+                     .concat(canSplit ? [{key: "stems", label: "Separar en stems"}] : [])
                      .concat(hasOut ? [{key: "out", label: isMash ? "Mostrar el mashup exportado" : "Mostrar la versión exportada"}] : [])
                      .concat([{key: "finder", label: isMash ? "Mostrar la canción de la voz en el Finder" : "Mostrar el original en el Finder"},
                               {key: "remove", label: "Quitar de la lista", danger: true}])
@@ -223,6 +224,7 @@ ApplicationWindow {
 
         ListView {
             id: list
+            objectName: "songList"
             anchors.top: watchPill.visible ? watchPill.bottom : sideHead.bottom; anchors.topMargin: watchPill.visible ? 8 : 12
             anchors.left: parent.left; anchors.right: parent.right
             anchors.bottom: exportAll.visible ? exportAll.top : parent.bottom
@@ -245,6 +247,8 @@ ApplicationWindow {
                 required property int mix
                 required property bool mashup
                 required property string cover2
+                required property string mixTo
+                required property bool exporting
                 readonly property bool sel: index === vl.currentIndex
                 width: list.width; height: 60
                 // el botón de mezcla asoma sobre la fila siguiente: esta va delante
@@ -281,7 +285,8 @@ ApplicationWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 3
                     Text { width: parent.width; text: row.title; elide: Text.ElideRight; color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold }
-                    Text { width: parent.width; text: row.subtitle; elide: Text.ElideRight; color: Qt.rgba(1, 1, 1, 0.74); font.pixelSize: 11 }
+                    // (en la fila elegida, más claro: su fondo también lo es)
+                    Text { width: parent.width; text: row.subtitle; elide: Text.ElideRight; color: Qt.rgba(1, 1, 1, row.sel ? 0.86 : 0.74); font.pixelSize: 11 }
                     Rectangle {
                         visible: row.status === "analizando"
                         width: parent.width; height: 3; radius: 1.5
@@ -295,12 +300,12 @@ ApplicationWindow {
                     width: 22; height: 22
                     anchors.right: parent.right; anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    Spinner { anchors.centerIn: parent; size: 15; visible: row.status === "analizando" && !rowMa.containsMouse }
-                    Icon { anchors.centerIn: parent; name: "check"; size: 16; color: "#7ee2a8"; visible: row.status === "exportada" && !rowMa.containsMouse }
+                    Spinner { anchors.centerIn: parent; size: 15; visible: (row.status === "analizando" || row.exporting) && !rowMa.containsMouse }
+                    Icon { anchors.centerIn: parent; name: "check"; size: 16; color: "#7ee2a8"; visible: row.status === "exportada" && !row.exporting && !rowMa.containsMouse }
                     Icon { anchors.centerIn: parent; name: "warn"; size: 16; color: "#ffb340"; visible: row.status === "error" && !rowMa.containsMouse }
                     GlassButton {
                         anchors.centerIn: parent
-                        visible: rowMa.containsMouse
+                        visible: rowMa.containsMouse && !row.exporting
                         icon: "close"; size: 22; iconSize: 11
                         tip: "Quitar de la lista"
                         onClicked: vl.removeAt(row.index)
@@ -381,6 +386,7 @@ ApplicationWindow {
                     ToolTipLite {
                         text: !joinPill.ok ? "Espera a que estén listas las dos"
                             : joinPill.active ? "Pausa / sigue (espacio)"
+                            : row.mixTo !== "" ? "Escuchar cómo pasa a la siguiente canción, «" + row.mixTo + "» (M)"
                             : "Escuchar cómo pasa a la siguiente (M)"
                         show: joinMa.containsMouse
                     }
@@ -823,6 +829,7 @@ ApplicationWindow {
             // imán del Inicio y el Fin)
             opacity: lanes.visible ? 0 : 1
             enabled: !lanes.visible
+            covered: lanes.visible
         }
 
         // la versión como pistas (estilo FL Studio): V cambia de vista
@@ -865,7 +872,7 @@ ApplicationWindow {
                 visible: win.cur.status === "error" || win.cur.status === "analizando" || (win.ready && !!win.cur.renderError)
                 text: win.cur.status === "error" ? (win.cur.message || "")
                     : win.ready && win.cur.renderError ? win.cur.renderError + ". Prueba con otro estilo o con otros ajustes."
-                    : win.cur.downloading ? "Solo la primera vez: descargo los modelos de IA que separan las pistas y analizan la canción (unos 430 MB). Después funciona sin conexión."
+                    : win.cur.downloading ? "Solo la primera vez: descargo los modelos de IA que separan la voz y los instrumentos y analizan la canción (unos 430 MB). Después funciona sin conexión."
                     : "La primera vez tarda un poco: separo la voz, la batería, el bajo y la melodía."
                 wrapMode: Text.WordWrap
                 color: Qt.rgba(1, 1, 1, 0.6); font.pixelSize: 12
@@ -1152,6 +1159,16 @@ ApplicationWindow {
                 spacing: 8
                 Spinner { size: 16; anchors.verticalCenter: parent.verticalCenter }
                 Text { text: vl.busyText || "Exportando…"; color: "white"; font.pixelSize: 13; font.features: { "tnum": 1 }; anchors.verticalCenter: parent.verticalCenter }
+                // parar la cola: la que se está guardando termina (no queda a medias)
+                GlassButton {
+                    objectName: "cancelExport"
+                    visible: !vl.busyText.startsWith("Cancelando")
+                    anchors.verticalCenter: parent.verticalCenter
+                    icon: "close"; size: 26; iconSize: 11
+                    tip: "Cancelar: termina la que se está guardando y no exporta las demás"
+                    accessibleName: "Cancelar la exportación"
+                    onClicked: vl.cancelExport()
+                }
             }
             GlassButton {
                 accent: true
@@ -1182,26 +1199,33 @@ ApplicationWindow {
         y: 10
         x: open ? parent.width - width - 10 : parent.width + 40
         Behavior on x { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
+        // cerrada, fuera de la ventana: sin pintarla (su cristal se repintaba en cada
+        // fotograma aunque no se viera)
+        visible: open || x < parent.width
     }
 
     // ------------------------------------------------------------------ aviso
+    // Arriba, en la franja de los botones de la ventana: abajo tapaba la barra de escuchar
+    // (zoom, Onda | Pistas…) mientras se leía. Sin llegar a la carátula ni a «?» y
+    // «Ajustes»; los largos (una ruta…), en dos renglones
     Glass {
         id: toastBox
+        objectName: "toast"
         property bool shown: false
         backdrop: backdrop
         z: 80
         anchors.horizontalCenter: mainArea.horizontalCenter
-        y: shown ? parent.height - 150 : parent.height + 20
+        y: shown ? 6 : -height - 24
         Behavior on y { NumberAnimation { duration: 380; easing.type: Easing.OutBack } }
-        // los largos (una ruta…) no se salen de la ventana: hasta dos renglones
-        width: Math.min(toastText.implicitWidth + 44, mainArea.width - 40)
-        height: Math.max(44, toastText.height + 24)
-        radius: 22
+        visible: shown || y > -height - 20          // escondida: sin pintar su cristal
+        width: Math.min(toastText.implicitWidth + 40, mainArea.width - 2 * (Math.max(win.coverSize, 160) + 12))
+        height: Math.max(34, toastText.height + 16)
+        radius: height / 2
         tint: 0.14
         Text {
             id: toastText
             anchors.centerIn: parent
-            width: Math.min(implicitWidth, parent.width - 44)
+            width: Math.min(implicitWidth, parent.width - 40)
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
             color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold

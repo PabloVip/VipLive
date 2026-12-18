@@ -177,3 +177,14 @@ def test_real_render_hype():
     lay = R.intro_drum_layer(t, r.sections, p)
     first = next(b for b in stem(d, "drums")["blocks"] if b["note"] == "Batería de la intro")
     assert first["start"] == 0 and lay is not None
+
+
+def test_live_without_voice_keeps_its_lane():
+    """Live con la voz arrastrada a 0 compases (intro y tema seguidos): la fila de la voz
+    sigue (vacía), con su borde para sacarla otra vez; el extended no la tiene."""
+    r = fake_result([(R.INTRO, 8, R.INSTRUMENTAL), (R.FULL, 32, ("mix",)), (R.OUTRO, 8, ("vocals",))])
+    d = LN.lanes_for(r, R.LiveParams(acapella_bars=0))
+    assert [x["key"] for x in d["lanes"]] == ["intro", "voz", "tema", "final"]
+    assert lane(d, "voz")["clips"] == []
+    d = LN.lanes_for(r, R.LiveParams(kind="extended", acapella_bars=0))
+    assert "voz" not in [x["key"] for x in d["lanes"]]

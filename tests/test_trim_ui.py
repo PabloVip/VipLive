@@ -162,3 +162,32 @@ def test_style_change_resets_trim(ctl, song):
     assert ctl.items[0].params.trim_start is None
     ctl.undo()
     assert ctl.items[0].params.trim_start == 4
+
+
+def test_time_text_counts_the_trimmed_version(ctl, song):
+    """Con Inicio y Fin, el tiempo de abajo es el de la versión recortada (la que se
+    exporta): desde el Inicio («−» antes de él) y sobre lo que dura recortada, como el chip;
+    sin recorte, el de la versión entera."""
+    from viplive.workers import fmt
+    t, p, r = song
+    bt = bars(r)
+    seen = []
+    ctl.timeChanged.connect(lambda: seen.append(ctl.timeText))
+    ctl._pending_pos = int(bt[10] * 1000)
+    assert ctl.timeText == f"{fmt(bt[10])} / {fmt(ctl.duration)}"
+    ctl.setTrimStart(bt[4])
+    ctl.setTrimEnd(bt[len(bt) - 5])
+    t0, t1 = ctl.trimStart, ctl.trimEnd
+    assert seen and seen[-1] == ctl.timeText               # avisa al cambiar el recorte
+    assert ctl.timeText == f"{fmt(bt[10] - t0)} / {fmt(t1 - t0)}"
+    assert ctl.timeText.endswith(" / " + fmt(ctl.versionDuration))
+    ctl._pending_pos = int((t0 - 3.5) * 1000)               # antes del Inicio: cuenta atrás
+    assert ctl.timeText.startswith("−0:04 / ")
+    ctl._pending_pos = int((t0 - 0.4) * 1000)
+    assert ctl.timeText.startswith("0:00 / ")
+    ctl._orig_on = True                                      # el original: entero
+    assert ctl.timeText.endswith(" / " + fmt(ctl.duration))
+    ctl._orig_on = False
+    ctl.clearTrim()
+    ctl._pending_pos = int(bt[10] * 1000)
+    assert ctl.timeText == f"{fmt(bt[10])} / {fmt(ctl.duration)}"

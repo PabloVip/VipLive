@@ -368,3 +368,109 @@ def test_models_notice_once_for_the_queue(ctl, tmp_path):
     w.notice.emit("Primera vez: descargando…")
     w.end()
     assert FakeAnalyzer.made[1].warned is True and toasts == ["Primera vez: descargando…"]
+
+
+def role(c, i, name):
+    m = c.model
+    return m.data(m.index(i), Qt.UserRole + m.ROLES.index(name))
+
+
+def test_mix_skips_mashup_rows(ctl, tmp_path, monkeypatch):
+    """Un mashup sale justo debajo de la canción de su voz: la «Mezcla» de esa canción
+    sigue siendo con la siguiente canción (se salta el mashup), no se corta."""
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    monkeypatch.setattr(C_MixWorker(), "start", lambda self: None)
+    a, b, c = ready_songs(ctl, tmp_path, "a.mp3", "b.mp3", "c.mp3")
+    ctl.makeMashup(0, 1)
+    assert [bool(it.mash) for it in ctl.items] == [False, True, False, False]
+    assert role(ctl, 0, "mix") == 2 and role(ctl, 0, "mixTo") == "b"
+    assert role(ctl, 1, "mix") == 0                       # el mashup no mezcla
+    assert role(ctl, 2, "mix") == 2 and role(ctl, 2, "mixTo") == ""   # la de justo debajo
+    assert role(ctl, 3, "mix") == 0                       # la última
+    toasts = []
+    ctl.toast.connect(toasts.append)
+    ctl.mixWithNext(0)
+    assert ctl.mix["state"] == "loading" and ctl.mix["row"] == 0 and not toasts
+    assert ctl._mix["pathA"] == a and ctl._mix["pathB"] == b
+    ctl.stopMix()
+    ctl.mixWithNext(1)                                    # desde el mashup: no
+    assert ctl.mix["state"] == "idle" and "mashup" in toasts[-1]
+    # si b deja de estar lista, el botón de a (dos filas más arriba) se entera
+    changed = []
+    ctl.model.dataChanged.connect(lambda tl, br, *r: changed.append((tl.row(), br.row())))
+    ctl.items[2].status = "analizando"
+    ctl.model.changed(2)
+    assert changed[-1][0] == 0 and role(ctl, 0, "mix") == 1
+
+
+class FakeExporter:
+    def __init__(self, jobs):
+        self.jobs, self.skipped, self.asked = jobs, 0, False
+        self.n_stems = 0
+
+    def isRunning(self):
+        return True
+
+    def isInterruptionRequested(self):
+        return self.asked
+
+    def requestInterruption(self):
+        self.asked = True
+
+    def wait(self, *a):
+        return True
+
+
+def test_export_row_spinner_and_cancel(ctl, tmp_path, monkeypatch):
+    """La canción que se exporta lleva su ruedita y «Exportando…» en la lista; cancelar
+    vacía la cola (también lo que esperaba turno), lo dice abajo y al terminar avisa de
+    cuántas se guardaron."""
+    monkeypatch.setattr(ctl, "select", lambda i: None)
+    a, b, c = ready_songs(ctl, tmp_path, "a.mp3", "b.mp3", "c.mp3")
+    ex = FakeExporter([(it, None) for it in ctl.items])
+    ctl.exporter = ex
+    ctl.export_wait.append(([(ctl.items[2], None)], False))
+    ctl._export_progress(b, "Exportando…")
+    assert role(ctl, 1, "exporting") and not role(ctl, 0, "exporting")
+    assert subtitle(ctl, 1) == "Exportando…"
+    assert ctl.busy and ctl.busyText == "Exportando 1 de 3…"
+    ctl.cancelExport()
+    assert ex.asked and ctl.export_wait == []
+    assert ctl.busyText.startswith("Cancelando")
+    toasts = []
+    ctl.toast.connect(toasts.append)
+    ex.skipped = 2
+    monkeypatch.setattr(ex, "isRunning", lambda: False)
+    ctl._export_finished(1)
+    assert toasts == ["Exportación cancelada: 1 guardada y 2 sin exportar"]
+    assert not role(ctl, 1, "exporting") and ctl.export_path == ""
+
+
+def test_export_worker_stops_between_songs(tmp_path, monkeypatch):
+    """Al cancelar, la que se está guardando termina y las siguientes no empiezan."""
+    from viplive import arrange as R
+    QApplication.instance() or QApplication([])
+    made = []
+
+    def fake_export(t, p, o, result=None):
+        out = Path(o.out_dir) / f"{len(made)}.mp3"
+        out.write_bytes(b"x")
+        made.append(out)
+        w.requestInterruption()             # se cancela mientras se guarda la primera
+        return out
+
+    class Cache:
+        def get(self, it, model):
+            return object()
+
+    monkeypatch.setattr(W.X, "export", fake_export)
+    monkeypatch.setattr(W, "last_result", lambda *a: None)
+    items = [W.Item(str(tmp_path / f"{k}.mp3")) for k in range(3)]
+    w = W.ExportWorker([(it, R.LiveParams()) for it in items], Cache(), "m",
+                       W.X.ExportOptions(out_dir=str(tmp_path)), "x", None)
+    done, finished = [], []
+    w.item_done.connect(lambda *a: done.append(a), Qt.DirectConnection)
+    w.finished_all.connect(finished.append, Qt.DirectConnection)
+    w.start()
+    assert w.wait(10000)
+    assert len(made) == 1 and len(done) == 1 and finished == [1] and w.skipped == 2

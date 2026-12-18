@@ -149,8 +149,23 @@ def _image(t0: float, t1: float, w: int, h: int, dpr: float, version: int) -> QI
     return img
 
 
+class _HiddenSkip:
+    """Qt Quick pinta (paint) los elementos que han cambiado aunque estén ocultos: la onda
+    tapada por la vista de pistas se repintaba en cada fotograma del zoom (~15 ms cada
+    vez, para nada). Oculto no se pinta; al volver a verse, sí (con la caché de imágenes,
+    si no ha cambiado nada, solo se copia)."""
+
+    def _skip_hidden(self) -> bool:
+        if self.isVisible():
+            return False
+        if not getattr(self, "_watch", False):
+            self._watch = True
+            self.visibleChanged.connect(lambda: self.isVisible() and self.update())
+        return True
+
+
 @QmlElement
-class WaveImage(QQuickPaintedItem):
+class WaveImage(_HiddenSkip, QQuickPaintedItem):
     versionChanged = Signal()
     rangeChanged = Signal()
 
@@ -182,7 +197,7 @@ class WaveImage(QQuickPaintedItem):
 
     def paint(self, painter: QPainter):
         bands = BANDS["data"]
-        if bands is None:
+        if bands is None or self._skip_hidden():
             return
         w, h = self.width(), self.height()
         dpr = self.window().devicePixelRatio() if self.window() else 2.0
@@ -236,7 +251,7 @@ def _clip_image(t0: float, t1: float, w: float, h: float, dpr: float, version: i
 
 
 @QmlElement
-class ClipWave(QQuickPaintedItem):
+class ClipWave(_HiddenSkip, QQuickPaintedItem):
     """La onda de [t0, t1] (segundos de lo que se ve) en todo su ancho, de un color."""
     changed = Signal()
 
@@ -261,7 +276,7 @@ class ClipWave(QQuickPaintedItem):
 
     def paint(self, painter: QPainter):
         w, h = self.width(), self.height()
-        if BANDS["data"] is None or w < 1 or h < 2 or self._t1 <= self._t0:
+        if BANDS["data"] is None or w < 1 or h < 2 or self._t1 <= self._t0 or self._skip_hidden():
             return
         dpr = self.window().devicePixelRatio() if self.window() else 2.0
         c = self._color
