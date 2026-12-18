@@ -20,6 +20,7 @@ Item {
             ["+  −  0", "Acercar, alejar, ver la canción entera"] ] },
         { title: "Versión", keys: [
             ["1 – 6", "Estilos de live mashup"],
+            ["D", "Variante del estilo: Clásico corto / normal / largo, Hype Intro…"],
             ["X", "Live Mashup → Extended → Corta → Open Show"],
             ["V", "Onda ↔ pistas"],
             ["G", "El «1» del compás en el bombo más cercano"],
