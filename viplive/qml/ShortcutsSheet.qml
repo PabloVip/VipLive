@@ -33,7 +33,7 @@ Item {
         { title: "Lista y archivos", keys: [
             ["⌘O", "Añadir canciones"],
             ["⌘E  ⇧⌘E", "Exportar / exportar todas"],
-            ["Clic derecho", "En una canción: mashup, mezcla, separar en pistas…"],
+            ["Clic derecho", "En una canción: mashup, mezcla, separar en stems…"],
             ["⌘,", "Ajustes"],
             ["?", "Esta ayuda (Esc la cierra)"] ] }
     ]

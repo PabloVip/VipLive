@@ -325,7 +325,7 @@ Glass {
                     Toggle { checked: !!sheet.out.extras; onToggled: (on) => vl.setOutput("extras", on) }
                 }
                 SettingRow {
-                    label: "También las pistas separadas"; hint: "Voz, batería, bajo y melodía de la canción entera, en su carpeta"
+                    label: "También los stems"; hint: "Voz, batería, bajo y melodía de la canción entera, en su carpeta"
                     Toggle { checked: !!sheet.out.stems; onToggled: (on) => vl.setOutput("stems", on) }
                 }
                 SettingRow {

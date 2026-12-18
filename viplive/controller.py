@@ -147,7 +147,7 @@ def tempo_key_info(a: A.Analysis, p: R.LiveParams) -> dict:
 
 class SongModel(QAbstractListModel):
     ROLES = ["path", "title", "artist", "subtitle", "status", "progress", "cover", "outFile", "mix",
-             "mashup", "cover2"]
+             "mashup", "cover2", "mixTo", "exporting"]
 
     def __init__(self, ctl: "Controller"):
         super().__init__()
@@ -180,16 +180,29 @@ class SongModel(QAbstractListModel):
             return float(it.progress)
         if r == "cover":
             return f"image://cover/{covers.cover_id(self.ctl.cover_path(it))}"
-        if r == "mix":       # 0 = es la última, 1 = la mezcla con la siguiente aún no, 2 = sí
+        if r in ("mix", "mixTo"):
+            # mix: 0 = no tiene siguiente, 1 = la mezcla con la siguiente aún no, 2 = sí.
+            # La siguiente es la siguiente canción: los mashups de en medio (salen justo
+            # debajo de su canción) no cortan la mezcla. mixTo: su nombre si no es la de
+            # justo debajo («» si lo es)
             items = self.ctl.items
-            if index.row() + 1 >= len(items) or it.mash or items[index.row() + 1].mash:
+            j = None if it.mash else self.ctl._next_song_row(index.row())
+            if r == "mixTo":
+                return "" if j is None or j == index.row() + 1 else self.ctl.item_name(items[j])
+            if j is None:
                 return 0
-            return 2 if all(x.status in READY and x.analysis
-                            for x in (it, items[index.row() + 1])) else 1
+            return 2 if all(x.status in READY and x.analysis for x in (it, items[j])) else 1
         if r == "outFile":   # URL de la versión exportada, si aún existe
             return QUrl.fromLocalFile(it.out_file).toString() \
                 if it.out_file and os.path.exists(it.out_file) else ""
+        if r == "exporting":     # se está exportando ahora (ruedita en su fila)
+            return bool(it.path and it.path == self.ctl.export_path)
         if r == "subtitle":
+            if it.path and it.path == self.ctl.export_path:
+                ex = self.ctl.exporter
+                job = next((j for j in (ex.jobs if ex else []) if j[0] is it), None)
+                return "Separando en stems…" if job and len(job) > 2 and job[2] == "stems" \
+                    else "Exportando…"
             if it.status == "analizando":
                 if it.message.startswith(DOWNLOAD_PREFIX):     # la fila es estrecha
                     return f"Descargando · {int(it.progress * 100)} %"
@@ -215,9 +228,14 @@ class SongModel(QAbstractListModel):
         return None
 
     def changed(self, row: int):
-        # la fila de antes también: su botón de mezcla depende de esta
+        # la canción de antes también: su botón de mezcla depende de esta (puede haber
+        # mashups en medio)
         i = self.index(row)
-        self.dataChanged.emit(self.index(max(row - 1, 0)), i)
+        prev = row - 1
+        items = self.ctl.items
+        while prev > 0 and prev < len(items) and items[prev].mash:
+            prev -= 1
+        self.dataChanged.emit(self.index(max(min(prev, row - 1), 0)), i)
 
     def changed_all(self):
         if self.rowCount():
@@ -247,6 +265,7 @@ class Controller(QObject):
     mixChanged = Signal()
     mixPositionChanged = Signal()
     trimChanged = Signal()             # Inicio y Fin (también cuando cambia la versión)
+    timeChanged = Signal()             # el tiempo de abajo (posición, Inicio y Fin)
 
     def __init__(self):
         super().__init__()
@@ -268,6 +287,7 @@ class Controller(QObject):
         self.analyzer: AnalyzeWorker | None = None
         self.exporter: ExportWorker | None = None
         self.export_step = 0                  # cuál va de la exportación en curso (1, 2…)
+        self.export_path = ""                 # la canción que se está exportando (lista)
         self.pending_jobs = None
         self.pending: list[str] = []
         self._models_warned = False
@@ -321,6 +341,8 @@ class Controller(QObject):
         self.player.mediaStatusChanged.connect(self._media_status)
         self.player.positionChanged.connect(self._player_pos)
         self.resultChanged.connect(self.trimChanged)
+        self.positionChanged.connect(self.timeChanged)
+        self.trimChanged.connect(self.timeChanged)
         # con Fin, la escucha se para ahí (con precisión: el reproductor avisa cada ~50 ms)
         self._prev_ms = 0
         self.trim_timer = QTimer(singleShot=True)
@@ -511,7 +533,8 @@ class Controller(QObject):
              "artist": artist, "cover": f"image://cover/{covers.cover_id(ia.path)}",
              "message": it.message or "Esperando a que estén listas las dos canciones",
              "progress": float(min(ia.progress, ib.progress)), "downloading": False,
-             "palette": covers.palette(ia.path), "warnings": [], "kind": "mashup",
+             "palette": covers.palette(ia.path), "veil": covers.veil(ia.path),
+             "warnings": [], "kind": "mashup",
              "preset": "", "custom": False}
         a, b = ia.analysis, ib.analysis
         if a and b:
@@ -575,7 +598,7 @@ class Controller(QObject):
              "artist": it.artist, "cover": f"image://cover/{covers.cover_id(it.path)}",
              "message": it.message, "progress": float(it.progress),
              "downloading": it.status == "analizando" and it.message.startswith(DOWNLOAD_PREFIX),
-             "palette": covers.palette(it.path), "warnings": []}
+             "palette": covers.palette(it.path), "veil": covers.veil(it.path), "warnings": []}
         a = it.analysis
         if a:
             d["bpm"] = bpm_text(a.grid.bpm)
@@ -941,9 +964,18 @@ class Controller(QObject):
     def position(self):
         return self._pos_ms() / 1000
 
-    @Property(str, notify=positionChanged)
+    @Property(str, notify=timeChanged)
     def timeText(self):
-        return f"{fmt(self._pos_ms() / 1000)} / {fmt(self.duration)}"
+        """El tiempo de abajo. Recortada (con Inicio o Fin), el de lo que se exporta:
+        desde el Inicio («−0:04» antes de él) y sobre lo que dura recortada, como el chip
+        de duración; la onda y las pistas siguen en tiempo de la versión entera."""
+        pos = self._pos_ms() / 1000
+        if not self._orig_on and self.trimmed:
+            t0, t1 = self._trim_span()
+            rel = pos - t0
+            now = "−" + fmt(-rel + 0.999) if rel <= -1 else fmt(rel)
+            return f"{now} / {fmt(t1 - t0)}"
+        return f"{fmt(pos)} / {fmt(self.duration)}"
 
     @Property(bool, notify=playingChanged)
     def playing(self):
@@ -1025,9 +1057,11 @@ class Controller(QObject):
         ex = self.exporter
         if not ex or not ex.isRunning():
             return ""
+        if ex.isInterruptionRequested():
+            return "Cancelando: termina la que se está guardando…"
         n = len(ex.jobs)
         stems = all(len(j) > 2 and j[2] == "stems" for j in ex.jobs)
-        what = "Separando en pistas" if stems else "Exportando"
+        what = "Separando en stems" if stems else "Exportando"
         if n <= 1:
             return what + "…"
         return f"{what} {max(1, min(self.export_step, n))} de {n}…"
@@ -1142,6 +1176,14 @@ class Controller(QObject):
     # ------------------------------------------------------------------ mashups
     # La voz de una canción de la lista sobre la base de otra (mashup.py). Sale como un
     # elemento más de la lista: se escucha, se ve y se exporta como las demás versiones.
+    def _next_song_row(self, row: int) -> int | None:
+        """La fila de la canción siguiente a `row` para «Escuchar la mezcla»: se salta
+        los mashups (cada uno sale justo debajo de la canción de su voz)."""
+        for j in range(row + 1, len(self.items)):
+            if not self.items[j].mash:
+                return j
+        return None
+
     def _ready_song(self, i: int) -> Item | None:
         if 0 <= i < len(self.items):
             it = self.items[i]
@@ -2105,10 +2147,15 @@ class Controller(QObject):
             if self.items:
                 self.toast.emit("Es la última de la lista: no tiene siguiente")
             return
-        a, b = self.items[row], self.items[row + 1]
-        if a.mash or b.mash:
+        a = self.items[row]
+        nxt = self._next_song_row(row)
+        if a.mash:
             self.toast.emit("Escuchar la mezcla es entre canciones, no con un mashup")
             return
+        if nxt is None:
+            self.toast.emit("Es la última canción de la lista: no tiene siguiente")
+            return
+        b = self.items[nxt]
         if not all(x.status in READY and x.analysis for x in (a, b)):
             self.toast.emit("Espera a que estén listas las dos canciones")
             return
@@ -2377,7 +2424,27 @@ class Controller(QObject):
 
     def _export_progress(self, path, msg):
         self.export_step += 1                 # el trabajo siguiente empieza
+        self._set_export_path(path)
         self.busyChanged.emit()
+
+    def _set_export_path(self, path: str):
+        """La canción que se está exportando (con su ruedita en la lista)."""
+        old, self.export_path = self.export_path, path
+        for p in {old, path} - {""}:
+            r = self._row(p)
+            if r >= 0:
+                self.model.changed(r)
+
+    @Slot()
+    def cancelExport(self):
+        """Para la cola de exportar: la que se está guardando termina (sus archivos se
+        escriben aparte y se mueven a su sitio al acabar: no queda ninguno a medias) y
+        las demás, también las que esperaban turno, no se exportan."""
+        self.export_wait.clear()
+        ex = self.exporter
+        if ex is not None and ex.isRunning() and not ex.isInterruptionRequested():
+            ex.requestInterruption()
+            self.busyChanged.emit()
 
     def _export_failed(self, path, msg):
         self.auto.discard(path)
@@ -2395,7 +2462,7 @@ class Controller(QObject):
 
     @Slot(int)
     def separateAt(self, row: int):
-        """Clic derecho → «Separar en pistas»: solo las cuatro pistas de la canción
+        """Clic derecho → «Separar en stems»: solo los cuatro stems de la canción
         (voz, batería, bajo y melodía), sin hacer la versión. Con el tempo y el tono que
         tenga puestos y el volumen de Ajustes."""
         it = self._ready_song(row)
@@ -2425,6 +2492,7 @@ class Controller(QObject):
     def _export_finished(self, n):
         if self.exporter is not None:
             self.exporter.wait()          # que isRunning() ya sea falso al seguir
+        self._set_export_path("")
         self.busyChanged.emit()
         self.curChanged.emit()
         self.watchChanged.emit()
@@ -2433,15 +2501,19 @@ class Controller(QObject):
             jobs = [job for job in jobs if self._row(job[0].path) >= 0]
             if jobs:
                 QTimer.singleShot(0, lambda: self._start_export(jobs, overwrite))
-        if n:
+        skipped = getattr(self.exporter, "skipped", 0) if self.exporter is not None else 0
+        if skipped:
+            self.toast.emit("Exportación cancelada" + (f": {n} guardada" + ("s" if n != 1 else "")
+                                                       + f" y {skipped} sin exportar" if n else ""))
+        elif n:
             # la carpeta de esa exportación (se puede haber cambiado mientras tanto)
             d = self.exporter.opts.out_dir if self.exporter is not None else self.out_dir
             where = d.replace(str(Path.home()), "~")
             ns = getattr(self.exporter, "n_stems", 0) if self.exporter is not None else 0
-            if ns and ns == n:            # solo «Separar en pistas»
+            if ns and ns == n:            # solo «Separar en stems»
                 sd = getattr(self.exporter, "stems_dir", "") or d
-                self.toast.emit(f"Pistas guardadas en «{Path(sd).name}», en {where}"
-                                if n == 1 else f"{n} canciones separadas en pistas en {where}")
+                self.toast.emit(f"Stems guardados en «{Path(sd).name}», en {where}"
+                                if n == 1 else f"{n} canciones separadas en stems en {where}")
             else:
                 n -= ns
                 self.toast.emit(f"{n} versión guardada en {where}" if n == 1 else

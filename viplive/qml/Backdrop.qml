@@ -9,6 +9,7 @@ Item {
     property var colors: ["#7c3aed", "#2563eb", "#db2777"]
     property string cover: ""
     property real level: 0
+    property real veil: 0                // carátula clara: un velo oscuro (covers.veil)
     clip: true
 
     Rectangle { anchors.fill: parent; color: "#0c0b12" }
@@ -71,6 +72,14 @@ Item {
                 }
             }
         }
+    }
+
+    // con carátulas claras, más oscuro: los textos blancos siguen pasando de 4,5:1
+    Rectangle {
+        anchors.fill: parent
+        color: "black"
+        opacity: r.veil
+        Behavior on opacity { NumberAnimation { duration: 600 } }
     }
 
     // oscurecer un poco para que el texto se lea bien

@@ -58,17 +58,26 @@ Item {
     readonly property real stemsTop: lanesTop + laneList.length * (laneH + gap) + stemGap
     readonly property real usedH: stemsTop + stemList.length * (stemH + gap)
 
-    // oculta, no sigue a la vista (así no recalcula nada mientras suena con la onda)
+    // Oculta, se queda quieta como estaba (no sigue a la vista ni al cursor mientras suena
+    // con la onda) y al volver a verse solo cambia lo que se haya movido entretanto: si la
+    // vista es la misma, no se recalcula nada (antes todo pasaba por 0 y vuelta, y cambiar
+    // de vista costaba 50–350 ms)
     readonly property bool live: visible && wv !== null
-    readonly property real viewStart: live ? wv.viewStart : 0
-    readonly property real viewLen: live ? Math.max(wv.viewLen, 0.001) : 1
-    readonly property real shownPos: live ? wv.shownPos : 0
-    readonly property real tileStart: live ? wv.tileStart : 0
-    readonly property real tileEnd: live ? wv.tileEnd : 0
-    // Inicio y Fin: los de la onda (con su imán a los compases y sus señales)
-    readonly property bool canTrim: live && wv.canTrim
-    readonly property real trimStart: live ? wv.trimStart : 0
-    readonly property real trimEnd: live ? wv.trimEnd : 0
+    property real viewStart: 0
+    property real viewLen: 1
+    property real shownPos: 0
+    property real tileStart: 0
+    property real tileEnd: 0
+    Binding { target: lv; property: "viewStart"; value: lv.wv ? lv.wv.viewStart : 0; when: lv.live; restoreMode: Binding.RestoreNone }
+    Binding { target: lv; property: "viewLen"; value: lv.wv ? Math.max(lv.wv.viewLen, 0.001) : 1; when: lv.live; restoreMode: Binding.RestoreNone }
+    Binding { target: lv; property: "shownPos"; value: lv.wv ? lv.wv.shownPos : 0; when: lv.live; restoreMode: Binding.RestoreNone }
+    Binding { target: lv; property: "tileStart"; value: lv.wv ? lv.wv.tileStart : 0; when: lv.live; restoreMode: Binding.RestoreNone }
+    Binding { target: lv; property: "tileEnd"; value: lv.wv ? lv.wv.tileEnd : 0; when: lv.live; restoreMode: Binding.RestoreNone }
+    // Inicio y Fin: los de la onda (con su imán a los compases y sus señales); no se
+    // mueven mientras suena, así que siguen a la onda también ocultas
+    readonly property bool canTrim: !!wv && wv.canTrim
+    readonly property real trimStart: wv ? wv.trimStart : 0
+    readonly property real trimEnd: wv ? wv.trimEnd : 0
     readonly property real barPx: bars.length > 1 ? (bars[bars.length - 1] - bars[0]) / (bars.length - 1) / viewLen * tl.width : 40
     // cada cuántos compases va el número: que no se pisen
     readonly property int labelStep: [1, 2, 4, 8, 16, 32, 64].find(s => s * barPx >= 30) || 64
@@ -488,7 +497,7 @@ Item {
             width: 200
             title: lv.fmt(at)
             actions: [{ key: "start", label: "Empezar aquí" }, { key: "end", label: "Acabar aquí" }]
-                     .concat(lv.live && lv.wv.trimmed ? [{ key: "clear", label: "Quitar recorte" }] : [])
+                     .concat(lv.wv && lv.wv.trimmed ? [{ key: "clear", label: "Quitar recorte" }] : [])
             onChosen: (k) => k === "start" ? lv.wv.startAt(at) : k === "end" ? lv.wv.endAt(at) : lv.wv.clearTrim()
         }
 
@@ -544,6 +553,9 @@ Item {
         readonly property bool isStart: which === "start"
         readonly property bool moved: isStart ? lv.trimStart > 1e-3 : lv.trimEnd < lv.wv.duration - 1e-3
         readonly property bool hot: dragging || grip.containsMouse || pillMa.containsMouse
+        // sin recortar y sin el ratón encima, la etiqueta se queda en una pestañita: si no,
+        // tapaba el «1» de la regla (y el principio de la onda); al pasar el ratón se ve entera
+        readonly property bool full: moved || hot
         visible: lv.canTrim && x >= -8 && x <= tl.width + 8
         x: Math.max(0, Math.min(lv.xOf(t), tl.width))
         height: lv.usedH
@@ -553,14 +565,19 @@ Item {
         // la etiqueta, en la regla y hacia dentro
         Rectangle {
             id: pill
+            objectName: "trimPill_" + mk.which
             y: 2
             x: mk.isStart ? 0 : -width
-            width: pillTxt.implicitWidth + 12; height: lv.rulerH - 4
+            width: mk.full ? pillTxt.implicitWidth + 12 : 5
+            Behavior on width { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            height: lv.rulerH - 4
             topLeftRadius: mk.isStart ? 0 : 6; bottomLeftRadius: mk.isStart ? 0 : 6
             topRightRadius: mk.isStart ? 6 : 0; bottomRightRadius: mk.isStart ? 6 : 0
             color: mk.hot ? "#ffd166" : Qt.rgba(1, 0.82, 0.4, 0.88)
             Text {
                 id: pillTxt; anchors.centerIn: parent
+                opacity: mk.full ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 120 } }
                 text: mk.dragging ? (mk.dragBar > 0 ? "Compás " + mk.dragBar : "Final")
                                   : (mk.isStart ? "Inicio" : "Fin")
                 color: "#1d1606"; font.pixelSize: 10; font.weight: Font.Bold
@@ -568,12 +585,21 @@ Item {
             MouseArea {
                 id: pillMa
                 anchors.fill: parent; anchors.margins: -2
+                anchors.leftMargin: mk.full ? -2 : -5; anchors.rightMargin: mk.full ? -2 : -5
                 hoverEnabled: true
                 cursorShape: Qt.SizeHorCursor
                 onPressed: (m) => mk.grab(mapToItem(tl, m.x, m.y).x)
                 onPositionChanged: (m) => { if (pressed) mk.drag(mapToItem(tl, m.x, m.y).x, m.modifiers) }
                 onReleased: mk.drop()
                 onCanceled: mk.dragging = false
+            }
+            ToolTipLite {
+                anchors.horizontalCenter: undefined
+                anchors.top: parent.bottom; anchors.topMargin: 4
+                x: mk.isStart ? 0 : pill.width - width
+                text: mk.isStart ? "Dónde empieza la versión (I) · ⇧: de 4 en 4 compases"
+                                 : "Dónde acaba la versión (F) · ⇧: de 4 en 4 compases"
+                show: (pillMa.containsMouse || grip.containsMouse) && !mk.dragging
             }
         }
         // mientras se arrastra: lo que va a durar
@@ -641,25 +667,45 @@ Item {
         readonly property real ex: lv.xOf(edge.t)
         readonly property bool mine: lv.dragEdge !== null && lv.dragEdge.id === edge.id
         readonly property bool hot: ma.containsMouse || ma.pressed
-        // dentro del clip, pegado a su borde (si el clip es muy estrecho, no se coge)
-        width: 9
-        x: atEnd ? ex - width : ex
-        visible: lv.live && !lv.dragPending && ex > -10 && ex < tl.width + 10
-                 && Math.abs(lv.xOf(atEnd ? handle.t0 : handle.t1) - ex) >= 18
+        // una parte a 0 compases (sin clip): su agarre se ve siempre, fino y del color de
+        // la fila, y se arrastra hacia la derecha para sacarla otra vez
+        readonly property bool zero: !!handle.zero
+        readonly property color laneColor: (lv.laneList.find(l => l.key === handle.lane) || {}).color || "white"
+        // dentro del clip, pegado a su borde (si el clip es muy estrecho, no se coge); a 0
+        // compases, un clip plegado justo después del borde, por encima del agarre del
+        // Inicio (que sin recorte está en el mismo sitio)
+        width: zero ? 11 : 9
+        x: zero ? ex + 3 : atEnd ? ex - width : ex
+        z: zero ? 3 : 0
+        visible: !lv.dragPending && ex > -10 && ex < tl.width + 10
+                 && (zero || Math.abs(lv.xOf(atEnd ? handle.t0 : handle.t1) - ex) >= 18)
+        // mientras se saca: dónde queda la parte nueva
+        Rectangle {
+            visible: g.zero && g.mine && lv.dragD > 0
+            x: -2; width: Math.max(lv.xOf(lv.dragT) - g.ex - 2, 2); height: parent.height; radius: 6
+            color: lv.rgba(g.laneColor, 0.22)
+            border.color: g.laneColor; border.width: 1.5
+        }
+        Rectangle {           // el clip plegado
+            visible: g.zero && !g.mine
+            y: 3; width: parent.width; height: parent.height - 6; radius: 4
+            color: lv.rgba(g.laneColor, g.hot ? 0.45 : 0.28)
+            border.color: lv.rgba(g.laneColor, 0.9); border.width: 1
+        }
         Rectangle {           // el agarre: una barrita clara, como en FL Studio
-            x: g.atEnd ? g.width - 4 : 1
-            y: 3; width: 3; height: parent.height - 6; radius: 1.5
+            x: g.zero ? (g.width - 3) / 2 : g.atEnd ? g.width - 4 : 1
+            y: g.zero ? 7 : 3; width: 3; height: parent.height - 2 * y; radius: 1.5
             color: "white"
-            opacity: g.hot ? 0.95 : 0
+            opacity: g.hot ? 0.95 : g.zero ? 0.55 : 0
             Behavior on opacity { NumberAnimation { duration: 120 } }
         }
         Rectangle {           // y un corchete hacia dentro del clip
-            visible: g.hot
+            visible: g.hot && !g.zero
             x: g.atEnd ? g.width - 9 : 1
             y: 3; width: 8; height: 2; radius: 1; color: "white"
         }
         Rectangle {
-            visible: g.hot
+            visible: g.hot && !g.zero
             x: g.atEnd ? g.width - 9 : 1
             y: parent.height - 5; width: 8; height: 2; radius: 1; color: "white"
         }
@@ -701,7 +747,8 @@ Item {
             // hacia dentro del clip y sin salirse de la vista
             anchors.horizontalCenter: undefined
             x: Math.max(-g.x + 2, Math.min(g.atEnd ? g.width - width : 0, tl.width - g.x - width - 2))
-            text: "Arrastra para alargar o acortar · ⇧: de 4 en 4"
+            text: g.zero ? "Sin " + g.handle.name.toLowerCase() + ": arrastra a la derecha para ponerla · ⇧: de 4 en 4"
+                         : "Arrastra para alargar o acortar · ⇧: de 4 en 4"
             show: ma.containsMouse && !ma.pressed && !lv.dragEdge
         }
     }
