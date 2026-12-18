@@ -50,8 +50,11 @@ def layout(r):
 
 
 def predict(lay, e, d):
-    """Dónde tiene que quedar cada clip si el borde e se mueve d compases."""
+    """Dónde tiene que quedar cada clip si el borde e se mueve d compases (una parte a 0
+    compases, e.zero, sale como clip nuevo de e.bar a e.bar + d)."""
     out = []
+    if e.zero and d > 0:
+        out.append((None, e.bar, e.bar + d))
     for k, s, en in lay:
         if e.mode == "ripple":
             if s >= e.bar:
@@ -59,13 +62,13 @@ def predict(lay, e, d):
             elif en == e.bar:
                 en += d
         else:
-            if en == e.bar:
+            if en == e.bar and not e.zero:     # (la parte a 0 sale entre las dos)
                 en += d
             if s == e.bar:
                 s += d
         if en > s:
             out.append((k, s, en))
-    return out
+    return sorted(out, key=lambda c: (c[1], c[2]))
 
 
 def deltas(e):
@@ -88,7 +91,10 @@ def test_each_edge_lands_where_it_was_dropped(track, preset):
             ch = e.apply(d)
             assert ch, (e.id, d)
             got = layout(version(track, replace(p, **ch)))
-            assert got == predict(lay, e, d), (preset, e.id, d, ch)
+            want = predict(lay, e, d)
+            if e.zero:      # (el tipo de la parte nueva: el que salga)
+                want = [(g[0], *w[1:]) if w[0] is None else w for g, w in zip(got, want)]
+            assert got == want, (preset, e.id, d, ch)
 
 
 def test_live_mapping(track):
@@ -268,3 +274,61 @@ def test_mashup_double_tempo_unit():
     m = r.plan.tempo.m
     assert e.unit == max(1, round(m))
     assert e.clamp(3) % e.unit == 0
+
+
+# --------------------------------------------------------------------------- partes a 0
+
+def check_lands(make, p, e):
+    """Cada desplazamiento de e lleva los clips a donde se espera (como en
+    test_each_edge_lands_where_it_was_dropped)."""
+    lay = layout(make(p))
+    for d in deltas(e):
+        d = e.clamp(d)
+        if not d:
+            continue
+        got = layout(make(replace(p, **e.apply(d))))
+        want = predict(lay, e, d)
+        if e.zero:
+            want = [(g[0], *w[1:]) if w[0] is None else w for g, w in zip(got, want)]
+        assert got == want, (e.id, d)
+
+
+@pytest.mark.parametrize("preset,edge,lane", [
+    ("Hype (con efectos)", "intro_end", "intro"),
+    ("Live Mashup (como tus ejemplos)", "voz_end", "voz"),
+    ("Short Edit", "intro_end", "intro"),
+])
+def test_part_dragged_to_zero_can_come_back(track, preset, edge, lane):
+    """Una parte arrastrada hasta 0 compases desaparece, pero su borde sigue ahí (al
+    principio para la intro, donde entra el tema para la voz) y se puede sacar otra vez
+    arrastrando: vuelve a estar como antes de quitarla."""
+    p0 = R.default_params(track, preset)
+    e0 = PD.find(PD.edges(version(track, p0), p0, track.analysis), edge)
+    p = replace(p0, **e0.apply(e0.lo))                     # hasta 0 compases
+    r = version(track, p)
+    assert not any(PD._LANE.get(c.kind) == lane for c in PD.clips_of(r))
+    e = PD.find(PD.edges(r, p, track.analysis), edge)
+    assert e is not None and e.zero and e.value == 0 and e.lo == 0 and e.hi > 0
+    h = e.handles[0]
+    assert h["lane"] == lane and h["side"] == "end" and h["zero"] and h["t0"] == h["t1"] == e.t
+    assert e.to_dict()["zero"] is True
+    if lane == "intro":
+        assert e.t == pytest.approx(0) and e.wave              # también en la cinta de la onda
+    else:
+        full = next(c for c in PD.clips_of(r) if c.kind == R.FULL)
+        assert e.t == pytest.approx(full.t0) and not e.wave    # (ahí ya está el de la intro)
+    check_lands(lambda q: version(track, q), p, e)
+    # arrastrar lo mismo que se quitó la deja como estaba
+    back = replace(p, **e.apply(-e0.lo))
+    assert layout(version(track, back)) == layout(version(track, p0))
+
+
+def test_mashup_intro_dragged_to_zero_comes_back(pair):
+    ta, tb = pair
+    p0 = MX.MashParams(clean_vocals=False)
+    make = lambda q: mash_version(ta, tb, q)                 # noqa: E731
+    e0 = PD.find(PD.edges(make(p0), p0, tb.analysis, ta.analysis), "intro_end")
+    p = replace(p0, **e0.apply(e0.lo))
+    e = PD.find(PD.edges(make(p), p, tb.analysis, ta.analysis), "intro_end")
+    assert e is not None and e.zero and e.t == pytest.approx(0)
+    check_lands(make, p, e)

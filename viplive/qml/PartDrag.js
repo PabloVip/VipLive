@@ -47,7 +47,8 @@ function span(t0, t1, e, tNew) {
         return [t0, t1]
     }
     var a = t0, b = t1
-    if (Math.abs(t1 - e.t) < eps) b = tNew
+    // una parte a 0 compases sale entre las dos: la de la izquierda no se mueve
+    if (Math.abs(t1 - e.t) < eps && !e.zero) b = tNew
     if (Math.abs(t0 - e.t) < eps) a = tNew
     return [a, b]
 }

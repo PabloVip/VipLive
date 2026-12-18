@@ -24,6 +24,10 @@ una cuenta de Apple, la primera vez hay que abrirla con clic derecho → Abrir.
    Solo final o Solo entrada.
 3. **Escucha**: pulsa una parte o la onda para ir a ella.
 4. **Exporta**: elige carpeta y formato abajo y pulsa **Exportar** (o **Exportar todas**).
+   La canción que se está guardando lleva una ruedita en la lista («Exportando…») y la
+   **×** junto a «Exportando 2 de 5…» cancela: la que se está guardando termina (cada
+   archivo se escribe aparte y se mueve a su sitio al acabar, así que nunca queda uno a
+   medias) y las demás no se exportan.
 
 Lo demás está en **Ajustes** (⌘,): compases de cada parte, efectos, ambiente en la voz,
 BPM y el «1» del compás, volumen y qué poner en el nombre del archivo.
@@ -116,12 +120,17 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   distinto, la siguiente se acelera o frena como en un plato sin Master Tempo (cambia un
   poco el tono); con más de un 8 % de diferencia avisa. También dice si los tonos casan
   (rueda Camelot). **Espacio** la pausa, **Esc** la cierra y la canción sigue donde estaba.
+  La siguiente es la siguiente canción: un mashup (sale justo debajo de la canción de su
+  voz) no corta la mezcla, se salta.
 - **Inicio y Fin** (recortar la versión): dos marcas en la onda que se arrastran, con imán
   a las líneas de compás (con **⇧**, de 4 en 4 compases); también clic derecho en la onda →
   «Empezar aquí» / «Acabar aquí», **⌥ + clic** (Inicio) y **⌥⇧ + clic** (Fin), o las teclas
   **I** y **F** donde está el cursor. Lo de fuera se ve apagado, la escucha se para en el
-  Fin y el chip de duración dice lo que dura recortada; «Quitar recorte» (o ⌘Z) la deja
-  entera. Se corta en la línea de compás (el Fin, 12 ms antes del golpe siguiente y con un
+  Fin y el chip de duración dice lo que dura recortada; el tiempo de abajo también cuenta
+  la versión recortada, la que se exporta (desde el Inicio, «−0:04» antes de él, sobre lo
+  que dura recortada), mientras la onda y las pistas siguen enteras. Sin recorte, las
+  marcas son una pestañita en cada punta (no tapan el «1» de la regla) y al pasar el
+  ratón se ven enteras. «Quitar recorte» (o ⌘Z) la deja entera. Se corta en la línea de compás (el Fin, 12 ms antes del golpe siguiente y con un
   fundido de 6 ms: sin clic) y el archivo exportado, la rejilla y los hot cues del XML
   empiezan en el Inicio (si el Inicio cae a mitad de una parte, su cue pasa al principio).
   Se guarda en compases: el Inicio contado desde el principio y el Fin desde el final, así
@@ -135,7 +144,10 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   activado «Stems», dónde suenan la voz, la batería, el bajo y la melodía, con las capas de
   efectos más claras (batería de la intro y cómo se apaga, redoble, cola del final). Usa
   el mismo zoom que la onda, el Inicio y el Fin también se ven y se arrastran ahí, y la app
-  recuerda la vista elegida.
+  recuerda la vista elegida. (Nombres: **pistas** es esta vista, como las pistas de la
+  Playlist de FL Studio; **stems** son la voz, la batería, el bajo y la melodía separadas,
+  como se dice entre DJ: el interruptor «Stems» de esta vista, «Separar en stems» y
+  «También los stems» al exportar.)
 - **Alargar y acortar las partes arrastrando** (como recortar un clip en FL Studio): al pasar
   el ratón por el borde de un clip (en las pistas) o de una parte (en la cinta de arriba de
   la onda) sale un agarre; se arrastra con imán a las líneas de compás (con **⇧**, la parte
@@ -143,6 +155,10 @@ tema). Se quita en Ajustes → «Igualar el volumen».
   «Intro · 16 comp. · 0:44»; al soltar se vuelve a montar (un clic sin arrastrar escucha
   desde ahí). Cada arrastre se deshace con **⌘Z** y los pasos de Ajustes siguen valiendo
   (enseñan lo arrastrado).
+  - Una parte arrastrada hasta 0 compases (la intro, o la voz del live detrás de la intro)
+    desaparece, pero deja un clip plegado en su fila (al principio para la intro, donde
+    entra el tema para la voz; la intro, también en la cinta de la onda): se arrastra a la
+    derecha para ponerla otra vez.
   - El borde derecho de una parte la alarga o la acorta y lo de después se desplaza (intro,
     tema del extended y de la corta, final, la voz de A en un mashup). En el Extended y el
     Open Show, que acaban con el final propio del tema, el borde derecho del tema solo lo
@@ -195,7 +211,10 @@ tema). Se quita en Ajustes → «Igualar el volumen».
     luego Estribillo, Entra B, Final).
 
 La interfaz está hecha con Qt Quick (`viplive/qml/`) con estilo cristal: el fondo toma los
-colores de la carátula de la canción.
+colores de la carátula de la canción. Con carátulas muy claras (blanca, amarilla) se
+oscurece (los colores de las manchas no pasan de una luminancia y un velo apaga la
+carátula clara) para que los textos blancos sigan pasando de 4,5:1 (WCAG AA). Los avisos
+salen arriba, sin tapar los controles.
 
 ### Exportar
 
@@ -235,8 +254,8 @@ colores de la carátula de la canción.
 
   En rekordbox: *Preferencias → Avanzado → Base de datos → rekordbox xml*, elige el
   archivo y arrastra las pistas o las listas desde «rekordbox xml» a tu colección.
-- **Pistas separadas (stems)**: con clic derecho en una canción → «Separar en pistas», o
-  con «También las pistas separadas» (Ajustes → Al exportar) al exportar cada versión,
+- **Stems** (voz, batería, bajo y melodía por separado): con clic derecho en una canción →
+  «Separar en stems», o con «También los stems» (Ajustes → Al exportar) al exportar cada versión,
   sale la canción entera en cuatro archivos: `Canción (Vocals) [BPM]`, `(Drums)`,
   `(Bass)` y `(Melody)`, los nombres de Serato DJ, en inglés como «Acapella» e
   «Instrumental» (es como los ven los DJ en las pools; «Vocals» y no «Acapella» porque
@@ -255,7 +274,7 @@ colores de la carátula de la canción.
 | Paso | Herramienta |
 |---|---|
 | Separar la voz | Mel-Band RoFormer «Kim Vocal 2» ([pesos](https://huggingface.co/KimberleyJSN/melbandroformer), MIT; código de [ZFTurbo](https://github.com/ZFTurbo/Music-Source-Separation-Training), MIT), en la GPU del Mac: a capelas con muchos menos restos de instrumentos (SDR de la voz 11,0 dB frente a 8,3 de Demucs en el banco Multisong de MVSEP) |
-| Separar batería, bajo y melodía | [Demucs](https://github.com/facebookresearch/demucs) (`htdemucs_ft`) sobre el instrumental; la melodía es lo que queda, así las cuatro pistas suman la canción |
+| Separar batería, bajo y melodía | [Demucs](https://github.com/facebookresearch/demucs) (`htdemucs_ft`) sobre el instrumental; la melodía es lo que queda, así los cuatro stems suman la canción |
 | Tempo | rejilla de tempo fijo ajustada a los golpes de batería y bajo, y después a donde empieza el golpe del bombo (±1 ms; en los bombos con barrido de tono, como los 808, el grave llega 10–40 ms más tarde y la línea no se va con él). Si la canción se tocó sin claqueta y el tempo se mueve (≥ 13 ms de deriva), la rejilla sigue los pulsos reales de beat_this pegados al bombo, compás a compás. El tempo se pliega a 76–152 BPM, salvo los temas de 152–162 (dembow rápido, hard techno), que salían a la mitad: si queda en 76–81 y los pulsos de beat_this van al doble, se dobla (en 298 pistas del USB del DJ con BPM fiable —el del nombre igual al de rekordbox—, errores de octava del 8,1 % al 1,0 %) |
 | «1» del compás | votación entre [beat_this](https://github.com/CPJKU/beat_this), [All-In-One](https://github.com/ssmall256/all-in-one-mlx) y una heurística propia (bombo, cambios de acorde, entradas de instrumentos) |
 | Partes de la canción y estribillo | All-In-One (versión para Apple Silicon), con respaldo propio por repetición |
@@ -291,5 +310,5 @@ ver `viplive/models.py`): el modelo de voz (913 MB, fijado a la revisión con li
 Demucs htdemucs_ft de Hugging Face (`~/.cache/huggingface`),
 beat_this en `~/.cache/torch/hub/checkpoints` y All-In-One en `~/.cache/all-in-one-mlx`.
 Después todo funciona sin conexión.
-Las pistas separadas se guardan en `~/Library/Caches/VipLive` (máximo 8 GB; se borran
+Los stems separados se guardan en `~/Library/Caches/VipLive` (máximo 8 GB; se borran
 solas las menos usadas).

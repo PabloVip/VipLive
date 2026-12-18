@@ -412,12 +412,19 @@ class ExportWorker(QThread):
         super().__init__()
         self.jobs, self.cache, self.model, self.opts = jobs, cache, model, opts
         self.preset, self.lufs = preset, lufs
-        self.n_stems = 0                      # de ellas, solo pistas separadas
+        self.n_stems = 0                      # de ellas, solo stems
         self.stems_dir = ""
+        self.skipped = 0                      # las que no se exportaron por cancelar
 
     def run(self):
         ok = 0
-        for it, params, *mode in self.jobs:
+        for k, (it, params, *mode) in enumerate(self.jobs):
+            # cancelar (requestInterruption) para la cola entre una y otra: la que se
+            # está guardando termina (cada archivo se escribe aparte y se mueve a su
+            # sitio al acabar: nunca queda uno a medias) y las demás no empiezan
+            if self.isInterruptionRequested():
+                self.skipped = len(self.jobs) - k
+                break
             try:
                 self.progress.emit(it.path, "Exportando…")
                 if mode == ["stems"]:

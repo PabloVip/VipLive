@@ -214,6 +214,9 @@ class FakeExporter:
     def isRunning(self):
         return True
 
+    def isInterruptionRequested(self):
+        return False
+
 
 def test_busy_text_says_which_one(ctl):
     assert ctl.busyText == ""
@@ -228,7 +231,7 @@ def test_busy_text_says_which_one(ctl):
     ctl._export_progress("b", "")
     assert ctl.busyText == "Exportando 2 de 3…"
     ctl.exporter = FakeExporter([(it, None, "stems")])
-    assert ctl.busyText == "Separando en pistas…"
+    assert ctl.busyText == "Separando en stems…"
     ctl.exporter = None
 
 
