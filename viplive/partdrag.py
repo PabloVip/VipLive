@@ -61,7 +61,8 @@ Qué cambia cada borde (d > 0: hacia la derecha):
   Mashup «Primero A, luego B»
     a_bars       borde derecho de A tal cual (ripple): a_bars (compases de A, como arriba);
                  el puente o la rampa y B se desplazan
-    bridge       borde derecho del puente (ripple): bridge_bars + d (0–16; a 0, corte seco)
+    bridge       borde derecho del puente (ripple): bridge_bars + d (0–16; a 0, corte seco,
+                 y su borde se queda donde acaba A para sacarlo otra vez)
     final_end    (ripple, B acortada)  outro_bars + d
 
 Una parte que se ha arrastrado hasta 0 compases (la intro del live si hay voz detrás, la
@@ -518,6 +519,13 @@ def _seq_edges(clips, p, plan, va, add, handle):
         n = sum(x.bars for x in bridge)
         add("bridge", c.t1, "ripple", c, 1, -n, max(BRIDGE_MAX, n) - n,
             lambda d: {"bridge_bars": n + d}, [handle(c, "end")])
+    elif a_part and plan.mode == "same" and not getattr(p, "bridge_bars", 0) \
+            and len(clips) > len(a_part):
+        # sin puente (arrastrado a 0: corte seco): su borde se queda donde acaba A, en su
+        # fila, para sacarlo otra vez
+        c = _none(MASH, a_part[-1], end=True)
+        add("bridge", c.t0, "ripple", c, 1, 0, BRIDGE_MAX,
+            lambda d: {"bridge_bars": d}, [handle(c, "end")], wave=False)
     if outro:
         O = sum(c.bars for c in outro)
         add("final_end", outro[-1].t1, "ripple", outro[-1], 1, 1 - O, _cap(O) - O,

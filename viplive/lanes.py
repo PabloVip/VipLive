@@ -196,6 +196,11 @@ def lanes_for(result, params=None, colors: dict | None = None) -> dict:
     # «Primero A, luego B» no tiene intro de la base: A empieza con la suya
     if any(s.kind == MASH_A for s in secs):
         always = always - {"intro"}
+        # sin puente (bridge_bars = 0): su fila, con el borde para sacarlo (partdrag)
+        plan = getattr(result, "plan", None)
+        if getattr(plan, "mode", "") == "same" and params is not None \
+                and getattr(params, "bridge_bars", None) == 0:
+            always = always | {"voz"}
     lanes = [ln for ln in lanes if ln["clips"] or ln["key"] in always]
     for ln in lanes:
         if ln["clips"]:

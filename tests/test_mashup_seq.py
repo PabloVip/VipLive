@@ -553,3 +553,25 @@ def test_seq_b_entering_at_bar_zero(voice, monkeypatch):
     assert MX.plan(voice, tb, p).take == 0
     r = MX.render(voice, tb, p, master=False)
     assert np.isfinite(r.audio).all() and np.abs(r.audio).max() > 0.01
+
+
+def test_seq_bridge_dragged_to_zero_comes_back(voice):
+    """El puente arrastrado a 0 compases (corte seco) deja su borde donde acaba A, en la
+    fila del puente (que sigue saliendo en la vista de pistas): se saca otra vez."""
+    tb = base(94)
+    p0 = MX.MashParams(structure="seq", clean_vocals=False)
+    e0 = PD.find(PD.edges(seq_version(voice, tb, p0), p0, tb.analysis, voice.analysis),
+                 "bridge")
+    p = replace(p0, **e0.apply(e0.lo))
+    assert p.bridge_bars == 0
+    r = seq_version(voice, tb, p)
+    e = PD.find(PD.edges(r, p, tb.analysis, voice.analysis), "bridge")
+    assert e is not None and e.zero and e.lo == 0 and e.hi == PD.BRIDGE_MAX
+    a_end = [c for c in PD.clips_of(r) if c.kind == MX.MASH_A][-1].t1
+    assert e.t == pytest.approx(a_end) and e.handles[0]["lane"] == "voz"
+    keys = [ln["key"] for ln in LN.lanes_for(r, p)["lanes"]]
+    assert "voz" in keys
+    back = replace(p, **e.apply(8))
+    assert back.bridge_bars == 8
+    assert [(s.kind, s.b0, s.b1) for s in seq_version(voice, tb, back).sections] == \
+        [(s.kind, s.b0, s.b1) for s in seq_version(voice, tb, p0).sections]
